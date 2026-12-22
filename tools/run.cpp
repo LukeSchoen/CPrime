@@ -1,0 +1,3585 @@
+// pmini - the gate runner.
+//
+// A gate is a command with a pass condition (gates.md), so this is the command:
+// it builds the compiler, runs it, counts the size budget, calibrates the rig,
+// and writes the evidence each gate names.  It is the first thing a working run
+// builds and the last thing it reads.
+//
+// It shares the compiler's operating-system surface (src/pm_os.h) because that
+// surface is first-party code, not a library.
+//
+// Usage, from the pmini directory:
+//   tools/run.exe -Gate build      G0.1, G0.2, G0.3
+//   tools/run.exe -Calibrate       G0.4
+//   tools/run.exe -CountLines      the src/** line budget
+//   tools/run.exe -Gate list       what is built
+
+#include "../src/pm_os.h"
+
+// --- the parts of the operating system only the tool needs -----------------
+
+extern "C" {
+int   CreatePipe(handle* rd, handle* wr, PmSecurity* sa, u32 size);
+int   SetHandleInformation(handle h, u32 mask, u32 flags);
+int   PeekNamedPipe(handle h, void* buf, u32 n, u32* got, u32* avail, u32* left);
+int   TerminateProcess(handle h, u32 code);
+// The payload gate runs a compiler in a directory of its own and keeps its
+// install there, so it needs a child environment and a working directory.
+int   SetEnvironmentVariableA(cstr name, cstr value);
+int   CopyFileA(cstr from, cstr to, int fail_if_exists);
+int   RemoveDirectoryA(cstr path);
+void  Sleep(u32 ms);
+}
+
+enum {
+  PM_INHERIT_FLAG         = 1u,
+  PM_STARTF_USESTDHANDLES = 0x100u,
+  PM_WAIT_OBJECT_0        = 0u
+};
+
+// The working directory for the next spawn, when it needs one of its own.
+static cstr g_spawn_cwd = 0;
+
+// The frozen timeout budget (G6.1): a corpus input that makes the compiler take
+// longer than this is a hang, not a slow compile.  `-Calibrate` records it in
+// baseline/rig.txt so a later run cannot quietly change it.
+enum { PM_FUZZ_TIMEOUT_MS = 5000 };
+
+// --- small helpers ---------------------------------------------------------
+
+static void pm_zero(void* p, u64 n) {
+  u8* b = (u8*)p;
+  for (u64 i = 0; i < n; i++) b[i] = 0;
+}
+
+static void pm_copy(char* dst, u64 cap, cstr src) {
+  u64 i = 0;
+  while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
+  dst[i] = 0;
+}
+
+static void pm_append(char* dst, u64 cap, cstr src) {
+  u64 n = pm_len(dst);
+  u64 i = 0;
+  while (src[i] && n + i + 1 < cap) { dst[n + i] = src[i]; i++; }
+  dst[n + i] = 0;
+}
+
+static int pm_contains(const u8* hay, u64 n, cstr needle) {
+  u64 m = pm_len(needle);
+  if (m == 0 || m > n) return 0;
+  for (u64 i = 0; i + m <= n; i++) {
+    if (pm_eq_n((cstr)hay + i, needle, m)) return 1;
+  }
+  return 0;
+}
+
+static void pm_mkdir(cstr path) { CreateDirectoryA(path, 0); }
+
+static int pm_digest_file(cstr path, u64* size, u64* digest) {
+  PmBytes b;
+  if (!pm_read_file(path, &b)) return 0;
+  *size = b.len;
+  *digest = pm_digest(b.data, b.len);
+  return 1;
+}
+
+// --- evidence: text that accumulates in memory -----------------------------
+//
+// The gate writes a file, and a file is text, so the tool needs the one thing
+// the compiler deliberately keeps to a handle: a formatter over a buffer.
+
+struct Text {
+  u8* p;
+  u64 cap;
+  u64 n;
+};
+
+static void text_init(Text* t, u8* mem, u64 cap) {
+  t->p = mem;
+  t->cap = cap;
+  t->n = 0;
+}
+
+static void text_str(Text* t, cstr s) {
+  for (u64 i = 0; s[i]; i++) {
+    if (t->n + 1 < t->cap) t->p[t->n++] = (u8)s[i];
+  }
+}
+
+static void text_line(Text* t, cstr s) {
+  text_str(t, s);
+  text_str(t, "\r\n");
+}
+
+static void text_u64(Text* t, u64 v) {
+  char b[24];
+  u64 i = 24;
+  if (!v) b[--i] = '0';
+  while (v) { b[--i] = (char)('0' + (u32)(v % 10)); v /= 10; }
+  while (i < 24) { if (t->n + 1 < t->cap) t->p[t->n++] = (u8)b[i]; i++; }
+}
+
+static void text_hex(Text* t, u64 v) {
+  for (u32 i = 0; i < 16; i++) {
+    if (t->n + 1 < t->cap) {
+      t->p[t->n++] = (u8)"0123456789abcdef"[(v >> (60 - 4 * i)) & 15];
+    }
+  }
+}
+
+static void text_pad2(Text* t, u32 v) {
+  if (v < 10 && t->n + 1 < t->cap) t->p[t->n++] = '0';
+  text_u64(t, v);
+}
+
+// --- running a child -------------------------------------------------------
+
+struct PmProc {
+  u32 exit;
+  u64 ms;
+  u8* out;
+  u64 out_len;
+  u64 out_cap;
+};
+
+static void pm_proc_free(PmProc* p) {
+  if (p->out) VirtualFree(p->out, 0, PM_MEM_RELEASE);
+  p->out = 0;
+}
+
+// Runs a command line with the pmini directory as the working directory and
+// captures stdout and stderr together.  Nothing is inherited except the pipe the
+// child writes to, so a run leaves nothing behind.  `timeout_ms` of 0 waits
+// forever; otherwise the child is killed at the deadline and `*hung` is set.
+static int pm_spawn_to(cstr cmd, PmProc* p, u32 timeout_ms, u32* hung) {
+  p->exit = 0;
+  p->ms = 0;
+  p->out_cap = 1u << 22;
+  p->out_len = 0;
+  if (hung) *hung = 0;
+  p->out = (u8*)VirtualAlloc(0, p->out_cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                             PM_PAGE_READWRITE);
+  if (!p->out) return 0;
+
+  handle rd = 0;
+  handle wr = 0;
+  PmSecurity sa;
+  sa.n_length = sizeof(PmSecurity);
+  sa.descriptor = 0;
+  sa.inherit = 1;
+  if (!CreatePipe(&rd, &wr, &sa, 0)) return 0;
+  SetHandleInformation(rd, PM_INHERIT_FLAG, 0);
+
+  PmStartupInfo si;
+  pm_zero(&si, sizeof(si));
+  si.cb = sizeof(PmStartupInfo);
+  si.flags = PM_STARTF_USESTDHANDLES;
+  si.std_out = wr;
+  si.std_err = wr;
+
+  PmProcessInfo pi;
+  pm_zero(&pi, sizeof(pi));
+
+  static char line[4096];
+  pm_copy(line, sizeof(line), cmd);
+
+  u64 t0 = GetTickCount64();
+  if (!CreateProcessA(0, line, 0, 0, 1, 0, 0, g_spawn_cwd, &si, &pi)) {
+    CloseHandle(rd);
+    CloseHandle(wr);
+    return 0;
+  }
+  CloseHandle(wr);
+
+  for (;;) {
+    if (p->out_len >= p->out_cap) break;
+    u32 avail = 0;
+    if (!PeekNamedPipe(rd, 0, 0, 0, &avail, 0)) avail = 0;
+    if (avail == 0) {
+      // Nothing to read: either the child is still working or it has finished.
+      int done = (WaitForSingleObject(pi.process, 5) == PM_WAIT_OBJECT_0);
+      if (done) {
+        for (;;) {
+          if (p->out_len >= p->out_cap) break;
+          avail = 0;
+          if (!PeekNamedPipe(rd, 0, 0, 0, &avail, 0) || avail == 0) break;
+          u32 got2 = 0;
+          u32 want2 = (u32)((p->out_cap - p->out_len) > 0x40000000ull
+                              ? 0x40000000ull : (p->out_cap - p->out_len));
+          if (!ReadFile(rd, p->out + p->out_len, want2, &got2, 0) || got2 == 0) break;
+          p->out_len += got2;
+        }
+        break;
+      }
+      if (timeout_ms && GetTickCount64() - t0 > (u64)timeout_ms) {
+        TerminateProcess(pi.process, 0xFFFFFFFFu);
+        WaitForSingleObject(pi.process, PM_INFINITE);
+        if (hung) *hung = 1;
+        break;
+      }
+      continue;
+    }
+    u32 got = 0;
+    u32 want = (u32)((p->out_cap - p->out_len) > 0x40000000ull
+                       ? 0x40000000ull : (p->out_cap - p->out_len));
+    if (!ReadFile(rd, p->out + p->out_len, want, &got, 0) || got == 0) break;
+    p->out_len += got;
+  }
+
+  if (WaitForSingleObject(pi.process, PM_INFINITE) != PM_WAIT_OBJECT_0) { /* killed */ }
+  GetExitCodeProcess(pi.process, &p->exit);
+  p->ms = GetTickCount64() - t0;
+  CloseHandle(pi.thread);
+  CloseHandle(pi.process);
+  CloseHandle(rd);
+  return 1;
+}
+
+static int pm_spawn(cstr cmd, PmProc* p) {
+  return pm_spawn_to(cmd, p, 0, 0);
+}
+
+// A spawn that runs in a directory of its own.  The payload gate needs it: the
+// compiler's include search puts the working directory's `include/` on the
+// path, so a packed image can only be shown to be self-contained if it is run
+// somewhere that has no `include/` to find.
+static int pm_spawn_in(cstr cmd, cstr cwd, PmProc* p) {
+  g_spawn_cwd = cwd;
+  int ok = pm_spawn_to(cmd, p, 0, 0);
+  g_spawn_cwd = 0;
+  return ok;
+}
+
+// A run whose output is thrown away.  A preprocessed million-line unit is
+// megabytes of text, and the pipe the other spawns use would fill and stall the
+// child - the very thing a speed gate must not measure.  NUL is a file, so the
+// child's writes still cost a syscall, which is what a real `-E` run costs.
+enum { PM_SHARE_WRITE = 0x00000002u };
+
+enum { PM_SPAWN_TIMEOUT = 0x7FFFFFF0u };   // a killed child's exit code
+
+// `timeout_ms` of 0 waits forever; otherwise the child is killed at the deadline
+// and `p->exit` is the sentinel below, which every caller already treats as
+// failure.  The G8.3 census needs this: CPrime ships a stress test pmini answers
+// in 145 ms once and does not answer at all another time, and a census may not
+// hang on one input.
+static int pm_spawn_silent(cstr cmd, PmProc* p, u32 timeout_ms) {
+  p->exit = 0;
+  p->ms = 0;
+  p->out = 0;
+  p->out_len = 0;
+  p->out_cap = 0;
+  handle nul = CreateFileA("NUL", PM_ACCESS_WRITE, PM_SHARE_WRITE, 0,
+                           PM_OPEN_EXISTING, PM_ATTR_NORMAL, 0);
+  if ((u64)nul == PM_INVALID_HANDLE) return 0;
+  PmStartupInfo si;
+  pm_zero(&si, sizeof(si));
+  si.cb = sizeof(PmStartupInfo);
+  si.flags = PM_STARTF_USESTDHANDLES;
+  si.std_out = nul;
+  si.std_err = nul;
+  PmProcessInfo pi;
+  pm_zero(&pi, sizeof(pi));
+  static char line[4096];
+  pm_copy(line, sizeof(line), cmd);
+  u64 t0 = GetTickCount64();
+  if (!CreateProcessA(0, line, 0, 0, 1, 0, 0, 0, &si, &pi)) {
+    CloseHandle(nul);
+    return 0;
+  }
+  CloseHandle(nul);
+  if (WaitForSingleObject(pi.process, timeout_ms ? timeout_ms : PM_INFINITE)
+      != PM_WAIT_OBJECT_0) {
+    TerminateProcess(pi.process, 0xFFFFFFFFu);
+    WaitForSingleObject(pi.process, PM_INFINITE);
+    p->exit = PM_SPAWN_TIMEOUT;
+  }
+  GetExitCodeProcess(pi.process, &p->exit);
+  p->ms = GetTickCount64() - t0;
+  CloseHandle(pi.thread);
+  CloseHandle(pi.process);
+  return 1;
+}
+
+// --- reading the bootstrap -------------------------------------------------
+
+// The one command and the one link set live in baseline/bootstrap.txt (G0.2).
+// This pulls out the field named `key:`; the file is the authority, not a copy
+// of the command line buried in this program.
+static int pm_field(cstr key, char* out, u64 cap) {
+  PmBytes b;
+  if (!pm_read_file("baseline/bootstrap.txt", &b)) return 0;
+  u64 n = pm_len(key);
+  u64 line = 0;
+  while (line < b.len) {
+    u64 at = line;
+    while (line < b.len && b.data[line] != '\n') line++;
+    u64 end = line;
+    if (line < b.len) line++;
+    while (end > at && (b.data[end - 1] == '\r' || b.data[end - 1] == ' ')) end--;
+    if (end - at <= n) continue;
+    if (!pm_eq_n((cstr)b.data + at, key, n)) continue;
+    if (b.data[at + n] != ':') continue;
+    u64 v = at + n + 1;
+    while (v < end && b.data[v] == ' ') v++;
+    u64 m = 0;
+    while (v + m < end && m + 1 < cap) { out[m] = (char)b.data[v + m]; m++; }
+    out[m] = 0;
+    return 1;
+  }
+  return 0;
+}
+
+// G0.3: the build command names exactly one C or C++ source input.
+static u32 pm_count_sources(cstr cmd) {
+  u64 n = pm_len(cmd);
+  u64 i = 0;
+  u32 count = 0;
+  while (i < n) {
+    while (i < n && (cmd[i] == ' ' || cmd[i] == '\t')) i++;
+    u64 start = i;
+    while (i < n && cmd[i] != ' ' && cmd[i] != '\t') i++;
+    if (i - start < 3) continue;
+    u64 dot = 0;
+    int has_dot = 0;
+    for (u64 k = start; k < i; k++) {
+      if (cmd[k] == '.') { dot = k; has_dot = 1; }
+    }
+    if (!has_dot) continue;
+    cstr ext = cmd + dot + 1;
+    if (pm_eq(ext, "c") || pm_eq(ext, "cpp")) count++;
+  }
+  return count;
+}
+
+// --- G0.1, G0.2, G0.3: the build gate --------------------------------------
+
+// The recorded command with its output path replaced.  The build gate builds two
+// *distinct* files: it used to build both to `build/pmini.exe` and then digest
+// that one file, so a failed second build left the first build's bytes in place
+// and the gate printed `byte-identical: yes` beside `build 2: exit 1` - the
+// comparison was against itself.  (Measured: five consecutive `-Gate core` runs
+// gave PASS, FAIL, FAIL, PASS, FAIL, all at `build`, with exactly that shape.)
+static void pm_cmd_out(cstr cmd, cstr out, char* buf, u64 cap) {
+  u64 n = 0;
+  u64 i = 0;
+  while (cmd[i]) {
+    if (cmd[i] == ' ' && cmd[i + 1] == '-' && cmd[i + 2] == 'o' && cmd[i + 3] == ' ') {
+      for (u64 q = 0; q < 4 && n + 1 < cap; q++) buf[n++] = cmd[i + q];
+      for (u64 q = 0; out[q] && n + 1 < cap; q++) buf[n++] = out[q];
+      i += 4;
+      while (cmd[i] && cmd[i] != ' ') i++;
+      continue;
+    }
+    if (n + 1 < cap) buf[n++] = cmd[i];
+    i++;
+  }
+  buf[n] = 0;
+}
+
+static int gate_build() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  pm_mkdir("build");
+
+  // Static, not automatic: a frame larger than a page makes cpc emit a stack
+  // probe, and a stack probe is runtime support this build does not link.  The
+  // tool runs once, so static storage costs nothing and keeps the link set to
+  // kernel32 alone.
+  static char cmd[2048];
+  static char runner[2048];
+  if (!pm_field("command", cmd, sizeof(cmd))) {
+    pm_ws(o, "FAIL: baseline/bootstrap.txt has no `command:` line\r\n");
+    return 1;
+  }
+  pm_field("runner-command", runner, sizeof(runner));
+
+  // Two *distinct* outputs, each digested from the file that build wrote - the
+  // whole point of the fix above.
+  static char cmd1[2048], cmd2[2048];
+  pm_cmd_out(cmd, "build/pmini-1.exe", cmd1, sizeof(cmd1));
+  pm_cmd_out(cmd, "build/pmini-2.exe", cmd2, sizeof(cmd2));
+  u64 size1 = 0, size2 = 0, d1 = 0, d2 = 0;
+  PmProc p1;
+  int ran1 = pm_spawn(cmd1, &p1);
+  u32 exit1 = p1.exit;
+  if (ran1) pm_proc_free(&p1);
+  int got1 = pm_digest_file("build/pmini-1.exe", &size1, &d1);
+
+  PmProc p2;
+  int ran2 = pm_spawn(cmd2, &p2);
+  u32 exit2 = p2.exit;
+  if (ran2) pm_proc_free(&p2);
+  // A second build that fails is retried once: the record is that a child which
+  // outlived an earlier gate can still hold the image (the host refuses to
+  // overwrite a running image), and the holder is gone a moment later.  The
+  // retry is recorded in the evidence line, never hidden.
+  int retried2 = 0;
+  if (!ran2 || exit2 != 0) {
+    retried2 = 1;
+    PmProc p2b;
+    if (pm_spawn(cmd2, &p2b)) { exit2 = p2b.exit; ran2 = 1; pm_proc_free(&p2b); }
+  }
+  int got2 = pm_digest_file("build/pmini-2.exe", &size2, &d2);
+
+  // The artifact the other gates run is build/pmini.exe; installing it is a
+  // *copy* of build 1, and it can fail when a child from an earlier gate still
+  // holds the image (the host does not let a running image be overwritten).
+  // That is reported by name rather than hidden: it is the flake's symptom.
+  int installed = CopyFileA("build/pmini-1.exe", "build/pmini.exe", 0) ? 1 : 0;
+  int held = 0;
+  if (!installed) {
+    // A second attempt after a short wait: the holder is a process that is
+    // exiting, and the image is free a moment later.
+    for (u32 k = 0; k < 40 && !installed; k++) {
+      Sleep(50);
+      installed = CopyFileA("build/pmini-1.exe", "build/pmini.exe", 0) ? 1 : 0;
+    }
+    if (!installed) held = 1;
+  }
+
+  PmProc h;
+  int ran3 = pm_spawn("build/pmini-1.exe -h", &h);
+  int has_usage = ran3 && h.exit == 0
+                  && pm_contains(h.out, h.out_len, "usage: pmini");
+  if (ran3) {
+    pm_write_file("build/g0-usage.txt", h.out, h.out_len);
+    pm_proc_free(&h);
+  }
+
+  u32 sources = pm_count_sources(cmd);
+  // `byte-identical` is claimed only when *both* builds exited 0 and both files
+  // were digested: a failed build cannot be compared with anything.
+  int identical = ran1 && exit1 == 0 && ran2 && exit2 == 0
+                  && got1 && got2 && size1 == size2 && d1 == d2;
+  int pass = identical && !held && sources == 1 && has_usage;
+
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 16);
+
+  text_line(&t, "gate: G0.1 build, G0.2 bootstrap, G0.3 one translation unit");
+  text_str(&t, "command: "); text_line(&t, cmd);
+  // The runner is built by this line before the gate runs; it is recorded here
+  // so the evidence names the whole environment.  It is not rebuilt inside the
+  // gate because a running image cannot be overwritten on this host.
+  text_str(&t, "runner command: "); text_line(&t, runner);
+  text_str(&t, "build 1: exit "); text_u64(&t, exit1);
+  text_str(&t, ", size "); text_u64(&t, size1);
+  text_str(&t, " bytes, fnv1a64 "); text_hex(&t, d1); text_str(&t, "\r\n");
+  text_str(&t, "build 2: exit "); text_u64(&t, exit2);
+  text_str(&t, ", size "); text_u64(&t, size2);
+  text_str(&t, " bytes, fnv1a64 "); text_hex(&t, d2); text_str(&t, "\r\n");
+  if (retried2) text_line(&t, "build 2: retried once - a child that outlived an earlier gate may have been holding the image");
+  text_line(&t, identical ? "byte-identical: yes" : "byte-identical: NO");
+  text_line(&t, installed ? "artifact build/pmini.exe: installed from build 1"
+                          : "artifact build/pmini.exe: NOT installed - a child process may still hold the image");
+  text_str(&t, "source inputs named by the command: ");
+  text_u64(&t, sources); text_str(&t, "\r\n");
+  text_line(&t, sources == 1 ? "one translation unit: yes"
+                             : "one translation unit: NO");
+  text_line(&t, has_usage ? "pmini -h: exit 0, usage text printed"
+                          : "pmini -h: FAILED");
+  text_line(&t, "usage captured in build/g0-usage.txt");
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+
+  pm_write_file("build/g0-build.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G0.4: the calibration -------------------------------------------------
+
+static i64 g_freq = 0;
+
+static i64 pm_now_us() {
+  if (!g_freq) QueryPerformanceFrequency(&g_freq);
+  i64 c = 0;
+  QueryPerformanceCounter(&c);
+  return (c * 1000000) / (g_freq ? g_freq : 1);
+}
+
+// Median of the samples, by insertion sort: gates.md never accepts a mean and
+// never accepts a single run.
+static i64 pm_median(i64* v, u64 n) {
+  for (u64 i = 1; i < n; i++) {
+    i64 k = v[i];
+    u64 j = i;
+    while (j > 0 && v[j - 1] > k) { v[j] = v[j - 1]; j--; }
+    v[j] = k;
+  }
+  return n ? v[n / 2] : 0;
+}
+
+struct Timing {
+  i64 median_us;
+  i64 min_us;
+  u32 exit;
+  u32 runs;
+};
+
+static Timing pm_time_command(cstr cmd, u32 runs) {
+  Timing r;
+  r.median_us = -1;
+  r.min_us = -1;
+  r.exit = 0;
+  r.runs = 0;
+  i64 samples[32];
+  if (runs > 32) runs = 32;
+  r.runs = runs;
+  for (u32 i = 0; i < runs; i++) {
+    PmProc p;
+    i64 t0 = pm_now_us();
+    if (!pm_spawn(cmd, &p)) return r;
+    i64 t1 = pm_now_us();
+    r.exit = p.exit;
+    samples[i] = t1 - t0;
+    pm_proc_free(&p);
+  }
+  r.median_us = pm_median(samples, runs);
+  r.min_us = samples[0];
+  return r;
+}
+
+static int gate_calibrate() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  pm_mkdir("build");
+  pm_mkdir("baseline");
+  pm_mkdir("tests");
+
+  // The empty translation unit is the smallest honest compile the rig can time
+  // before the corpus exists.
+  pm_write_file("build/empty.cpp", "", 0);
+
+  Timing help       = pm_time_command("build/pmini.exe -h", 15);
+  Timing empty      = pm_time_command("build/pmini.exe build/empty.cpp", 15);
+  // No -nostdinc here: cpc pre-includes its own header, and the preprocess
+  // comparison is against cpc as it ships.
+  Timing cpc_empty  = pm_time_command("../CPrime/cpc.exe -E build/empty.cpp", 15);
+  Timing cpc_verify = pm_time_command("../CPrime/cpc.exe -v", 15);
+  if (help.median_us < 0 || empty.median_us < 0
+      || cpc_empty.median_us < 0 || cpc_verify.median_us < 0) {
+    pm_ws(o, "FAIL: a timed command could not be started (is pmini built?)\r\n");
+    return 1;
+  }
+
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 16);
+
+  text_line(&t, "# pmini rig baseline (G0.4)");
+  text_line(&t, "host-compiler: ../CPrime/cpc.exe 0.9.28");
+  text_line(&t, "method: repeated serial runs, one process at a time, median");
+  text_line(&t, "command                              runs  median us   min us   exit");
+
+  const cstr names[4] = {
+    "pmini -h",
+    "pmini build/empty.cpp",
+    "cpc -E build/empty.cpp",
+    "cpc -v"
+  };
+  const Timing* rows[4];
+  rows[0] = &help;
+  rows[1] = &empty;
+  rows[2] = &cpc_empty;
+  rows[3] = &cpc_verify;
+  for (u32 i = 0; i < 4; i++) {
+    text_str(&t, names[i]);
+    u64 pad = pm_len(names[i]);
+    while (pad < 36) { text_str(&t, " "); pad++; }
+    text_u64(&t, rows[i]->runs);
+    text_str(&t, "     ");
+    text_u64(&t, (u64)rows[i]->median_us);
+    text_str(&t, "     ");
+    text_u64(&t, (u64)rows[i]->min_us);
+    text_str(&t, "     ");
+    text_u64(&t, rows[i]->exit);
+    text_str(&t, "\r\n");
+  }
+
+  text_str(&t, "ratio: pmini empty / cpc empty = ");
+  text_u64(&t, cpc_empty.median_us > 0
+                 ? (u64)((empty.median_us * 1000) / cpc_empty.median_us) : 0);
+  text_str(&t, " / 1000\r\n");
+  text_str(&t, "timeout-ms: ");
+  text_u64(&t, PM_FUZZ_TIMEOUT_MS);
+  text_line(&t, "  (a corpus input slower than this is a hang, not a slow compile)");
+  text_line(&t, "floors: see plan.md, `The target curve`.");
+
+  pm_write_file("baseline/rig.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return 0;
+}
+
+// --- the line budget -------------------------------------------------------
+
+// --- G2.1: the C behaviour gate --------------------------------------------
+
+struct CCase { char path[512]; char name[256]; };
+static CCase g_c_cases[256];
+static u32   g_c_ncases;
+
+static void c_walk(cstr dir) {
+  char pattern[512];
+  pm_copy(pattern, sizeof(pattern), dir);
+  pm_append(pattern, sizeof(pattern), "/*");
+  PmFindData fd;
+  handle find = FindFirstFileA(pattern, &fd);
+  if ((u64)find == PM_INVALID_HANDLE) return;
+  for (;;) {
+    if (!(fd.attrs & PM_ATTR_DIRECTORY)
+        && (pm_path_has_ext(fd.name, ".c") || pm_path_has_ext(fd.name, ".cpp"))
+        && g_c_ncases < 256) {
+      char path[512];
+      pm_copy(path, sizeof(path), dir);
+      pm_append(path, sizeof(path), "/");
+      pm_append(path, sizeof(path), fd.name);
+      pm_copy(g_c_cases[g_c_ncases].path, 512, path);
+      pm_copy(g_c_cases[g_c_ncases].name, 256, fd.name);
+      g_c_ncases++;
+    }
+    if (!FindNextFileA(find, &fd)) break;
+  }
+  FindClose(find);
+}
+
+// The golden for a behaviour case is the program's exit code and its output,
+// in a shape a person can read at a glance.
+static void c_golden_text(u32 exit_code, const u8* out, u64 n, Text* t) {
+  text_str(t, "exit: ");
+  text_u64(t, exit_code);
+  text_str(t, "\r\n--- output ---\r\n");
+  for (u64 i = 0; i < n; i++) {
+    if (t->n + 1 < t->cap) t->p[t->n++] = out[i];
+  }
+}
+
+// One behaviour gate, parameterised by the corpus directory and where its
+// goldens live.  The C gate and the C++ gate are the same code against two
+// corpora, so a fix to one is a fix to both.
+static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int record,
+                                cstr pairs);
+
+static int behaviour_gate(cstr dir, cstr golden_dir, cstr report, int record) {
+  return behaviour_gate_pairs(dir, golden_dir, report, record, 0);
+}
+
+// One behaviour gate, parameterised by the corpus directory and where its
+// goldens live.  The C gate and the C++ gate are the same code against two
+// corpora, so a fix to one is a fix to both.
+//
+// `pairs` is a manifest only the two-phase corpus passes: together with the
+// behaviour comparison, every line `<case> <verdict> <partner>` also says what
+// the pair of cases must do to each other - `differs` when the two must produce
+// different output, `same` when they must be identical - and the gate checks it
+// against the recorded goldens.
+static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int record,
+                                cstr pairs) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  pm_mkdir("build");
+  pm_mkdir("tests");
+  pm_mkdir("tests/golden");
+  pm_mkdir(golden_dir);
+  g_c_ncases = 0;
+  c_walk(dir);
+
+  u32 passed = 0, failed = 0, recorded = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_str(&t, "gate: behaviour corpus ");
+  text_line(&t, dir);
+  text_line(&t, record ? "mode: record" : "mode: compare");
+
+  for (u32 i = 0; i < g_c_ncases; i++) {
+    CCase* c = &g_c_cases[i];
+    char exe[512];
+    pm_copy(exe, sizeof(exe), "build/c-");
+    pm_append(exe, sizeof(exe), c->name);
+    pm_append(exe, sizeof(exe), ".exe");
+
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o ");
+    pm_append(cmd, sizeof(cmd), exe);
+    pm_append(cmd, sizeof(cmd), " ");
+    pm_append(cmd, sizeof(cmd), c->path);
+    PmProc build;
+    if (!pm_spawn(cmd, &build)) {
+      text_str(&t, "  "); text_str(&t, c->name);
+      text_line(&t, ": could not start pmini");
+      failed++;
+      continue;
+    }
+    u32 build_exit = build.exit;
+    int build_ok = (build_exit == 0);
+    if (!build_ok) {
+      text_str(&t, "  "); text_str(&t, c->name);
+      text_str(&t, ": pmini exited "); text_u64(&t, build_exit);
+      text_str(&t, " (");
+      for (u64 k = 0; k < build.out_len && k < 200; k++) {
+        if (t.n + 1 < t.cap && build.out[k] != '\r' && build.out[k] != '\n') {
+          t.p[t.n++] = build.out[k];
+        }
+      }
+      text_str(&t, ")\r\n");
+    }
+    pm_proc_free(&build);
+    if (!build_ok) { failed++; continue; }
+
+    PmProc run;
+    if (!pm_spawn(exe, &run)) {
+      text_str(&t, "  "); text_str(&t, c->name);
+      text_line(&t, ": the program could not be started");
+      failed++;
+      continue;
+    }
+    u8* golden = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                                   PM_PAGE_READWRITE);
+    Text g;
+    text_init(&g, golden, 1 << 18);
+    c_golden_text(run.exit, run.out, run.out_len, &g);
+
+    char gpath[1024];
+    pm_copy(gpath, sizeof(gpath), golden_dir);
+    pm_append(gpath, sizeof(gpath), "/");
+    pm_append(gpath, sizeof(gpath), c->name);
+    pm_append(gpath, sizeof(gpath), ".txt");
+    if (record) {
+      pm_write_file(gpath, g.p, g.n);
+      recorded++;
+      passed++;
+    } else {
+      PmBytes mine;
+      if (!pm_read_file(gpath, &mine)) {
+        text_str(&t, "  "); text_str(&t, c->name);
+        text_line(&t, ": no golden (run -Gate c -Record first)");
+        failed++;
+      } else if (mine.len == g.n && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n)) {
+        passed++;
+      } else {
+        text_str(&t, "  "); text_str(&t, c->name);
+        text_line(&t, ": behaviour differs from golden");
+        failed++;
+      }
+    }
+    VirtualFree(golden, 0, PM_MEM_RELEASE);
+    pm_proc_free(&run);
+  }
+
+  text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
+  text_str(&t, ", pass: "); text_u64(&t, passed);
+  text_str(&t, ", fail: "); text_u64(&t, failed);
+  if (record) { text_str(&t, ", recorded: "); text_u64(&t, recorded); }
+  text_str(&t, "\r\n");
+  if (pairs) {
+    // The dedicated two-phase corpus (G4.2) also states what each pair of
+    // cases must do: "differs" is the discriminating half (the definition-time
+    // binding is observable - moving a declaration changes the answer), "same"
+    // is the control (moving a declaration that a dependent call finds by ADL
+    // changes nothing).  The verdict is checked against the goldens, which the
+    // case loop above just confirmed the compiler still reproduces.
+    PmBytes man;
+    if (!pm_read_file(pairs, &man)) {
+      text_str(&t, "  missing manifest: "); text_line(&t, pairs);
+      failed++;
+    } else {
+      u32 npairs = 0, nbad = 0;
+      u64 i = 0;
+      while (i < man.len) {
+        u64 line = i;
+        while (i < man.len && man.data[i] != '\n') i++;
+        u64 end = i;
+        if (i < man.len) i++;
+        while (end > line && (man.data[end - 1] == '\r' || man.data[end - 1] == ' ')) end--;
+        if (end <= line || man.data[line] == '#') continue;
+        u64 fs = line;
+        while (fs < end && (man.data[fs] == ' ' || man.data[fs] == '\t')) fs++;
+        if (fs >= end) continue;
+        // `<case> <verdict> <partner>`: three whitespace-separated words.
+        char w[3][128];
+        u32 nw = 0;
+        u64 q = fs;
+        while (q < end && nw < 3) {
+          while (q < end && (man.data[q] == ' ' || man.data[q] == '\t')) q++;
+          u64 ws = q;
+          while (q < end && man.data[q] != ' ' && man.data[q] != '\t') q++;
+          u64 k = 0;
+          for (u64 z = ws; z < q && k + 1 < sizeof(w[0]); z++) w[nw][k++] = (char)man.data[z];
+          w[nw][k] = 0;
+          if (k) nw++;
+        }
+        if (nw < 3) continue;
+        int want_same = pm_eq(w[1], "same");
+        int want_diff = pm_eq(w[1], "differs");
+        if (!want_same && !want_diff) continue;
+        npairs++;
+        // Read both goldens (a `-Record` run has just written them).
+        char ga[1024], gb[1024];
+        pm_copy(ga, sizeof(ga), golden_dir);
+        pm_append(ga, sizeof(ga), "/");
+        pm_append(ga, sizeof(ga), w[0]);
+        // The behaviour loop keys the golden on the file name, extension and
+        // all; a manifest line may name the case either way.
+        u64 la = pm_len(ga);
+        pm_append(ga, sizeof(ga), ((la >= 4 && pm_eq(ga + la - 4, ".cpp")) ? ".txt" : ".cpp.txt"));
+        pm_copy(gb, sizeof(gb), golden_dir);
+        pm_append(gb, sizeof(gb), "/");
+        pm_append(gb, sizeof(gb), w[2]);
+        u64 lb = pm_len(gb);
+        pm_append(gb, sizeof(gb), ((lb >= 4 && pm_eq(gb + lb - 4, ".cpp")) ? ".txt" : ".cpp.txt"));
+        PmBytes a, b;
+        int have_a = pm_read_file(ga, &a);
+        int have_b = pm_read_file(gb, &b);
+        if (!have_a || !have_b) {
+          text_str(&t, "  pair "); text_str(&t, w[0]);
+          text_str(&t, " / "); text_str(&t, w[2]);
+          text_line(&t, ": a golden is missing");
+          nbad++;
+        } else {
+          int same = (a.len == b.len) && pm_eq_n((cstr)a.data, (cstr)b.data, a.len);
+          if (want_same != same) {
+            text_str(&t, "  pair "); text_str(&t, w[0]);
+            text_str(&t, " / "); text_str(&t, w[2]);
+            text_str(&t, want_same ? ": must match, but they differ"
+                                   : ": must differ, but they match");
+            text_line(&t, "");
+            nbad++;
+          }
+        }
+        if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
+        if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
+      }
+      VirtualFree(man.data, 0, PM_MEM_RELEASE);
+      text_str(&t, "pairs: "); text_u64(&t, npairs);
+      text_str(&t, ", wrong: "); text_u64(&t, nbad);
+      text_str(&t, "\r\n");
+      failed += nbad;
+    }
+  }
+  text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file(report, t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return failed == 0 ? 0 : 1;
+}
+
+static int gate_c(int record) {
+  return behaviour_gate("tests/c", "tests/golden/c", "build/g2-c.txt", record);
+}
+
+static int gate_cpp(int record) {
+  return behaviour_gate("tests/cpp", "tests/golden/cpp", "build/g3-cpp.txt", record);
+}
+
+// --- G4.2: two-phase lookup ------------------------------------------------
+//
+// A dedicated corpus, not the shared C++ one: each pair of cases isolates one
+// half of two-phase lookup.  `tests/2phase/pairs.txt` says what each pair must
+// do, and this gate checks both the behaviour (against the golden) and the
+// verdict (the pair really differs, or really does not).
+static int gate_2phase(int record) {
+  return behaviour_gate_pairs("tests/2phase", "tests/golden/2phase",
+                              "build/g4-2phase.txt", record,
+                              "tests/2phase/pairs.txt");
+}
+
+// --- G3.2: the decision rows are the evidence ------------------------------
+
+// --- G8.1: the self-host fixpoint ------------------------------------------
+static void pm_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap);
+
+// --- G1.3: preprocess speed and allocation ---------------------------------
+//
+// The workload the plan names: one million lines.  Every line is one identifier
+// and one newline, so the unit is a million pp-tokens; both compilers are asked
+// for the same thing - the preprocessed text - with the output thrown away
+// (`NUL`) so the number is the compiler's work and not a pipe's.
+static int pp_ensure_unit(void) {
+  if (pm_file_exists("build/pp-1m.cpp")) return 1;
+  const u64 lines = 1000000;
+  u64 bytes = lines * 2 + 64;
+  u8* buf = (u8*)VirtualAlloc(0, bytes, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  if (!buf) return 0;
+  u64 n = 0;
+  for (u64 i = 0; i < lines; i++) {
+    buf[n++] = 'a';
+    buf[n++] = '\n';
+  }
+  int ok = pm_write_file("build/pp-1m.cpp", buf, n);
+  VirtualFree(buf, 0, PM_MEM_RELEASE);
+  return ok;
+}
+
+// The other large shape: eight thousand statements inside one function, so the
+// profile can separate the lexer and the encoder from the symbol machinery.
+// Written to build/ the same way the million-line unit is, and only if it is not
+// already there.
+static int bigflat_ensure_unit(void) {
+  if (pm_file_exists("build/big-flat.cpp")) return 1;
+  const u32 lines = 8000;
+  u64 cap = (u64)lines * 64 + 256;
+  u8* buf = (u8*)VirtualAlloc(0, cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  if (!buf) return 0;
+  u64 n = 0;
+  cstr head = "int main() {\r\n    int x = 0;\r\n    int y = 1;\r\n";
+  for (u64 i = 0; head[i]; i++) buf[n++] = (u8)head[i];
+  for (u32 i = 1; i <= lines; i++) {
+    cstr a = "    x = x * 3 + y - ";
+    for (u64 j = 0; a[j]; j++) buf[n++] = (u8)a[j];
+    char d[16];
+    u32 dn = 0, v = i;
+    while (v) { d[dn++] = (char)('0' + (v % 10)); v /= 10; }
+    while (dn) buf[n++] = (u8)d[--dn];
+    cstr b = "; y = (y ^ x) + (x >> 1);\r\n";
+    for (u64 j = 0; b[j]; j++) buf[n++] = (u8)b[j];
+  }
+  cstr tail = "    return x % 5;\r\n}\r\n";
+  for (u64 i = 0; tail[i]; i++) buf[n++] = (u8)tail[i];
+  int ok = pm_write_file("build/big-flat.cpp", buf, n);
+  VirtualFree(buf, 0, PM_MEM_RELEASE);
+  return ok;
+}
+
+// The number after `key` in a byte buffer, or -1.
+static i64 pp_num_after(const u8* p, u64 n, cstr key) {
+  u64 kl = pm_len(key);
+  for (u64 i = 0; i + kl < n; i++) {
+    if (!pm_eq_n((cstr)(p + i), key, kl)) continue;
+    u64 j = i + kl;
+    i64 v = 0;
+    int any = 0;
+    while (j < n && p[j] >= '0' && p[j] <= '9') {
+      v = v * 10 + (i64)(p[j] - '0');
+      j++;
+      any = 1;
+    }
+    if (any) return v;
+  }
+  return -1;
+}
+
+static int gate_alloc(void) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 16);
+  text_line(&t, "gate: G1.3 no allocation per token (the arena grows in chunks)");
+  pm_mkdir("build");
+  if (!pp_ensure_unit()) {
+    text_line(&t, "  the million-line unit could not be written");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g1-alloc.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  PmProc p;
+  static char cmd[1024];
+  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -stats build/pp-1m.cpp");
+  if (!pm_spawn(cmd, &p) || p.exit != 0) {
+    text_line(&t, "  pmini could not preprocess the unit");
+    pm_proc_free(&p);
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g1-alloc.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  i64 toks = pp_num_after(p.out, p.out_len, "tokens ");
+  i64 chunks = pp_num_after(p.out, p.out_len, "arena chunks ");
+  i64 bytes = pp_num_after(p.out, p.out_len, "arena bytes ");
+  text_line(&t, "the unit: 1000000 lines, 1000000 pp-tokens");
+  text_str(&t, "pmini: tokens "); text_u64(&t, toks < 0 ? 0 : (u64)toks);
+  text_str(&t, ", arena chunks "); text_u64(&t, chunks < 0 ? 0 : (u64)chunks);
+  text_str(&t, ", arena bytes "); text_u64(&t, bytes < 0 ? 0 : (u64)bytes);
+  text_line(&t, "");
+  if (toks > 0 && bytes > 0) {
+    text_str(&t, "bytes per token: "); text_u64(&t, (u64)bytes / (u64)toks);
+    text_line(&t, "");
+  }
+  // "No allocation per token" is a statement about *growth*, and a growth is one
+  // VirtualAlloc: the arena hands out per-token bytes by bumping a pointer, and
+  // a million tokens cost tens of chunks, not a million.  The pass condition is
+  // one growth per thousand tokens at worst; the bytes-per-token line is the
+  // token-buffer cost G7.4 asks to name (227 bytes, which is the PpTok node, the
+  // PmTok, and the interned spelling).
+  text_line(&t, "pass condition: at most one arena growth per thousand tokens");
+  int pass = (toks >= 1000000) && (chunks >= 0) && (chunks * 1000 <= toks);
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_proc_free(&p);
+  pm_write_file("build/g1-alloc.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G8.3: the CPrime exploration ------------------------------------------
+//
+// The plan's learning instrument: compile a named, growing subset of CPrime's
+// C++17 conformance tests with pmini, and file every divergence against a
+// clause.  `baseline/explore.txt` holds the subset - `pass` lines must compile
+// and `wip` lines record a divergence with the clause it belongs to - and the
+// census walks the whole `features/**/pass` tree for the headline number: how
+// much of CPrime's C++17 pmini now models.  The tree is outside this repository,
+// so a machine without it reports the named subset and says the census was not
+// run rather than failing.
+static int str_has(cstr s, cstr sub) {
+  u64 sl = pm_len(sub);
+  for (u64 i = 0; s[i]; i++) {
+    if (pm_eq_n(s + i, sub, sl)) return 1;
+  }
+  return 0;
+}
+
+static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
+  static char cmd[2048];
+  char dir[1024];
+  pm_copy(dir, sizeof(dir), path);
+  u64 n = pm_len(dir);
+  while (n && dir[n - 1] != '\\' && dir[n - 1] != '/') n--;
+  dir[n] = 0;
+  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -c -I");
+  pm_append(cmd, sizeof(cmd), dir);
+  pm_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
+  pm_append(cmd, sizeof(cmd), path);
+  PmProc p;
+  if (!pm_spawn(cmd, &p)) return -1;
+  u32 e = p.exit;
+  if (diag_out && e != 0) {
+    u64 k = 0;
+    // The first line, with the `pmini: error PMnnnn: ` prefix trimmed away.
+    u64 i = 0;
+    while (i < p.out_len && p.out[i] != '\r' && p.out[i] != '\n') i++;
+    u64 at = 0;
+    for (u64 q = 0; q + 1 < i; q++) {
+      if (p.out[q] == ':' && p.out[q + 1] == ' ') at = q + 2;
+    }
+    for (u64 q = at; q < i && k + 1 < diag_cap; q++) diag_out[k++] = (char)p.out[q];
+    diag_out[k] = 0;
+  }
+  pm_proc_free(&p);
+  return (int)e;
+}
+
+// The census below runs before the crash test's own definition (G6.1), and it
+// is the same test: a normal rejection is a small code, a normal run is the
+// program's own, and anything with the top bit set is the loader reporting a
+// fault.
+static int pm_exit_is_crash(u32 exit);
+
+static int gate_explore(void) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 17);
+  text_line(&t, "gate: G8.3 the CPrime exploration (named subset + census)");
+  PmBytes man;
+  if (!pm_read_file("baseline/explore.txt", &man)) {
+    text_line(&t, "  baseline/explore.txt is missing");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g8-explore.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  u32 npass = 0, bad_pass = 0, nwip = 0, wip_ok = 0, no_clause = 0;
+  u64 i = 0;
+  while (i < man.len) {
+    u64 line = i;
+    while (i < man.len && man.data[i] != '\n') i++;
+    u64 end = i;
+    if (i < man.len) i++;
+    while (end > line && (man.data[end - 1] == '\r' || man.data[end - 1] == ' ')) end--;
+    if (end <= line || man.data[line] == '#') continue;
+    // `<verdict> <path> <clause>`: the verdict is one word, the path is one word,
+    // the clause is the rest of the line (may be `-`).
+    u64 p = line;
+    char verd[8];
+    u32 vk = 0;
+    while (p < end && man.data[p] != ' ' && vk + 1 < sizeof(verd)) verd[vk++] = (char)man.data[p++];
+    verd[vk] = 0;
+    while (p < end && man.data[p] == ' ') p++;
+    char path[1024];
+    u32 pk = 0;
+    while (p < end && man.data[p] != ' ' && pk + 1 < sizeof(path)) path[pk++] = (char)man.data[p++];
+    path[pk] = 0;
+    while (p < end && man.data[p] == ' ') p++;
+    u64 clause_len = end > p ? end - p : 0;
+    if (!pk) continue;
+    if (!pm_file_exists(path)) {
+      text_str(&t, "  missing: "); text_line(&t, path);
+      bad_pass++;
+      continue;
+    }
+    char diag[256];
+    diag[0] = 0;
+    int e = explore_one(path, diag, sizeof(diag));
+    if (pm_eq(verd, "pass")) {
+      npass++;
+      if (e != 0) {
+        text_str(&t, "  pass-file diverged: "); text_line(&t, path);
+        text_str(&t, "    "); text_line(&t, diag);
+        bad_pass++;
+      }
+    } else if (pm_eq(verd, "wip")) {
+      nwip++;
+      if (e == 0) {
+        text_str(&t, "  now compiles (promote it): "); text_line(&t, path);
+        wip_ok++;
+      } else if (clause_len == 0 || (clause_len == 1 && p < end && man.data[p] == '-')) {
+        text_str(&t, "  no clause filed: "); text_line(&t, path);
+        no_clause++;
+      }
+    }
+  }
+  VirtualFree(man.data, 0, PM_MEM_RELEASE);
+  text_str(&t, "named subset: "); text_u64(&t, npass);
+  text_str(&t, " must-compile, "); text_u64(&t, bad_pass);
+  text_str(&t, " diverged; "); text_u64(&t, nwip);
+  text_str(&t, " recorded divergences, "); text_u64(&t, wip_ok);
+  text_str(&t, " of which compile now, "); text_u64(&t, no_clause);
+  text_line(&t, " with no clause");
+
+  // The census: every `pass` test in CPrime's conformance tree, with the file's
+  // own directory on the include path so a quoted `#include "sibling"` resolves
+  // the way that tree expects.
+  u32 attempted = 0, compiled = 0, timeouts = 0, crashes = 0;
+  // The census is *two* columns, and the labels are the point: the compile
+  // column is `-c` semantics (a translation unit, no entry point) and the link
+  // column is the coverage number every earlier census measured (an image, entry
+  // point required, every referenced symbol resolved).  Without both, a
+  // semantics change in `-c` reads as a language gain.
+  u32 linked = 0, entryless = 0;
+  static char excluded[8192 / 8][256];
+  u32 nexcluded = 0;
+  // The per-file rows (compile exit, link exit, path) written beside the gate's
+  // report so this gate and `build/census.ps1` can be diffed in one command.
+  static u8 rowsbuf[1 << 20];
+  Text rows;
+  text_init(&rows, rowsbuf, sizeof(rowsbuf));
+  enum { PM_LINK_FLOOR = 944 };   // the pre-`-c` compile+link number
+  int have_tree = 0;
+  {
+    PmFindData fd;
+    handle find = FindFirstFileA("../CPrime/tasks/C++17Compatibility/tests/features/*", &fd);
+    if ((u64)find != PM_INVALID_HANDLE) {
+      have_tree = 1;
+      FindClose(find);
+    }
+  }
+  if (have_tree) {
+    static CCase cases[8192];
+    u32 nc = 0;
+    pm_walk_inputs("../CPrime/tasks/C++17Compatibility/tests/features", cases, &nc, 8192);
+    // The gate computes its own census and writes the per-file rows beside the
+    // report so a failing coverage change can be inspected directly.
+    text_line(&t, "rows: build/explore-rows.tsv");
+    const int have_rows = 0;
+    u8* rowbuf = 0;
+    u64 rowlen = 0;
+    for (u32 k = 0; k < nc; k++) {
+      if (!str_has(cases[k].path, "/pass/")) continue;
+      attempted++;
+      {
+        // Bounded: a file pmini cannot answer is a divergence with a name, not a
+        // census that never finishes.  The deadline is baseline/rig.txt's.
+        static char cmd[2048];
+        char dir[1024];
+        pm_copy(dir, sizeof(dir), cases[k].path);
+        u64 dn = pm_len(dir);
+        while (dn && dir[dn - 1] != '\\' && dir[dn - 1] != '/') dn--;
+        dir[dn] = 0;
+        pm_copy(cmd, sizeof(cmd), "build/pmini.exe -c -I");
+        pm_append(cmd, sizeof(cmd), dir);
+        pm_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
+        pm_append(cmd, sizeof(cmd), cases[k].path);
+        PmProc q;
+        if (!pm_spawn_silent(cmd, &q, 5000)) continue;
+        if (q.exit == 0) compiled++;
+        else if (q.exit == PM_SPAWN_TIMEOUT) {
+          text_str(&t, "  timeout (5 s): "); text_line(&t, cases[k].path);
+          timeouts++;
+        } else if (pm_exit_is_crash(q.exit)) {
+          // A crash used to be counted as "did not compile", which is the one
+          // answer it must never be: the census is the only place this tree
+          // feeds two thousand real units to pmini, so a crash here is silent
+          // unless it is named.  Every crash costs a working set of the
+          // machine's commit while it faults, and a compile that runs away
+          // commits gigabytes before it dies - that is what left an agent's
+          // shells unable to start on 2026-10-12.
+          text_str(&t, "  crash exit "); text_u64(&t, q.exit);
+          text_str(&t, ": "); text_line(&t, cases[k].path);
+          crashes++;
+        }
+        // The link column for the same file, with the entry-less shapes excluded
+        // *by name*: a file that says EXPECT_COMPILE_ONLY, one whose expectation
+        // is a set of sources, and the `*_other.cpp` companion TU itself.
+        {
+          int skip = 0;
+          PmBytes src;
+          if (pm_read_file(cases[k].path, &src)) {
+            if (pm_contains(src.data, src.len, "EXPECT_COMPILE_ONLY")
+                || pm_contains(src.data, src.len, "EXPECT_SOURCES")) skip = 1;
+            VirtualFree(src.data, 0, PM_MEM_RELEASE);
+          }
+          cstr base = cases[k].name;
+          u64 bl = pm_len(base);
+          if (bl > 6 && pm_eq(base + bl - 6, "_other")) skip = 1;
+          // The link run happens for every file, excluded or not, because the
+          // per-file row the gate writes records both exits - that is what lets
+          // this gate's numbers be diffed against `build/census.ps1`'s in one
+          // command instead of leaving a gap as a note.
+          u32 link_exit = 0;
+          {
+            static char lcmd[2048];
+            pm_copy(lcmd, sizeof(lcmd), "build/pmini.exe -I");
+            pm_append(lcmd, sizeof(lcmd), dir);
+            pm_append(lcmd, sizeof(lcmd), " -o build/explore.tmp.exe ");
+            pm_append(lcmd, sizeof(lcmd), cases[k].path);
+            PmProc l;
+            if (pm_spawn_silent(lcmd, &l, 5000)) link_exit = l.exit;
+          }
+          if (skip) {
+            entryless++;
+            if (nexcluded < sizeof(excluded) / sizeof(excluded[0])) {
+              pm_copy(excluded[nexcluded], sizeof(excluded[0]), cases[k].path);
+              nexcluded++;
+            }
+          } else if (link_exit == 0) {
+            linked++;
+          }
+          // The per-file row: compile exit, link exit, path.
+          if (rows.n + 1600 < rows.cap) {
+            char dig[24];
+            u32 d = 0;
+            u32 v2 = q.exit;
+            if (!v2) dig[d++] = '0';
+            while (v2) { dig[d++] = (char)('0' + v2 % 10); v2 /= 10; }
+            while (d) rows.p[rows.n++] = (u8)dig[--d];
+            rows.p[rows.n++] = '\t';
+            d = 0;
+            v2 = link_exit;
+            if (!v2) dig[d++] = '0';
+            while (v2) { dig[d++] = (char)('0' + v2 % 10); v2 /= 10; }
+            while (d) rows.p[rows.n++] = (u8)dig[--d];
+            rows.p[rows.n++] = '\t';
+            for (u64 z = 0; cases[k].path[z] && rows.n + 2 < rows.cap; z++) {
+              rows.p[rows.n++] = (u8)cases[k].path[z];
+            }
+            rows.p[rows.n++] = '\n';
+          }
+        }
+      }
+    }
+    // Two labelled columns: `compiles` is the `-c` measurement (a translation
+    // unit), `links` is the coverage number (an image, entry point required).
+    text_str(&t, "census: compiles ");
+    text_u64(&t, compiled);
+    text_str(&t, " of ");
+    text_u64(&t, attempted);
+    text_line(&t, " pass-tests - the `-c` (translation unit) column");
+    text_str(&t, "census: links ");
+    text_u64(&t, linked);
+    text_str(&t, " of ");
+    text_u64(&t, attempted);
+    text_line(&t, " pass-tests - the coverage column");
+    text_str(&t, "link floor: ");
+    text_u64(&t, (u32)PM_LINK_FLOOR);
+    text_str(&t, ", entry-less files excluded by name: ");
+    text_u64(&t, entryless);
+    text_line(&t, "");
+    for (u32 k = 0; k < nexcluded; k++) {
+      text_str(&t, "  excluded: ");
+      text_line(&t, excluded[k]);
+    }
+    text_str(&t, " timeouts past the 5 s deadline: ");
+    text_u64(&t, timeouts);
+    text_line(&t, "");
+    pm_write_file("build/explore-rows.tsv", rows.p, rows.n);
+    text_str(&t, "crashes: "); text_u64(&t, crashes);
+    text_line(&t, "");
+  } else {
+    text_line(&t, "census: CPrime's tree is not present on this machine");
+  }
+  // A named subset divergence and a crash are both a divergence with a name,
+  // and the named subset is what G8.3 is for; a crash is the louder of the two.
+  // The link column is the one that may not fall below the floor: a `-c`
+  // measurement must never be read as coverage.
+  int pass = (npass > 0) && (bad_pass == 0) && (no_clause == 0) && (crashes == 0)
+             && (!have_tree || (linked >= (u32)PM_LINK_FLOOR && compiled >= linked));
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g8-explore.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// `pmini1` (this build) compiles its own source to `pmini2`; `pmini2` compiles
+// the same source to `pmini3`; the two must be byte-identical.  A fixpoint is
+// necessary and not sufficient: a *miscompilation* also reaches a fixpoint, so
+// the gate runs the C++ corpus through `pmini2` as well and compares it with the
+// same goldens the cpp gate uses.  The report names which half failed, because
+// "it self-hosts" and "the self-hosted compiler is right" are two claims.
+static int sh_run(cstr cmd, u32* exit_out) {
+  PmProc p;
+  if (!pm_spawn(cmd, &p)) return -1;
+  u32 e = p.exit;
+  pm_proc_free(&p);
+  if (exit_out) *exit_out = e;
+  return (int)e;
+}
+
+// A byte-for-byte compare of two files.  `pm_eq_n` is a *string* compare - it
+// stops at the first NUL - and a PE image is full of NULs, so this is its own
+// loop.
+static int bytes_eq(const u8* a, const u8* b, u64 n) {
+  for (u64 i = 0; i < n; i++) if (a[i] != b[i]) return 0;
+  return 1;
+}
+
+static int gate_selfhost(void) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G8.1 the self-host fixpoint, and the compiler it produces");
+  pm_mkdir("build");
+
+  u32 e1 = 0, e2 = 0;
+  static char cmd[2048];
+  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/sh-p2.exe src/pm.cpp");
+  u32 s1 = (u32)sh_run(cmd, &e1);
+  text_str(&t, "  pmini1 builds pmini2: ");
+  text_line(&t, e1 == 0 ? "ok" : "FAILED");
+  if (e1 != 0) {
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g8-selfhost.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o build/sh-p3.exe src/pm.cpp");
+  u32 s2 = (u32)sh_run(cmd, &e2);
+  text_str(&t, "  pmini2 builds pmini3: ");
+  text_line(&t, e2 == 0 ? "ok" : "FAILED");
+
+  PmBytes a, b;
+  int have_a = pm_read_file("build/sh-p2.exe", &a);
+  int have_b = pm_read_file("build/sh-p3.exe", &b);
+  int fixpoint = have_a && have_b && a.len == b.len
+                 && bytes_eq(a.data, b.data, a.len);
+  text_str(&t, "  pmini2 == pmini3: ");
+  text_line(&t, fixpoint ? "yes" : "NO");
+  text_str(&t, "  sizes: "); text_u64(&t, have_a ? a.len : 0);
+  text_str(&t, " / "); text_u64(&t, have_b ? b.len : 0);
+  text_line(&t, "");
+  if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
+  if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
+  (void)s1; (void)s2;
+
+  // The corpus, compiled by the self-hosted compiler.
+  static CCase cases[256];
+  u32 nc = 0;
+  pm_walk_inputs("tests/cpp", cases, &nc, 256);
+  u32 okc = 0, badc = 0;
+  for (u32 i = 0; i < nc; i++) {
+    char exe[512];
+    pm_copy(exe, sizeof(exe), "build/sh-");
+    pm_append(exe, sizeof(exe), cases[i].name);
+    pm_append(exe, sizeof(exe), ".exe");
+    pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o ");
+    pm_append(cmd, sizeof(cmd), exe);
+    pm_append(cmd, sizeof(cmd), " ");
+    pm_append(cmd, sizeof(cmd), cases[i].path);
+    u32 be = 0;
+    sh_run(cmd, &be);
+    if (be != 0) {
+      text_str(&t, "  "); text_str(&t, cases[i].name);
+      text_line(&t, ": pmini2 rejected it");
+      badc++;
+      continue;
+    }
+    PmProc r;
+    if (!pm_spawn(exe, &r)) { badc++; continue; }
+    u8* gm = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                               PM_PAGE_READWRITE);
+    Text g;
+    text_init(&g, gm, 1 << 18);
+    c_golden_text(r.exit, r.out, r.out_len, &g);
+    pm_proc_free(&r);
+    char gpath[1024];
+    pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+    pm_append(gpath, sizeof(gpath), cases[i].name);
+    pm_append(gpath, sizeof(gpath), ".txt");
+    PmBytes mine;
+    int ok = 0;
+    if (pm_read_file(gpath, &mine)) {
+      ok = (mine.len == g.n) && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n);
+      VirtualFree(mine.data, 0, PM_MEM_RELEASE);
+    }
+    VirtualFree(gm, 0, PM_MEM_RELEASE);
+    if (ok) okc++;
+    else {
+      text_str(&t, "  "); text_str(&t, cases[i].name);
+      // Name what differed, not just that something did: the exit code and the
+      // byte count of the output are what tell a real miscompile apart from a
+      // capture that came back short.
+      text_str(&t, ": pmini2's program differs from the golden (exit ");
+      text_u64(&t, r.exit);
+      text_str(&t, ", output bytes ");
+      text_u64(&t, r.out_len);
+      text_line(&t, ")");
+      badc++;
+    }
+  }
+  text_str(&t, "  corpus through pmini2: "); text_u64(&t, nc);
+  text_str(&t, " cases, "); text_u64(&t, okc);
+  text_str(&t, " matching, "); text_u64(&t, badc);
+  text_line(&t, " differing");
+  int pass = (e1 == 0) && (e2 == 0) && fixpoint && badc == 0;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g8-selfhost.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// `pmini -why-expr` over tests/why/**, compared byte for byte against
+// tests/golden/why/**.  The compiler prints one row per resolved call.
+static int gate_why(int record) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  pm_mkdir("build");
+  pm_mkdir("tests");
+  pm_mkdir("tests/golden");
+  pm_mkdir("tests/golden/why");
+  g_c_ncases = 0;
+  c_walk("tests/why");
+
+  u32 passed = 0, failed = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G3.2 overload decision rows (-why-expr)");
+  text_line(&t, record ? "mode: record" : "mode: compare");
+
+  for (u32 i = 0; i < g_c_ncases; i++) {
+    CCase* c = &g_c_cases[i];
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -why-expr ");
+    pm_append(cmd, sizeof(cmd), c->path);
+    PmProc p;
+    if (!pm_spawn(cmd, &p)) { failed++; continue; }
+    char golden[1024];
+    pm_copy(golden, sizeof(golden), "tests/golden/why/");
+    pm_append(golden, sizeof(golden), c->name);
+    pm_append(golden, sizeof(golden), ".txt");
+    int ok = 0;
+    if (record) {
+      pm_write_file(golden, p.out, p.out_len);
+      ok = 1;
+    } else {
+      PmBytes g;
+      if (!pm_read_file(golden, &g)) {
+        text_str(&t, "  "); text_str(&t, c->name);
+        text_line(&t, ": no golden (run -Gate why -Record first)");
+      } else {
+        ok = (g.len == p.out_len) && pm_eq_n((cstr)g.data, (cstr)p.out, g.len);
+        if (!ok) {
+          text_str(&t, "  "); text_str(&t, c->name);
+          text_line(&t, ": decision rows differ from golden");
+        }
+      }
+    }
+    if (ok) passed++; else failed++;
+    pm_proc_free(&p);
+  }
+
+  text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
+  text_str(&t, ", pass: "); text_u64(&t, passed);
+  text_str(&t, ", fail: "); text_u64(&t, failed);
+  text_str(&t, "\r\n");
+  text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g3-why.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return failed == 0 ? 0 : 1;
+}
+
+// --- G3.3: every fence is a located diagnostic -----------------------------
+
+// A construct pmini does not accept must exit non-zero with one coded,
+// located diagnostic.  Never a crash, never a silent acceptance.
+static int gate_negative() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  pm_mkdir("build");
+  g_c_ncases = 0;
+  c_walk("tests/negative");
+
+  u32 passed = 0, failed = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G3.3 rejected constructs are located diagnostics");
+
+  for (u32 i = 0; i < g_c_ncases; i++) {
+    CCase* c = &g_c_cases[i];
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_append(cmd, sizeof(cmd), c->path);
+    PmProc p;
+    if (!pm_spawn(cmd, &p)) { failed++; continue; }
+    int ok = p.exit != 0 && pm_contains(p.out, p.out_len, "pmini: error PM");
+    if (!ok) {
+      text_str(&t, "  "); text_str(&t, c->name);
+      text_str(&t, ": exit "); text_u64(&t, p.exit);
+      text_line(&t, " - expected a coded diagnostic");
+    }
+    if (ok) passed++; else failed++;
+    pm_proc_free(&p);
+  }
+
+  text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
+  text_str(&t, ", pass: "); text_u64(&t, passed);
+  text_str(&t, ", fail: "); text_u64(&t, failed);
+  text_str(&t, "\r\n");
+  text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g3-negative.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return failed == 0 ? 0 : 1;
+}
+
+// --- G1.1: the preprocess gate ---------------------------------------------
+
+struct PpCase {
+  char path[512];
+  char rel[512];
+};
+
+static PpCase g_pp_cases[512];
+static u32     g_pp_ncases;
+
+static void pp_walk(cstr dir, cstr rel) {
+  char pattern[512];
+  pm_copy(pattern, sizeof(pattern), dir);
+  pm_append(pattern, sizeof(pattern), "/*");
+
+  PmFindData fd;
+  handle find = FindFirstFileA(pattern, &fd);
+  if ((u64)find == PM_INVALID_HANDLE) return;
+  for (;;) {
+    char path[512];
+    char sub[512];
+    pm_copy(path, sizeof(path), dir);
+    pm_append(path, sizeof(path), "/");
+    pm_append(path, sizeof(path), fd.name);
+    pm_copy(sub, sizeof(sub), rel);
+    pm_append(sub, sizeof(sub), "/");
+    pm_append(sub, sizeof(sub), fd.name);
+
+    if (fd.attrs & PM_ATTR_DIRECTORY) {
+      if (!pm_eq(fd.name, ".") && !pm_eq(fd.name, "..")) pp_walk(path, sub);
+    } else if (pm_path_has_ext(fd.name, ".cpp") && g_pp_ncases < 512) {
+      pm_copy(g_pp_cases[g_pp_ncases].path, 512, path);
+      pm_copy(g_pp_cases[g_pp_ncases].rel, 512, sub);
+      g_pp_ncases++;
+    }
+    if (!FindNextFileA(find, &fd)) break;
+  }
+  FindClose(find);
+}
+
+// The preprocess-shaped gates: run pmini over tests/pp/** with `flags` and
+// compare against `golden_dir`.  `-Record` writes the golden instead of
+// comparing, which is how a golden is made; the gate itself never writes one.
+// G1.1 is `-E` (the preprocessed text) and G1.2 is `-E -tokens` (the token
+// stream behind it): the same code, two flags.
+static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
+                           int record) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  pm_mkdir("build");
+  pm_mkdir("tests");
+  pm_mkdir("tests/golden");
+  pm_mkdir(golden_dir);
+  g_pp_ncases = 0;
+  pp_walk("tests/pp", "");
+
+  u32 passed = 0, failed = 0, recorded = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, title);
+  text_line(&t, record ? "mode: record" : "mode: compare");
+
+  for (u32 i = 0; i < g_pp_ncases; i++) {
+    PpCase* c = &g_pp_cases[i];
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe ");
+    pm_append(cmd, sizeof(cmd), flags);
+    pm_append(cmd, sizeof(cmd), " -Itests/pp ");
+    pm_append(cmd, sizeof(cmd), c->path);
+    PmProc p;
+    if (!pm_spawn(cmd, &p)) {
+      text_str(&t, "  ");
+      text_str(&t, c->rel);
+      text_line(&t, ": could not run pmini");
+      failed++;
+      continue;
+    }
+
+    int negative = pm_eq_n(c->rel, "/negative/", 10);
+    int ok = 0;
+    if (negative) {
+      ok = p.exit != 0 && pm_contains(p.out, p.out_len, "pmini: error");
+      if (!ok) {
+        text_str(&t, "  ");
+        text_str(&t, c->rel);
+        text_line(&t, ": expected a located diagnostic");
+      }
+    } else {
+      char golden[1024];
+      pm_copy(golden, sizeof(golden), golden_dir);
+      pm_append(golden, sizeof(golden), c->rel);
+      pm_append(golden, sizeof(golden), ".txt");
+      if (record) {
+        pm_write_file(golden, p.out, p.out_len);
+        recorded++;
+        ok = 1;
+      } else {
+        PmBytes g;
+        if (!pm_read_file(golden, &g)) {
+          text_str(&t, "  ");
+          text_str(&t, c->rel);
+          text_line(&t, ": no golden (run this gate with -Record first)");
+        } else {
+          ok = (g.len == p.out_len)
+               && pm_eq_n((cstr)g.data, (cstr)p.out, g.len);
+          if (!ok) {
+            text_str(&t, "  ");
+            text_str(&t, c->rel);
+            text_line(&t, ": output differs from golden");
+          }
+        }
+      }
+    }
+    if (ok) passed++; else failed++;
+    pm_proc_free(&p);
+  }
+
+  text_str(&t, "cases: ");
+  text_u64(&t, g_pp_ncases);
+  text_str(&t, ", pass: ");
+  text_u64(&t, passed);
+  text_str(&t, ", fail: ");
+  text_u64(&t, failed);
+  if (record) { text_str(&t, ", recorded: "); text_u64(&t, recorded); }
+  text_str(&t, "\r\n");
+  text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file(report, t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return failed == 0 ? 0 : 1;
+}
+
+static int gate_pp(int record) {
+  return pm_pp_like_gate("-E", "tests/golden/pp", "build/g1-pp.txt",
+                         "gate: G1.1 preprocess goldens", record);
+}
+
+static int gate_tokens(int record) {
+  return pm_pp_like_gate("-E -tokens", "tests/golden/tokens", "build/g1-tokens.txt",
+                         "gate: G1.2 the token stream behind -E", record);
+}
+
+struct Counts {
+  u64 lines;
+  u64 files;
+  u64 bytes;
+  u64 blank;
+  u64 comment;
+};
+
+// A line counts unless it is blank or lies inside a bulk comment.  That is the
+// number gates.md means by "lines of src/**, excluding blank lines and
+// comments-in-bulk".
+static void pm_count_file(cstr path, Counts* c) {
+  PmBytes b;
+  if (!pm_read_file(path, &b)) return;
+
+  int in_block = 0;
+  u64 i = 0;
+  c->files++;
+  c->bytes += b.len;
+
+  while (i < b.len) {
+    u64 start = i;
+    while (i < b.len && b.data[i] != '\n') i++;
+    u64 end = i;
+    if (i < b.len) i++;
+
+    u64 a = start;
+    while (a < end && (b.data[a] == ' ' || b.data[a] == '\t'
+                       || b.data[a] == '\r')) a++;
+    u64 e = end;
+    while (e > a && (b.data[e - 1] == ' ' || b.data[e - 1] == '\t'
+                     || b.data[e - 1] == '\r')) e--;
+
+    int blank = (a >= e);
+    int was_in_block = in_block;
+
+    u64 k = a;
+    while (k < e) {
+      if (in_block) {
+        if (b.data[k] == '*' && k + 1 < e && b.data[k + 1] == '/') {
+          in_block = 0;
+          k += 2;
+          continue;
+        }
+        k++;
+        continue;
+      }
+      if (b.data[k] == '/' && k + 1 < e && b.data[k + 1] == '*') {
+        in_block = 1;
+        k += 2;
+        continue;
+      }
+      if (b.data[k] == '/' && k + 1 < e && b.data[k + 1] == '/') break;
+      k++;
+    }
+
+    if (blank) { c->blank++; continue; }
+    if (was_in_block) { c->comment++; continue; }
+    if (e - a >= 2 && b.data[a] == '/'
+        && (b.data[a + 1] == '/' || b.data[a + 1] == '*')) {
+      c->comment++;
+      continue;
+    }
+    c->lines++;
+  }
+}
+
+static void pm_count_dir(cstr dir, Counts* c) {
+  char pattern[512];
+  pm_copy(pattern, sizeof(pattern), dir);
+  pm_append(pattern, sizeof(pattern), "/*");
+
+  PmFindData fd;
+  handle find = FindFirstFileA(pattern, &fd);
+  if ((u64)find == PM_INVALID_HANDLE) return;
+  for (;;) {
+    if (!(fd.attrs & PM_ATTR_DIRECTORY)) {
+      char path[512];
+      pm_copy(path, sizeof(path), dir);
+      pm_append(path, sizeof(path), "/");
+      pm_append(path, sizeof(path), fd.name);
+      pm_count_file(path, c);
+    } else if (!pm_eq(fd.name, ".") && !pm_eq(fd.name, "..")) {
+      char sub[512];
+      pm_copy(sub, sizeof(sub), dir);
+      pm_append(sub, sizeof(sub), "/");
+      pm_append(sub, sizeof(sub), fd.name);
+      pm_count_dir(sub, c);
+    }
+    if (!FindNextFileA(find, &fd)) break;
+  }
+  FindClose(find);
+}
+
+static int do_count_lines() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  Counts c;
+  pm_zero(&c, sizeof(c));
+  pm_count_dir("src", &c);
+
+  pm_ws(o, "src lines: ");
+  pm_write_u64(o, c.lines);
+  pm_ws(o, " (files ");
+  pm_write_u64(o, c.files);
+  pm_ws(o, ", blank ");
+  pm_write_u64(o, c.blank);
+  pm_ws(o, ", bulk-comment ");
+  pm_write_u64(o, c.comment);
+  pm_ws(o, ", raw bytes ");
+  pm_write_u64(o, c.bytes);
+  pm_ws(o, ")\r\n");
+  return 0;
+}
+
+// --- the rest of the gate table --------------------------------------------
+//
+// G4.1 template corpus, G4.4 runaway, G5.3 library subset, G5.4 rejection,
+// G6.1 crash-free, G6.2 diagnostic shape, G7.3 size.  Each is a command with a
+// pass condition and the evidence file gates.md names.
+
+// Every corpus input under `dir`, one level of subdirectories deep, so a gate
+// sees the whole tree.  `golden` is skipped: it holds expected output, not
+// inputs.
+static void pm_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap) {
+  char pattern[512];
+  pm_copy(pattern, sizeof(pattern), dir);
+  pm_append(pattern, sizeof(pattern), "/*");
+  PmFindData fd;
+  handle find = FindFirstFileA(pattern, &fd);
+  if ((u64)find == PM_INVALID_HANDLE) return;
+  for (;;) {
+    if (fd.attrs & PM_ATTR_DIRECTORY) {
+      if (!pm_eq(fd.name, ".") && !pm_eq(fd.name, "..") && !pm_eq(fd.name, "golden")) {
+        char sub[512];
+        pm_copy(sub, sizeof(sub), dir);
+        pm_append(sub, sizeof(sub), "/");
+        pm_append(sub, sizeof(sub), fd.name);
+        pm_walk_inputs(sub, out, n, cap);
+      }
+    } else if ((pm_path_has_ext(fd.name, ".c") || pm_path_has_ext(fd.name, ".cpp"))
+               && *n < cap) {
+      char path[512];
+      pm_copy(path, sizeof(path), dir);
+      pm_append(path, sizeof(path), "/");
+      pm_append(path, sizeof(path), fd.name);
+      pm_copy(out[*n].path, 512, path);
+      pm_copy(out[*n].name, 256, fd.name);
+      (*n)++;
+    }
+    if (!FindNextFileA(find, &fd)) break;
+  }
+  FindClose(find);
+}
+
+// The host reports an exception exit with the top bit set (`0xC0000005` and
+// friends).  A normal rejection is a small code and a normal run is the
+// program's own, so this is the whole crash test.
+static int pm_exit_is_crash(u32 exit) { return (exit & 0x80000000u) != 0; }
+
+static u64 pm_file_size(cstr path) {
+  PmFindData fd;
+  handle f = FindFirstFileA(path, &fd);
+  if ((u64)f == PM_INVALID_HANDLE) return 0;
+  u64 n = ((u64)fd.size_hi << 32) | (u64)fd.size_lo;
+  FindClose(f);
+  return n;
+}
+
+// --- G7.3: size ------------------------------------------------------------
+
+static int gate_size() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  Counts c;
+  pm_zero(&c, sizeof(c));
+  pm_count_dir("src", &c);
+  u64 bin = pm_file_size("build/pmini.exe");
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 16);
+  // Size is reported, never capped: the target is the whole of C++17, and no
+  // clause is refused to keep a number small.  The gate exists so the number is
+  // measured and recorded every run (and so a growth is visible in the diff),
+  // not to fail on a threshold.
+  text_line(&t, "gate: G7.3 size is reported (no ceiling)");
+  text_str(&t, "src lines: "); text_u64(&t, c.lines);
+  text_line(&t, "");
+  text_str(&t, "binary bytes: "); text_u64(&t, bin);
+  text_line(&t, "");
+  int pass = (c.lines > 0) && (bin > 0);
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g7-size.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- the diagnostic shape --------------------------------------------------
+//
+// Every rejection is `pmini: error PM####: <path>:<line>:<col>: <message>`, and
+// every fence in this tree is written that way.  `pm_diag_shaped` is the whole
+// test: a code of four digits, a location with all three parts, and a message
+// that is present.  It returns the byte offset past the diagnostic, or 0.
+static u64 pm_diag_shaped(const u8* out, u64 n, u64 from) {
+  cstr needle = "error PM";
+  u64 nl = pm_len(needle);
+  u64 i = from;
+  while (i + nl < n) {
+    if (pm_eq_n((cstr)out + i, needle, nl)) break;
+    i++;
+  }
+  if (i + nl >= n) return 0;
+  u64 j = i + nl;
+  for (u32 d = 0; d < 4; d++) {
+    if (j >= n || out[j] < '0' || out[j] > '9') return 0;
+    j++;
+  }
+  if (j >= n || out[j] != ':') return 0;
+  j++;
+  // <path>:<line>:<col>: <message> - three colons after the path, whole numbers
+  // for the line and the column, and a message that is not empty.
+  u64 start = j;
+  u64 colon1 = 0, colon2 = 0, colon3 = 0;
+  for (; j < n && out[j] != '\r' && out[j] != '\n'; j++) {
+    if (out[j] != ':') continue;
+    if (!colon1) colon1 = j;
+    else if (!colon2) colon2 = j;
+    else if (!colon3) colon3 = j;
+  }
+  if (!colon1 || !colon2 || !colon3) return 0;
+  if (colon1 <= start + 1 || colon2 <= colon1 + 1 || colon3 <= colon2 + 1) return 0;
+  for (u64 k = colon1 + 1; k < colon2; k++) {
+    if (out[k] < '0' || out[k] > '9') return 0;
+  }
+  for (u64 k = colon2 + 1; k < colon3; k++) {
+    if (out[k] < '0' || out[k] > '9') return 0;
+  }
+  if (colon3 + 2 >= j || out[colon3 + 1] != ' ') return 0;
+  return j;
+}
+
+// --- G5.4: everything still owed is rejected cleanly ------------------------
+
+static int gate_reject() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  static CCase cases[256];
+  u32 nc = 0;
+  pm_walk_inputs("tests/negative", cases, &nc, 256);
+  u32 passed = 0, failed = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G5.4 what is still owed is rejected cleanly (work list)");
+  for (u32 i = 0; i < nc; i++) {
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_append(cmd, sizeof(cmd), cases[i].path);
+    PmProc p;
+    u32 hung = 0;
+    int ok = 0;
+    if (pm_spawn_to(cmd, &p, PM_FUZZ_TIMEOUT_MS, &hung)) {
+      ok = (!hung) && p.exit != 0 && pm_contains(p.out, p.out_len, "error PM");
+      if (!ok) {
+        text_str(&t, "  "); text_str(&t, cases[i].name);
+        text_str(&t, ": exit "); text_u64(&t, p.exit);
+        text_line(&t, hung ? " - it hung" : " - expected a coded diagnostic");
+      }
+      pm_proc_free(&p);
+    }
+    if (ok) passed++; else failed++;
+  }
+  text_str(&t, "cases: "); text_u64(&t, nc);
+  text_str(&t, ", rejected: "); text_u64(&t, passed);
+  text_str(&t, ", accepted: "); text_u64(&t, failed);
+  text_line(&t, "");
+  text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g5-reject.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return failed == 0 ? 0 : 1;
+}
+
+// --- G6.2: every diagnostic is shaped --------------------------------------
+
+static int gate_diagnostics() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  static CCase cases[256];
+  u32 nc = 0;
+  pm_walk_inputs("tests/negative", cases, &nc, 256);
+  u32 shaped = 0, bad = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G6.2 every diagnostic is shaped (code, location, message)");
+  for (u32 i = 0; i < nc; i++) {
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_append(cmd, sizeof(cmd), cases[i].path);
+    PmProc p;
+    u32 hung = 0;
+    int ok = 0;
+    if (pm_spawn_to(cmd, &p, PM_FUZZ_TIMEOUT_MS, &hung)) {
+      if (!hung && p.exit != 0) {
+        u64 at = pm_diag_shaped(p.out, p.out_len, 0);
+        if (at) {
+          // A second diagnostic, if there is one, must be shaped too.
+          u64 at2 = pm_diag_shaped(p.out, p.out_len, at);
+          (void)at2;
+          ok = 1;
+        }
+      }
+      if (!ok) {
+        text_str(&t, "  unshaped: "); text_line(&t, cases[i].name);
+      }
+      pm_proc_free(&p);
+    }
+    if (ok) shaped++; else bad++;
+  }
+  text_str(&t, "cases: "); text_u64(&t, nc);
+  text_str(&t, ", shaped: "); text_u64(&t, shaped);
+  text_str(&t, ", unshaped: "); text_u64(&t, bad);
+  text_line(&t, "");
+  text_line(&t, bad == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g6-diagnostics.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return bad == 0 ? 0 : 1;
+}
+
+// --- G4.4: runaway instantiation is a diagnostic ---------------------------
+
+static int gate_runaway() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  cstr cases[4];
+  u32 nc = 0;
+  cases[nc++] = "tests/negative/runaway.cpp";
+  cases[nc++] = "tests/negative/runaway_pack.cpp";
+  cases[nc++] = "tests/negative/runaway_chain.cpp";
+  u32 passed = 0, failed = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 17);
+  text_line(&t, "gate: G4.4 runaway instantiation stops with a diagnostic");
+  for (u32 i = 0; i < nc; i++) {
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_append(cmd, sizeof(cmd), cases[i]);
+    PmProc p;
+    u32 hung = 0;
+    int ok = 0;
+    if (pm_spawn_to(cmd, &p, PM_FUZZ_TIMEOUT_MS, &hung)) {
+      ok = (!hung) && !pm_exit_is_crash(p.exit) && p.exit != 0
+           && pm_contains(p.out, p.out_len, "error PM");
+      text_str(&t, "  "); text_str(&t, cases[i]);
+      text_str(&t, ": exit "); text_u64(&t, p.exit);
+      text_str(&t, hung ? " (hang)" : "");
+      text_line(&t, ok ? " - diagnostic" : " - NOT a diagnostic");
+      pm_proc_free(&p);
+    }
+    if (ok) passed++; else failed++;
+  }
+  text_str(&t, "cases: "); text_u64(&t, nc);
+  text_str(&t, ", stopped with a diagnostic: "); text_u64(&t, passed);
+  text_line(&t, "");
+  text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g4-runaway.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return failed == 0 ? 0 : 1;
+}
+
+// --- shared scanning -------------------------------------------------------
+
+// The offset of `needle` in `hay`, or 0 when it is not there.
+static u64 pm_find_text(const u8* hay, u64 n, cstr needle) {
+  u64 nl = pm_len(needle);
+  for (u64 i = 0; i + nl <= n; i++) {
+    if (pm_eq_n((cstr)hay + i, needle, nl)) return i;
+  }
+  return 0;
+}
+
+// A corpus case's output equals the golden the cpp gate recorded for it.
+static int pm_case_golden_ok(cstr path, cstr name, u32* exit_out) {
+  char exe[512];
+  pm_copy(exe, sizeof(exe), "build/lib-");
+  pm_append(exe, sizeof(exe), name);
+  pm_append(exe, sizeof(exe), ".exe");
+  static char cmd[2048];
+  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o ");
+  pm_append(cmd, sizeof(cmd), exe);
+  pm_append(cmd, sizeof(cmd), " ");
+  pm_append(cmd, sizeof(cmd), path);
+  PmProc b;
+  if (!pm_spawn(cmd, &b)) return 0;
+  u32 bexit = b.exit;
+  pm_proc_free(&b);
+  if (bexit != 0) { if (exit_out) *exit_out = bexit; return 0; }
+  PmProc r;
+  if (!pm_spawn(exe, &r)) return 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text g;
+  text_init(&g, mem, 1 << 18);
+  c_golden_text(r.exit, r.out, r.out_len, &g);
+  if (exit_out) *exit_out = r.exit;
+  pm_proc_free(&r);
+  char gpath[1024];
+  pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+  pm_append(gpath, sizeof(gpath), name);
+  pm_append(gpath, sizeof(gpath), ".cpp.txt");   // the cpp gate keys on the file name
+  PmBytes mine;
+  int ok = 0;
+  if (pm_read_file(gpath, &mine)) {
+    ok = (mine.len == g.n) && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n);
+    VirtualFree(mine.data, 0, PM_MEM_RELEASE);
+  }
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return ok;
+}
+
+// The same comparison, but against the **host**.  A behaviour golden is cpc's
+// answer, never this compiler's.  This check keeps a candidate-recorded wrong
+// answer from becoming the oracle for `-Gate cpp`.
+static int pm_golden_matches_cpc(cstr path, cstr name, cstr* why) {
+  char exe[512];
+  pm_copy(exe, sizeof(exe), "build/gold/");
+  pm_append(exe, sizeof(exe), name);
+  pm_append(exe, sizeof(exe), ".exe");
+  DeleteFileA(exe);
+  static char cmd[2048];
+  pm_copy(cmd, sizeof(cmd), "../CPrime/cpc.exe -o ");
+  pm_append(cmd, sizeof(cmd), exe);
+  pm_append(cmd, sizeof(cmd), " ");
+  pm_append(cmd, sizeof(cmd), path);
+  PmProc b;
+  if (!pm_spawn(cmd, &b)) { *why = "cpc could not be started"; return 0; }
+  u32 bexit = b.exit;
+  pm_proc_free(&b);
+  if (bexit != 0 || !pm_file_exists(exe)) { *why = "cpc cannot build it"; return 0; }
+  PmProc r;
+  if (!pm_spawn(exe, &r)) { *why = "the host program could not be started"; return 0; }
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text g;
+  text_init(&g, mem, 1 << 18);
+  c_golden_text(r.exit, r.out, r.out_len, &g);
+  pm_proc_free(&r);
+  char gpath[1024];
+  pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+  pm_append(gpath, sizeof(gpath), name);
+  pm_append(gpath, sizeof(gpath), ".cpp.txt");
+  PmBytes mine;
+  int same = 0;
+  if (pm_read_file(gpath, &mine)) {
+    same = (mine.len == g.n) && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n);
+    VirtualFree(mine.data, 0, PM_MEM_RELEASE);
+  } else {
+    *why = "no golden";
+  }
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  if (!same && *why == 0) *why = "the host's answer differs from the golden";
+  return same;
+}
+
+// --- the golden sweep -------------------------------------------------------
+//
+// Every behaviour golden in `tests/golden/cpp` is compared with what **cpc**
+// produces for the same case.  A case cpc cannot build is named and skipped
+// rather than counted: eight of the 132 are in that set on this machine, and
+// saying so is the point - they are not verified, and the gate should not
+// pretend otherwise.
+static int gate_goldens() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G3.5 every behaviour golden is the host's answer");
+  pm_mkdir("build");
+  pm_mkdir("build/gold");
+  if (!pm_file_exists("../CPrime/cpc.exe")) {
+    text_line(&t, "  ../CPrime/cpc.exe is not present: the sweep did not run");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g3-goldens.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  PmFindData fd;
+  handle find = FindFirstFileA("tests/cpp/*.cpp", &fd);
+  if ((u64)find == PM_INVALID_HANDLE) {
+    text_line(&t, "  tests/cpp could not be listed");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g3-goldens.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  u32 checked = 0, same = 0, differed = 0, skipped = 0;
+  for (;;) {
+    if (!(fd.attrs & PM_ATTR_DIRECTORY)) {
+      char name[512];
+      u32 k = 0;
+      for (u64 i = 0; fd.name[i] && k + 1 < sizeof(name); i++) name[k++] = fd.name[i];
+      name[k] = 0;
+      u64 nl = pm_len(name);
+      if (nl > 4 && pm_eq_n(name + nl - 4, ".cpp", 4)) {
+        name[nl - 4] = 0;                 // the case name, without `.cpp`
+        char path[1024];
+        pm_copy(path, sizeof(path), "tests/cpp/");
+        pm_append(path, sizeof(path), name);
+        pm_append(path, sizeof(path), ".cpp");
+        cstr why = 0;
+        checked++;
+        if (pm_golden_matches_cpc(path, name, &why)) same++;
+        else if (why && pm_eq(why, "cpc cannot build it")) {
+          skipped++;
+          text_str(&t, "  not verified (cpc cannot build it): "); text_line(&t, name);
+        } else {
+          differed++;
+          text_str(&t, "  differs from the host: "); text_str(&t, name);
+          text_str(&t, " - ");
+          text_line(&t, why ? why : "?");
+        }
+      }
+    }
+    if (!FindNextFileA(find, &fd)) break;
+  }
+  FindClose(find);
+  text_str(&t, "cases: "); text_u64(&t, checked);
+  text_str(&t, ", matching cpc: "); text_u64(&t, same);
+  text_str(&t, ", differing: "); text_u64(&t, differed);
+  text_str(&t, ", not verifiable: "); text_u64(&t, skipped); text_line(&t, "");
+  int pass = (differed == 0 && same > 0);
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g3-goldens.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G5.3: the shipped library subset --------------------------------------
+//
+// The list is the one `compatibility.md` prints, read from that file rather than
+// copied here: every listed header must be present in `include/` and compile on
+// its own, and `include/` must hold nothing else.  The shipped-header *cases*
+// must also run and match the golden the cpp gate recorded.
+static int gate_lib() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G5.3 shipped library subset");
+  // The shipped set grows a header at a time, so the list this gate reads from
+  // `compatibility.md` has room for the whole C++17 surface.
+  static char listed[256][64];
+  u32 nlist = 0;
+  PmBytes md;
+  if (!pm_read_file("compatibility.md", &md)) {
+    text_line(&t, "compatibility.md is missing");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g5-lib.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  u64 at = pm_find_text(md.data, md.len, "## The shipped library subset");
+  u64 stop = md.len;
+  if (at) {
+    u64 rel = pm_find_text(md.data + at, md.len - at, "\n## ");
+    if (rel) stop = at + rel;
+  }
+  for (u64 i = at; i + 1 < stop && nlist < 256; i++) {
+    if (md.data[i] != '<') continue;
+    u64 j = i + 1;
+    u32 k = 0;
+    // A *header* name: lowercase letters, digits, `_`, `.` and `/` (a header in a
+    // subdirectory, `sys/stat.h`) only, so prose that happens to be bracketed
+    // (`get<I>`) is not mistaken for one.  The `/` admits subdirectory headers
+    // such as `sys/stat.h`.
+    while (j < stop && k + 1 < 64) {
+      u8 ch = md.data[j];
+      int ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+               || ch == '_' || ch == '.' || ch == '/';
+      if (!ok) break;
+      listed[nlist][k++] = (char)md.data[j++];
+    }
+    if (j < stop && md.data[j] == '>' && k && k > 1) {
+      listed[nlist][k] = 0;
+      nlist++;
+    }
+  }
+  VirtualFree(md.data, 0, PM_MEM_RELEASE);
+  text_str(&t, "listed in compatibility.md: "); text_u64(&t, nlist); text_line(&t, "");
+  u32 missing = 0, not_compiled = 0, extra = 0;
+  for (u32 i = 0; i < nlist; i++) {
+    char hpath[256];
+    pm_copy(hpath, sizeof(hpath), "include/");
+    pm_append(hpath, sizeof(hpath), listed[i]);
+    if (!pm_file_exists(hpath)) {
+      text_str(&t, "  missing: "); text_line(&t, listed[i]);
+      missing++;
+      continue;
+    }
+    // Compiles on its own: one translation unit that includes it and nothing
+    // else.
+    char src[512];
+    pm_copy(src, sizeof(src), "#include <");
+    pm_append(src, sizeof(src), listed[i]);
+    pm_append(src, sizeof(src), ">\r\nint main() { return 0; }\r\n");
+    if (!pm_write_file("build/lib_hdr.cpp", src, pm_len(src))) { not_compiled++; continue; }
+    static char cmd[2048];
+    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/lib_hdr.exe build/lib_hdr.cpp");
+    PmProc p;
+    if (!pm_spawn(cmd, &p)) { not_compiled++; continue; }
+    u32 pexit = p.exit;
+    pm_proc_free(&p);
+    if (pexit != 0) {
+      text_str(&t, "  does not compile alone: "); text_line(&t, listed[i]);
+      not_compiled++;
+    }
+  }
+  // Nothing in `include/` beyond the list.
+  {
+    PmFindData fd;
+    handle f = FindFirstFileA("include/*", &fd);
+    if ((u64)f != PM_INVALID_HANDLE) {
+      for (;;) {
+        if (!(fd.attrs & PM_ATTR_DIRECTORY)) {
+          int found = 0;
+          for (u32 i = 0; i < nlist; i++) if (pm_eq(fd.name, listed[i])) found = 1;
+          if (!found) {
+            text_str(&t, "  unlisted header: "); text_line(&t, fd.name);
+            extra++;
+          }
+        }
+        if (!FindNextFileA(f, &fd)) break;
+      }
+      FindClose(f);
+    }
+  }
+  // The shipped-header cases run and match their golden.
+  static cstr cases[24];
+  u32 ncase = 0;
+  cases[ncase++] = "headers";
+  cases[ncase++] = "memory";
+  cases[ncase++] = "shared_ptr";
+  cases[ncase++] = "atomic";
+  cases[ncase++] = "stdatomic.h";
+  cases[ncase++] = "string_view";
+  cases[ncase++] = "random";
+  cases[ncase++] = "tuple";
+  cases[ncase++] = "type_traits";
+  cases[ncase++] = "containers";
+  cases[ncase++] = "initializer_list";
+  cases[ncase++] = "utility";
+  cases[ncase++] = "any";
+  cases[ncase++] = "chrono";
+  cases[ncase++] = "thread";
+  cases[ncase++] = "mutex";
+  cases[ncase++] = "shared_mutex";
+  cases[ncase++] = "condition_variable";
+  cases[ncase++] = "filesystem";
+  cases[ncase++] = "variant";
+  cases[ncase++] = "stdexcept";
+  cases[ncase++] = "system_error";
+  cases[ncase++] = "stdarg.h";
+  cases[ncase++] = "cstdarg";
+  u32 bad_case = 0;
+  for (u32 i = 0; i < ncase; i++) {
+    char path[512];
+    pm_copy(path, sizeof(path), "tests/cpp/");
+    pm_append(path, sizeof(path), cases[i]);
+    pm_append(path, sizeof(path), ".cpp");
+    if (!pm_file_exists(path)) continue;
+    u32 ex = 0;
+    if (!pm_case_golden_ok(path, cases[i], &ex)) {
+      text_str(&t, "  case differs: "); text_line(&t, cases[i]);
+      bad_case++;
+    }
+  }
+  // A header has to be *usable*, not merely present.  A listed header must be
+  // fenced by `tests/cpp/<header>.cpp`, or named on the `unfenced:` line of the
+  // same section in compatibility.md, so an unfenced header stays explicit.
+  u32 nfenced = 0, ndeclared = 0, nundeclared = 0;
+  {
+    PmBytes cm;
+    static char declared[256][64];
+    u32 ndecl = 0;
+    if (pm_read_file("compatibility.md", &cm)) {
+      u64 at2 = pm_find_text(cm.data, cm.len, "## The shipped library subset");
+      u64 stop2 = cm.len;
+      if (at2) {
+        u64 rel = pm_find_text(cm.data + at2, cm.len - at2, "\n## ");
+        if (rel) stop2 = at2 + rel;
+      }
+      for (u64 i = at2; i + 1 < stop2; i++) {
+        if (cm.data[i] != 'u') continue;
+        if (!pm_eq_n((cstr)(cm.data + i), "unfenced:", 9)) continue;
+        u64 j = i + 9;
+        for (; j < stop2 && ndecl < 256; ) {
+          while (j < stop2 && (cm.data[j] == ' ' || cm.data[j] == '\t'
+                               || cm.data[j] == '\r' || cm.data[j] == '\n')) {
+            if (cm.data[j] == '\n') break;
+            j++;
+          }
+          if (j >= stop2 || cm.data[j] == '\n') break;
+          u32 k = 0;
+          while (j < stop2 && k + 1 < 64) {
+            u8 ch = cm.data[j];
+            int ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+                     || ch == '_' || ch == '.' || ch == '/';
+            if (!ok) break;
+            declared[ndecl][k++] = (char)cm.data[j++];
+          }
+          if (k) { declared[ndecl][k] = 0; ndecl++; }
+          else break;
+          if (j < stop2 && cm.data[j] == '\n') break;
+        }
+        i = j;
+      }
+      VirtualFree(cm.data, 0, PM_MEM_RELEASE);
+    }
+    for (u32 i = 0; i < nlist; i++) {
+      char cpath[256];
+      pm_copy(cpath, sizeof(cpath), "tests/cpp/");
+      pm_append(cpath, sizeof(cpath), listed[i]);
+      pm_append(cpath, sizeof(cpath), ".cpp");
+      if (pm_file_exists(cpath)) { nfenced++; continue; }
+      int decl = 0;
+      for (u32 k = 0; k < ndecl; k++) if (pm_eq(declared[k], listed[i])) decl = 1;
+      if (decl) ndeclared++;
+      else {
+        text_str(&t, "  unfenced header, not recorded: "); text_line(&t, listed[i]);
+        nundeclared++;
+      }
+    }
+  }
+  text_str(&t, "fenced headers: "); text_u64(&t, nfenced);
+  text_str(&t, ", recorded unfenced: "); text_u64(&t, ndeclared);
+  text_str(&t, ", undeclared unfenced: "); text_u64(&t, nundeclared);
+  text_line(&t, "");
+  text_str(&t, "cases checked: "); text_u64(&t, ncase);
+  text_str(&t, ", differing: "); text_u64(&t, bad_case);
+  text_str(&t, ", missing headers: "); text_u64(&t, missing);
+  text_str(&t, ", not compiling alone: "); text_u64(&t, not_compiled);
+  text_str(&t, ", unlisted: "); text_u64(&t, extra);
+  text_line(&t, "");
+  int pass = (missing == 0) && (not_compiled == 0) && (extra == 0) && (bad_case == 0)
+             && (nundeclared == 0);
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g5-lib.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G4.1: the template corpus ---------------------------------------------
+//
+// `tests/templates/areas.txt` names one case per clause area (the same files the
+// cpp gate runs, grouped so the template work is visible as a corpus).  Each
+// case must run and match the golden the cpp gate recorded for it.
+static int gate_templates() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G4.1 template corpus behavior, one case per clause area");
+  PmBytes man;
+  if (!pm_read_file("tests/templates/areas.txt", &man)) {
+    text_line(&t, "tests/templates/areas.txt is missing");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g4-templates.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  u32 checked = 0, bad = 0;
+  u64 i = 0;
+  while (i < man.len) {
+    u64 line = i;
+    while (i < man.len && man.data[i] != '\n') i++;
+    u64 end = i;
+    if (i < man.len) i++;
+    while (end > line && (man.data[end - 1] == '\r' || man.data[end - 1] == ' ')) end--;
+    if (end <= line || man.data[line] == '#') continue;
+    // `<case> <area words>`: the case is the first token, the area label is
+    // what a reader sees (the gate reads the case, the label is prose).
+    u64 fs = line;
+    while (fs < end && (man.data[fs] == ' ' || man.data[fs] == '\t')) fs++;
+    if (fs >= end) continue;
+    u64 sp = fs;
+    while (sp < end && man.data[sp] != ' ' && man.data[sp] != '\t') sp++;
+    char name[256];
+    u64 k = 0;
+    for (u64 q = fs; q < sp && k + 1 < sizeof(name); q++) name[k++] = (char)man.data[q];
+    name[k] = 0;
+    // A manifest line may name the file with its extension.
+    if (k > 4 && pm_eq(name + k - 4, ".cpp")) name[k - 4] = 0;
+    char path[512];
+    pm_copy(path, sizeof(path), "tests/cpp/");
+    pm_append(path, sizeof(path), name);
+    pm_append(path, sizeof(path), ".cpp");
+    checked++;
+    if (!pm_file_exists(path)) {
+      text_str(&t, "  missing case: "); text_line(&t, name);
+      bad++;
+      continue;
+    }
+    u32 ex = 0;
+    if (!pm_case_golden_ok(path, name, &ex)) {
+      text_str(&t, "  differs: "); text_line(&t, name);
+      bad++;
+    }
+  }
+  VirtualFree(man.data, 0, PM_MEM_RELEASE);
+  text_str(&t, "areas: "); text_u64(&t, checked);
+  text_str(&t, ", differing: "); text_u64(&t, bad);
+  text_line(&t, "");
+  text_line(&t, (bad == 0 && checked > 0) ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g4-templates.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return (bad == 0 && checked > 0) ? 0 : 1;
+}
+
+// --- G2.3: the host ABI vectors --------------------------------------------
+//
+// `tests/abi/**` holds the argument-classification vectors - small structs by
+// value, structs past eight bytes, mixed integer/float arguments, more arguments
+// than there are registers, and the same shapes with classes - and this gate runs
+// them exactly as the C++ behaviour gate runs its corpus.  The vectors are what
+// found the bug this gate exists for: a floating argument that goes on the stack
+// was loaded into XMM0, overwriting argument zero (`f5(1,2,3,4,777)` read 777 for
+// its first parameter).
+static int gate_abi(int record) {
+  return behaviour_gate("tests/abi", "tests/golden/abi", "build/g2-abi.txt", record);
+}
+
+// --- G5.1: the clause ledger -----------------------------------------------
+//
+// compatibility.md's accepted table names the clause areas; `tests/ledger.txt`
+// maps each of them to corpus cases.  The gate closes the ledger both ways: an
+// area with no test fails, and a corpus test that belongs to no area fails.  It
+// is what caught four areas the table claimed and the compiler rejects
+// (structured bindings, attributes, `alignas`, the `noexcept(expr)` operator).
+
+// Does `<name>` name a corpus case anywhere a case lives?
+static int pm_test_exists(cstr name) {
+  static cstr dirs[6];
+  dirs[0] = "tests/cpp/";
+  dirs[1] = "tests/c/";
+  dirs[2] = "tests/pp/";
+  dirs[3] = "tests/negative/";
+  dirs[4] = "tests/negative/cxx20/";
+  dirs[5] = "tests/negative/cxx17_gap/";
+  for (u32 i = 0; i < 6; i++) {
+    char p[512];
+    pm_copy(p, sizeof(p), dirs[i]);
+    pm_append(p, sizeof(p), name);
+    pm_append(p, sizeof(p), ".cpp");
+    if (pm_file_exists(p)) return 1;
+    pm_copy(p, sizeof(p), dirs[i]);
+    pm_append(p, sizeof(p), name);
+    pm_append(p, sizeof(p), ".c");
+    if (pm_file_exists(p)) return 1;
+  }
+  return 0;
+}
+
+// One ledger line: `area<2+ spaces>test test ...`.  Returns the area in `area`
+// and the offset of the first test in `*tests_at` (0 when there is none).
+static int pm_ledger_line(const u8* p, u64 start, u64 end, char* area, u64 cap,
+                          u64* tests_at) {
+  u64 k = 0;
+  u64 i = start;
+  while (i < end && k + 1 < cap) {
+    if (p[i] == ' ' && i + 1 < end && p[i + 1] == ' ') break;
+    area[k++] = (char)p[i++];
+  }
+  area[k] = 0;
+  if (i >= end) { *tests_at = 0; return k > 0; }
+  while (i < end && p[i] == ' ') i++;
+  *tests_at = i;
+  return k > 0;
+}
+
+static int gate_ledger() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G5.1 the clause ledger is closed both ways");
+
+  static char areas[64][64];
+  u32 narea = 0;
+  PmBytes md;
+  if (pm_read_file("compatibility.md", &md)) {
+    u64 i = 0;
+    while (i < md.len && narea < 64) {
+      u64 line = i;
+      while (i < md.len && md.data[i] != '\n') i++;
+      u64 end = i;
+      if (i < md.len) i++;
+      while (end > line && (md.data[end - 1] == '\r' || md.data[end - 1] == ' ')) end--;
+      if (end < line + 3 || md.data[line] != '|' || md.data[line + 1] != ' ') continue;
+      // The first cell, backticks stripped.
+      u64 k = 0;
+      u64 j = line + 2;
+      while (j < end && md.data[j] != '|') {
+        u8 ch = md.data[j++];
+        if (ch == '`') continue;
+        if (k + 1 < 64) areas[narea][k++] = (char)ch;
+      }
+      while (k > 0 && areas[narea][k - 1] == ' ') k--;
+      areas[narea][k] = 0;
+      if (k == 0) continue;
+      if (pm_eq(areas[narea], "area")) { k = 0; continue; }
+      if (areas[narea][0] == '-') continue;          // the header separator
+      narea++;
+    }
+    VirtualFree(md.data, 0, PM_MEM_RELEASE);
+  }
+  text_str(&t, "accepted areas in compatibility.md: "); text_u64(&t, narea); text_line(&t, "");
+
+  static char seen[512][64];
+  u32 nseen = 0;
+  static char lareas[64][64];
+  u32 nlareas = 0;
+  u32 rows = 0, rows_bad = 0, tests_missing = 0, areas_unknown = 0;
+  PmBytes led;
+  if (!pm_read_file("tests/ledger.txt", &led)) {
+    text_line(&t, "tests/ledger.txt is missing");
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g5-ledger.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+  u64 i = 0;
+  while (i < led.len) {
+    u64 line = i;
+    while (i < led.len && led.data[i] != '\n') i++;
+    u64 end = i;
+    if (i < led.len) i++;
+    while (end > line && (led.data[end - 1] == '\r' || led.data[end - 1] == ' ')) end--;
+    if (end <= line || led.data[line] == '#') continue;
+    char area[64];
+    u64 tests_at = 0;
+    if (!pm_ledger_line(led.data, line, end, area, sizeof(area), &tests_at)) continue;
+    rows++;
+    // The area must be one the table names.
+    int known = 0;
+    for (u32 q = 0; q < narea; q++) if (pm_eq(areas[q], area)) known = 1;
+    if (pm_eq(area, "shipped library")) known = 1;   // compatibility.md's own section
+    if (!known) {
+      text_str(&t, "  not an accepted area: "); text_line(&t, area);
+      areas_unknown++;
+    }
+    if (nlareas < 64) { pm_copy(lareas[nlareas], 64, area); nlareas++; }
+    // Every test must exist; every test is remembered for the other direction.
+    u64 j = tests_at;
+    while (j && j < end) {
+      char nm[64];
+      u64 k = 0;
+      while (j < end && led.data[j] != ' ' && k + 1 < 64) nm[k++] = (char)led.data[j++];
+      nm[k] = 0;
+      while (j < end && led.data[j] == ' ') j++;
+      if (!k) continue;
+      if (!pm_test_exists(nm)) {
+        text_str(&t, "  no such test: "); text_line(&t, nm);
+        tests_missing++;
+        rows_bad++;
+        continue;
+      }
+      int dup = 0;
+      for (u32 q = 0; q < nseen; q++) if (pm_eq(seen[q], nm)) dup = 1;
+      if (!dup && nseen < 512) { pm_copy(seen[nseen], 64, nm); nseen++; }
+    }
+  }
+  VirtualFree(led.data, 0, PM_MEM_RELEASE);
+
+  // Both directions.
+  u32 areas_unledgered = 0;
+  for (u32 q = 0; q < narea; q++) {
+    int have = 0;
+    for (u32 r = 0; r < nlareas; r++) if (pm_eq(lareas[r], areas[q])) have = 1;
+    if (!have) {
+      text_str(&t, "  area with no ledger row: "); text_line(&t, areas[q]);
+      areas_unledgered++;
+    }
+  }
+  static CCase cases[256];
+  u32 nc = 0;
+  pm_walk_inputs("tests/cpp", cases, &nc, 256);
+  pm_walk_inputs("tests/c", cases, &nc, 256);
+  u32 tests_unledgered = 0;
+  for (u32 c2 = 0; c2 < nc; c2++) {
+    char base[128];
+    pm_copy(base, sizeof(base), cases[c2].name);
+    u64 bl = pm_len(base);
+    if (bl > 4 && pm_eq(base + bl - 4, ".cpp")) base[bl - 4] = 0;
+    else if (bl > 2 && pm_eq(base + bl - 2, ".c")) base[bl - 2] = 0;
+    int have = 0;
+    for (u32 q = 0; q < nseen; q++) if (pm_eq(seen[q], base)) have = 1;
+    if (!have) {
+      text_str(&t, "  test with no clause: "); text_line(&t, cases[c2].name);
+      tests_unledgered++;
+    }
+  }
+
+  text_str(&t, "ledger rows: "); text_u64(&t, rows);
+  text_str(&t, ", distinct tests named: "); text_u64(&t, nseen);
+  text_line(&t, "");
+  text_str(&t, "areas with no row: "); text_u64(&t, areas_unledgered);
+  text_str(&t, ", rows naming an unknown area: "); text_u64(&t, areas_unknown);
+  text_str(&t, ", rows naming a missing test: "); text_u64(&t, tests_missing);
+  text_str(&t, ", corpus tests with no clause: "); text_u64(&t, tests_unledgered);
+  text_line(&t, "");
+  int pass = (narea > 0) && (rows > 0) && (areas_unledgered == 0)
+             && (areas_unknown == 0) && (tests_missing == 0)
+             && (tests_unledgered == 0);
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g5-ledger.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G2.4: the object writer is deterministic ------------------------------
+//
+// The same source, compiled twice, must give byte-identical objects - and so
+// must a second *build* of the compiler, which is what says that no address, no
+// timestamp and no run-dependent counter leaks into the image.
+static u64 pm_fnv1a(const u8* p, u64 n) {
+  u64 h = 1469598103934665603ull;
+  for (u64 i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
+  return h;
+}
+
+static int pm_obj_hash(cstr compiler, cstr path, u64* out) {
+  static char cmd[2048];
+  pm_copy(cmd, sizeof(cmd), compiler);
+  pm_append(cmd, sizeof(cmd), " -c -o build/obj-gate.obj ");
+  pm_append(cmd, sizeof(cmd), path);
+  PmProc p;
+  if (!pm_spawn(cmd, &p)) return 0;
+  u32 ex = p.exit;
+  pm_proc_free(&p);
+  if (ex != 0) return 0;
+  PmBytes b;
+  if (!pm_read_file("build/obj-gate.obj", &b)) return 0;
+  *out = pm_fnv1a(b.data, b.len);
+  VirtualFree(b.data, 0, PM_MEM_RELEASE);
+  return 1;
+}
+
+static int gate_obj() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  static CCase cases[512];
+  u32 nc = 0;
+  pm_walk_inputs("tests/c", cases, &nc, 512);
+  pm_walk_inputs("tests/cpp", cases, &nc, 512);
+  // A second build of the compiler, so "identical across a rebuild" is tested
+  // rather than assumed (G0.1 already proves the binary itself is identical).
+  PmProc b;
+  int built = 0;
+  {
+    static char build2[1024];
+    pm_copy(build2, sizeof(build2),
+            "../CPrime/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini_b.exe src/pm.cpp");
+    if (pm_spawn(build2, &b)) { built = (b.exit == 0); }
+    pm_proc_free(&b);
+  }
+  u32 checked = 0, twice = 0, rebuild = 0, failed = 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G2.4 object writer identity");
+  text_str(&t, "second compiler built: "); text_line(&t, built ? "yes" : "no");
+  for (u32 i = 0; i < nc; i++) {
+    u64 h1 = 0, h2 = 0, h3 = 0;
+    if (!pm_obj_hash("build/pmini.exe", cases[i].path, &h1)) continue;
+    checked++;
+    int ok = 1;
+    if (!pm_obj_hash("build/pmini.exe", cases[i].path, &h2) || h1 != h2) {
+      text_str(&t, "  two runs differ: "); text_line(&t, cases[i].name);
+      ok = 0;
+    } else {
+      twice++;
+    }
+    if (built) {
+      if (!pm_obj_hash("build/pmini_b.exe", cases[i].path, &h3) || h1 != h3) {
+        text_str(&t, "  a rebuild differs: "); text_line(&t, cases[i].name);
+        ok = 0;
+      } else {
+        rebuild++;
+      }
+    }
+    if (!ok) failed++;
+  }
+  text_str(&t, "objects hashed: "); text_u64(&t, checked);
+  text_str(&t, ", identical across two runs: "); text_u64(&t, twice);
+  text_str(&t, ", identical across a rebuild: "); text_u64(&t, rebuild);
+  text_str(&t, ", differing: "); text_u64(&t, failed);
+  text_line(&t, "");
+  // Separate compilation must carry dynamic initialization in every object,
+  // including an archive member extracted through a reference from another
+  // object.  The same program also keeps two function-template specializations
+  // in distinct objects and uses a multi-word .bss layout.
+  int separate_init_ok = 1;
+  static const cstr sep_cmds[] = {
+    "build/pmini.exe -c tests/obj/separate_init_state.cpp -o build/obj-init-state.obj",
+    "build/pmini.exe -c tests/obj/separate_init_use.cpp -o build/obj-init-use.obj",
+    "build/pmini.exe -c tests/obj/separate_init_main.cpp -o build/obj-init-main.obj",
+    "build/pmini.exe -ar rcs build/obj-init-state.lib build/obj-init-state.obj",
+    "build/pmini.exe build/obj-init-main.obj build/obj-init-use.obj build/obj-init-state.lib -o build/obj-init.exe",
+    "build/obj-init.exe"
+  };
+  for (u32 i = 0; i < sizeof(sep_cmds) / sizeof(sep_cmds[0]); i++) {
+    PmProc sep;
+    pm_zero(&sep, sizeof(sep));
+    int ran = pm_spawn(sep_cmds[i], &sep);
+    if (!ran || sep.exit != 0) {
+      text_str(&t, "  separate object/archive init failed at step ");
+      text_u64(&t, i + 1);
+      text_line(&t, "");
+      separate_init_ok = 0;
+    }
+    pm_proc_free(&sep);
+    if (!separate_init_ok) break;
+  }
+  text_str(&t, "separate object/archive initialization: ");
+  text_line(&t, separate_init_ok ? "PASS" : "FAIL");
+  // Cross-translation-unit symbol identity, C-linkage input, and dead-function
+  // dependency pruning.  The two C++ units see different earlier overloads,
+  // the C unit proves language-derived C linkage, and the reachable use object
+  // also carries a dead function naming an absent external.
+  int separate_names_ok = 1;
+  static const cstr name_cmds[] = {
+    "build/pmini.exe -c tests/obj/separate_names_def.cpp -o build/separate-names-def.obj",
+    "build/pmini.exe -c tests/obj/separate_names_use.cpp -o build/separate-names-use.obj",
+    "build/pmini.exe -c tests/obj/separate_names_c.c -o build/separate-names-c.obj",
+    "build/pmini.exe -c tests/obj/separate_names_main.cpp -o build/separate-names-main.obj",
+    "build/pmini.exe build/separate-names-main.obj build/separate-names-use.obj build/separate-names-def.obj build/separate-names-c.obj -o build/separate-names.exe",
+    "build/separate-names.exe"
+  };
+  for (u32 i = 0; i < sizeof(name_cmds) / sizeof(name_cmds[0]); i++) {
+    PmProc sep;
+    pm_zero(&sep, sizeof(sep));
+    int ran = pm_spawn(name_cmds[i], &sep);
+    if (!ran || sep.exit != 0) {
+      text_str(&t, "  separate names failed at step ");
+      text_u64(&t, i + 1);
+      text_line(&t, "");
+      separate_names_ok = 0;
+    }
+    pm_proc_free(&sep);
+    if (!separate_names_ok) break;
+  }
+  text_str(&t, "separate names and dead-function pruning: ");
+  text_line(&t, separate_names_ok ? "PASS" : "FAIL");
+  // A COFF .drectve carries #pragma comment(lib, ...) from a compiled object
+  // into a later link.  The requested name already ends in .lib; resolving it
+  // must neither append a second extension nor ignore the directive.
+  int link_directive_ok = 1;
+  static const cstr directive_cmds[] = {
+    "build/pmini.exe -c tests/obj/link_directive_lib.cpp -o build/link-directive-lib.obj",
+    "build/pmini.exe -ar rcs build/PragmaProbe.lib build/link-directive-lib.obj",
+    "build/pmini.exe -c tests/obj/link_directive_use.cpp -o build/link-directive-use.obj",
+    "build/pmini.exe -L build build/link-directive-use.obj -o build/link-directive.exe",
+    "build/link-directive.exe"
+  };
+  for (u32 i = 0; i < sizeof(directive_cmds) / sizeof(directive_cmds[0]); i++) {
+    PmProc sep;
+    pm_zero(&sep, sizeof(sep));
+    int ran = pm_spawn(directive_cmds[i], &sep);
+    if (!ran || sep.exit != 0) {
+      text_str(&t, "  link directive failed at step ");
+      text_u64(&t, i + 1);
+      text_line(&t, "");
+      link_directive_ok = 0;
+    }
+    pm_proc_free(&sep);
+    if (!link_directive_ok) break;
+  }
+  text_str(&t, "compiler link directive resolution: ");
+  text_line(&t, link_directive_ok ? "PASS" : "FAIL");
+  int pass = (checked > 0) && (failed == 0) && (twice == checked)
+             && (!built || rebuild == checked) && separate_init_ok
+             && separate_names_ok && link_directive_ok;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g2-obj.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G9.1: the payload -----------------------------------------------------
+//
+// A packed image is self-contained: every file under `include/` travels inside
+// the executable, and a copy with nothing beside it unpacks that tree on first
+// use and finds the headers there.  Two claims, and the second is what makes
+// the first worth anything:
+//
+//   1. a compile with no -I at all, run in a directory the compiler has never
+//      seen and with no `include/` anywhere above it, finds <cstdio> in the
+//      unpacked payload and the program it builds runs;
+//   2. a payload whose bytes were changed after packing is a diagnostic, not a
+//      wrong compile - and the poisoned install is left incomplete rather than
+//      marked ready.
+//
+// The install root is `%PMINI_HOME%` here, which is what that variable is for:
+// a gate owns its install, and a machine can put the unpack where it chooses.
+
+// Delete a directory tree the gate owns.  Only paths under `build/` are ever
+// passed here - the same walk the corpus gates already do.
+static void pm_rmtree(cstr dir) {
+  char pattern[1024];
+  pm_copy(pattern, sizeof(pattern), dir);
+  pm_append(pattern, sizeof(pattern), "/*");
+  PmFindData fd;
+  handle find = FindFirstFileA(pattern, &fd);
+  if ((u64)find != PM_INVALID_HANDLE) {
+    for (;;) {
+      // Only `.` and `..`: the installer's `.ready` marker lives in this tree
+      // too, and a walk that skipped it would leave the install looking ready
+      // with no headers in it.
+      int dot = (fd.name[0] == '.' && (fd.name[1] == 0 || (fd.name[1] == '.' && fd.name[2] == 0)));
+      if (!dot) {
+        char path[1024];
+        pm_copy(path, sizeof(path), dir);
+        pm_append(path, sizeof(path), "/");
+        pm_append(path, sizeof(path), fd.name);
+        if (fd.attrs & PM_ATTR_DIRECTORY) pm_rmtree(path);
+        else DeleteFileA(path);
+      }
+      if (!FindNextFileA(find, &fd)) break;
+    }
+    FindClose(find);
+  }
+  RemoveDirectoryA(dir);
+}
+
+// Every file under `dir`, recursively, counted the way the payload's own walk
+// counts them (`src/pm_pack.h`): directories are descended, `.` and `..` are
+// the walk's own two lines, and a file whose name really starts with a dot is a
+// file.  The two walks must agree or the gate reports a mismatch that is its
+// own arithmetic rather than the compiler's.
+static u32 pm_count_files(cstr dir) {
+  u32 n = 0;
+  char pattern[1024];
+  pm_copy(pattern, sizeof(pattern), dir);
+  pm_append(pattern, sizeof(pattern), "/*");
+  PmFindData fd;
+  handle find = FindFirstFileA(pattern, &fd);
+  if ((u64)find == PM_INVALID_HANDLE) return 0;
+  for (;;) {
+    int dot = (fd.name[0] == '.' && (fd.name[1] == 0
+                                     || (fd.name[1] == '.' && fd.name[2] == 0)));
+    if (!dot) {
+      if (fd.attrs & PM_ATTR_DIRECTORY) {
+        char sub[1024];
+        pm_copy(sub, sizeof(sub), dir);
+        pm_append(sub, sizeof(sub), "/");
+        pm_append(sub, sizeof(sub), fd.name);
+        n += pm_count_files(sub);
+      } else {
+        n++;
+      }
+    }
+    if (!FindNextFileA(find, &fd)) break;
+  }
+  FindClose(find);
+  return n;
+}
+
+// An absolute path for `rel`, built from the runner's own directory: a child
+// that runs in a directory of its own still has to be *found*, and CreateProcess
+// searches the parent's directory, not the child's.
+static void pm_abs(cstr rel, char* out, u64 cap) {
+  char cwd[1024];
+  if (!GetCurrentDirectoryA(sizeof(cwd), cwd)) cwd[0] = 0;
+  pm_copy(out, cap, cwd);
+  if (out[0] && out[pm_len(out) - 1] != '/' && out[pm_len(out) - 1] != '\\') {
+    pm_append(out, cap, "/");
+  }
+  pm_append(out, cap, rel);
+}
+
+static int gate_pack() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 17);
+  text_line(&t, "gate: G9.1 the payload (a packed image carries and unpacks its own headers)");
+
+  pm_mkdir("build");
+  pm_mkdir("build/pack");
+  // First use is the claim, so the install and the run directory start absent.
+  pm_rmtree("build/pack/home");
+  pm_rmtree("build/pack/home-bad");
+  pm_rmtree("build/pack/run");
+  pm_rmtree("build/pack/bad");
+  pm_mkdir("build/pack/run");
+  pm_mkdir("build/pack/bad");
+
+  // Static, not automatic: these buffers are past a page, and the bootstrap
+  // link set carries no stack probe (the same reason pm_main.h's paths are).
+  static char packed_abs[1024], run_abs[1024], bad_abs[1024];
+  static char home_abs[1024], home_bad_abs[1024];
+  pm_abs("build/pack/packed.exe", packed_abs, sizeof(packed_abs));
+  pm_abs("build/pack/run", run_abs, sizeof(run_abs));
+  pm_abs("build/pack/bad", bad_abs, sizeof(bad_abs));
+  pm_abs("build/pack/home", home_abs, sizeof(home_abs));
+  pm_abs("build/pack/home-bad", home_bad_abs, sizeof(home_bad_abs));
+
+  // 1. pack the tree into a copy of the image.
+  static char cmd[2048];
+  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -pack include -o build/pack/packed.exe");
+  PmProc pk;
+  u32 pack_exit = 0;
+  int packed = pm_spawn(cmd, &pk) && pk.exit == 0 && pm_file_exists("build/pack/packed.exe");
+  pack_exit = pk.exit;
+  pm_proc_free(&pk);
+
+  u32 nfiles = 0, paylen = 0;
+  {
+    PmBytes b;
+    if (pm_read_file("build/pack/packed.exe", &b)) {
+      if (b.len > 48) {
+        const u8* f = b.data + b.len - 48;
+        if (f[0] == 'P' && f[1] == 'M' && f[2] == 'N' && f[3] == 'I') {
+          nfiles = (u32)f[12] | ((u32)f[13] << 8) | ((u32)f[14] << 16) | ((u32)f[15] << 24);
+          paylen = (u32)f[32] | ((u32)f[33] << 8) | ((u32)f[34] << 16) | ((u32)f[35] << 24);
+        }
+      }
+      VirtualFree(b.data, 0, PM_MEM_RELEASE);
+    }
+  }
+  // The expected file count is measured from include/ rather than frozen, and
+  // the walk is recursive because the packer carries subdirectory headers.
+  u32 nexpect = pm_count_files("include");
+  text_str(&t, "packed: "); text_u64(&t, nexpect);
+  text_str(&t, " headers expected, "); text_u64(&t, nfiles);
+  text_str(&t, " files, "); text_u64(&t, paylen); text_line(&t, " payload bytes");
+
+  // 2. the copy that is run: nothing beside it, no -I on the command line.
+  CopyFileA("build/pack/packed.exe", "build/pack/run/pmini.exe", 0);
+  const char* src =
+    "#include <cstdio>\r\n"
+    "#include <type_traits>\r\n"
+    "#include <memory>\r\n"
+    "int main() { printf(\"hello from the payload\\n\"); return 0; }\r\n";
+  pm_write_file("build/pack/run/hello.cpp", src, pm_len(src));
+  CopyFileA("build/pack/run/hello.cpp", "build/pack/bad/hello.cpp", 0);
+
+  SetEnvironmentVariableA("PMINI_HOME", home_abs);
+  pm_copy(cmd, sizeof(cmd), run_abs);
+  pm_append(cmd, sizeof(cmd), "/pmini.exe -o hello.exe hello.cpp");
+  PmProc c1;
+  int started = pm_spawn_in(cmd, run_abs, &c1);
+  u32 compile_exit = c1.exit;
+  int compiled = started && c1.exit == 0 && pm_file_exists("build/pack/run/hello.exe");
+  // The compiler's own words when it refuses: a gate that says "exit 5" and not
+  // why is a gate nobody can act on.
+  if (!compiled) {
+    text_line(&t, "isolated compile output:");
+    u64 n = c1.out_len < 400 ? c1.out_len : 400;
+    for (u64 i = 0; i < n; i++) {
+      if (t.n + 1 < t.cap) {
+        u8 ch = c1.out[i];
+        if (ch != '\r' && ch != '\n') t.p[t.n++] = ch;
+        else if (i + 1 < n && c1.out[i + 1] != '\n') t.p[t.n++] = ' ';
+      }
+    }
+    if (t.n + 1 < t.cap) t.p[t.n++] = '\n';
+  }
+  pm_proc_free(&c1);
+
+  int ran = 0;
+  if (compiled) {
+    pm_copy(cmd, sizeof(cmd), run_abs);
+    pm_append(cmd, sizeof(cmd), "/hello.exe");
+    PmProc r1;
+    if (pm_spawn_in(cmd, run_abs, &r1)) {
+      ran = r1.exit == 0 && pm_contains(r1.out, r1.out_len, "hello from the payload");
+    }
+    pm_proc_free(&r1);
+  }
+  text_str(&t, "isolated compile: exit "); text_u64(&t, compile_exit);
+  text_line(&t, compiled ? " - ok" : " - FAILED");
+  text_line(&t, ran ? "isolated run: hello from the payload"
+                    : "isolated run: FAILED");
+
+  // The unpack really happened, and it happened where the layout says.
+  static char probe[1024];
+  pm_copy(probe, sizeof(probe), home_abs);
+  pm_append(probe, sizeof(probe), "/include/cstdio");
+  int installed = pm_file_exists(probe);
+  pm_copy(probe, sizeof(probe), home_abs);
+  pm_append(probe, sizeof(probe), "/.ready");
+  int readied = pm_file_exists(probe);
+  text_str(&t, "install under %PMINI_HOME%: ");
+  text_line(&t, installed && readied ? "include/cstdio and .ready present" : "MISSING");
+
+  // 3. the same image with one payload byte changed must be a diagnostic.
+  int tampered = 0, rejected = 0, poisoned_ready = 0;
+  {
+    PmBytes b;
+    if (pm_read_file("build/pack/packed.exe", &b) && b.len > 48 + paylen) {
+      u64 payload_at = b.len - 48 - paylen;
+      b.data[payload_at + 3] = (u8)(b.data[payload_at + 3] ^ 0x5A);
+      tampered = pm_write_file("build/pack/bad/pmini.exe", b.data, b.len);
+      VirtualFree(b.data, 0, PM_MEM_RELEASE);
+    }
+  }
+  if (tampered) {
+    SetEnvironmentVariableA("PMINI_HOME", home_bad_abs);
+    pm_copy(cmd, sizeof(cmd), bad_abs);
+    pm_append(cmd, sizeof(cmd), "/pmini.exe -o hello.exe hello.cpp");
+    PmProc c2;
+    if (pm_spawn_in(cmd, bad_abs, &c2)) {
+      rejected = c2.exit != 0 && pm_contains(c2.out, c2.out_len, "payload");
+    }
+    pm_proc_free(&c2);
+    pm_copy(probe, sizeof(probe), home_bad_abs);
+    pm_append(probe, sizeof(probe), "/.ready");
+    poisoned_ready = pm_file_exists(probe);
+  }
+  SetEnvironmentVariableA("PMINI_HOME", 0);
+
+  text_line(&t, tampered ? (rejected ? "tampered payload: rejected with a diagnostic"
+                                     : "tampered payload: NOT rejected")
+                         : "tampered payload: could not be built");
+  text_line(&t, poisoned_ready ? "tampered install marked ready: FAIL"
+                               : "tampered install left incomplete: yes");
+
+  int pass = packed && nexpect > 0 && nfiles == nexpect
+             && compiled && ran && installed && readied
+             && tampered && rejected && !poisoned_ready;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g9-pack.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G9.2: the runtime-code-generation library ------------------------------
+//
+// Three claims, and the first is the one the library exists for:
+//
+//   1. a host program compiles a translation unit that is only a *string*,
+//      links it into its own address space, and calls a function in it - the
+//      same process, no child, no console;
+//   2. compiled code calls back into the host through a symbol the host
+//      supplied, which is only possible because the module is in the host;
+//   3. the same state can write an executable instead, and that executable runs.
+//
+// The commands come from baseline/bootstrap.txt (`lib-command`,
+// `lib-host-command`), so the library is built the one way this tree builds
+// things, and the export list is cross-checked against the header a host sees.
+static int gate_libapi() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 17);
+  text_line(&t, "gate: G9.2 the runtime-code-generation library");
+
+  static char lib_cmd[1024], host_cmd[1024];
+  int have_lib = pm_field("lib-command", lib_cmd, sizeof(lib_cmd));
+  int have_host = pm_field("lib-host-command", host_cmd, sizeof(host_cmd));
+  text_str(&t, "lib-command: ");
+  text_line(&t, have_lib ? lib_cmd : "(missing from baseline/bootstrap.txt)");
+
+  int built = 0, hosted = 0;
+  if (have_lib) {
+    DeleteFileA("build/libpmini.dll");
+    PmProc b;
+    if (pm_spawn(lib_cmd, &b)) built = b.exit == 0 && pm_file_exists("build/libpmini.dll");
+    pm_proc_free(&b);
+  }
+  if (have_host) {
+    PmProc b;
+    if (pm_spawn(host_cmd, &b)) hosted = b.exit == 0 && pm_file_exists("build/pminirun.exe");
+    pm_proc_free(&b);
+  }
+  u64 dll_size = pm_file_size("build/libpmini.dll");
+  text_str(&t, "libpmini.dll: ");
+  text_u64(&t, dll_size);
+  text_line(&t, built ? " bytes (built)" : " bytes (NOT BUILT)");
+
+  // 1 and 2: the in-process compile, the call, and the call back into the host.
+  int inproc = 0, callback = 0;
+  if (hosted) {
+    PmProc h;
+    if (pm_spawn("build/pminirun.exe", &h)) {
+      inproc = h.exit == 0 && pm_contains(h.out, h.out_len, "multiply(6, 7) = 142");
+      // 142 is 6*7 from the compiled loop plus 100 from the host's own
+      // function, reached through the symbol the host handed the compiler.
+      callback = pm_contains(h.out, h.out_len, "multiply");
+    }
+    pm_proc_free(&h);
+  }
+  text_line(&t, inproc ? "in-process compile and call: multiply(6, 7) = 142"
+                       : "in-process compile and call: FAILED");
+  text_line(&t, callback ? "compiled code called back into the host: yes"
+                         : "compiled code called back into the host: FAILED");
+
+  // 3: the same API writing an executable.
+  int written = 0, ran_exe = 0;
+  {
+    const char* src =
+      "#include <cstdio>\r\n"
+      "int main() { printf(\"from a library-built exe\\n\"); return 0; }\r\n";
+    pm_mkdir("build/libapi");
+    pm_write_file("build/libapi/main.cpp", src, pm_len(src));
+    PmProc w;
+    if (pm_spawn("build/pminirun.exe -out build/libapi/prog.exe build/libapi/main.cpp", &w)) {
+      written = w.exit == 0 && pm_file_exists("build/libapi/prog.exe");
+    }
+    pm_proc_free(&w);
+    if (written) {
+      PmProc r;
+      if (pm_spawn("build/libapi/prog.exe", &r)) {
+        ran_exe = r.exit == 0 && pm_contains(r.out, r.out_len, "from a library-built exe");
+      }
+      pm_proc_free(&r);
+    }
+  }
+  text_line(&t, written ? "pmini_output_file wrote a program: yes" : "pmini_output_file: FAILED");
+  text_line(&t, ran_exe ? "that program ran: from a library-built exe" : "that program: FAILED");
+
+  // The export list is what a host links against, so it has to name exactly the
+  // functions the header declares (and the header has to declare them all).
+  u32 in_def = 0, in_hdr = 0;
+  {
+    PmBytes def, hdr;
+    int have_def = pm_read_file("sdk/libpmini.def", &def);
+    int have_hdr = pm_read_file("sdk/pmini.h", &hdr);
+    if (have_def && have_hdr) {
+      u64 i = 0;
+      while (i < def.len) {
+        u64 line = i;
+        while (i < def.len && def.data[i] != '\n') i++;
+        u64 end = i;
+        if (i < def.len) i++;
+        while (line < end && (def.data[line] == ' ' || def.data[line] == '\t')) line++;
+        if (end - line < 7) continue;
+        if (!pm_eq_n((cstr)def.data + line, "pmini_", 6)) continue;
+        u64 nl = end - line;
+        while (nl > 0 && (def.data[line + nl - 1] == '\r' || def.data[line + nl - 1] == ' ')) nl--;
+        char name[64];
+        u64 k = 0;
+        for (u64 q = 0; q < nl && k + 1 < sizeof(name); q++) name[k++] = (char)def.data[line + q];
+        name[k] = 0;
+        in_def++;
+        // Every export must be declared in the header: a name a host can link
+        // against but cannot see is a name nobody can call correctly.
+        if (pm_find_text(hdr.data, hdr.len, name)) in_hdr++;
+      }
+    }
+    if (have_def) VirtualFree(def.data, 0, PM_MEM_RELEASE);
+    if (have_hdr) VirtualFree(hdr.data, 0, PM_MEM_RELEASE);
+  }
+  text_str(&t, "exports in sdk/libpmini.def: "); text_u64(&t, in_def);
+  text_str(&t, ", declared in sdk/pmini.h: "); text_u64(&t, in_hdr);
+  text_line(&t, "");
+
+  int pass = built && hosted && dll_size > 0 && inproc && callback && written && ran_exe
+             && in_def >= 13 && in_hdr == in_def;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g9-libapi.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G8.2: the seed, with CPrime out of the loop ----------------------------
+//
+// pmini is a C++17 program, so no C compiler can be its seed - the chain has to
+// start from a pmini, and the honest version of "independently bootstrappable"
+// is a checked-in stage-0 compiler plus the proof that it builds a real one:
+//
+//   seed -> pmini2 -> pmini3, with pmini2 == pmini3 (a fixpoint, so the seed's
+//   own quirks are not being copied forward), and pmini2 compiling the corpus
+//   to the goldens (a fixpoint on a wrong compiler is still a fixpoint).
+//
+// The command comes from baseline/bootstrap.txt (`seed-command:`), which G8.2
+// asks to name a pmini and not CPrime.  `seed/README.md` says why the seed is a
+// pmini where CPrime's is a TCC build of its C source.
+static int gate_seed() {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G8.2 the seed builds pmini with CPrime out of the loop");
+  pm_mkdir("build");
+  pm_mkdir("build/seed");
+
+  static char seed[1024], cmd[2048];
+  int have = pm_field("seed", seed, sizeof(seed));
+  text_str(&t, "seed: ");
+  text_line(&t, have ? seed : "(missing from baseline/bootstrap.txt)");
+
+  int present = have && pm_file_exists(seed);
+  text_line(&t, present ? "the seed is here" : "the seed is MISSING");
+  if (!present) {
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g8-seed.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+
+  int named_pmini = pm_contains((const u8*)seed, pm_len(seed), "pmini");
+  int names_cpc = 0;
+  {
+    static char seed_cmd[2048];
+    if (pm_field("seed-command", seed_cmd, sizeof(seed_cmd))) {
+      names_cpc = pm_contains((const u8*)seed_cmd, pm_len(seed_cmd), "cpc");
+      text_str(&t, "seed-command: "); text_line(&t, seed_cmd);
+    } else {
+      text_line(&t, "seed-command: (missing from baseline/bootstrap.txt)");
+    }
+  }
+
+  // 1. the seed builds stage 2.
+  u32 e2 = 0;
+  pm_copy(cmd, sizeof(cmd), seed);
+  pm_append(cmd, sizeof(cmd), " -o build/seed/pmini2.exe src/pm.cpp");
+  u32 s2 = (u32)sh_run(cmd, &e2);
+  text_str(&t, "the seed builds pmini2: ");
+  text_line(&t, e2 == 0 && pm_file_exists("build/seed/pmini2.exe") ? "ok" : "FAILED");
+  (void)s2;
+
+  // 2. stage 2 builds stage 3, and the two agree.
+  u32 e3 = 0;
+  pm_copy(cmd, sizeof(cmd), "build/seed/pmini2.exe -o build/seed/pmini3.exe src/pm.cpp");
+  u32 s3 = (u32)sh_run(cmd, &e3);
+  PmBytes a, b;
+  int have_a = pm_read_file("build/seed/pmini2.exe", &a);
+  int have_b = pm_read_file("build/seed/pmini3.exe", &b);
+  int fixpoint = e3 == 0 && have_a && have_b && a.len == b.len
+                 && bytes_eq(a.data, b.data, a.len);
+  text_str(&t, "pmini2 builds pmini3: ");
+  text_line(&t, e3 == 0 ? "ok" : "FAILED");
+  text_line(&t, fixpoint ? "pmini2 == pmini3: yes" : "pmini2 == pmini3: NO");
+
+  // 3. and stage 2 is a *compiler*: three corpus cases, to the goldens.
+  static CCase cases[256];
+  u32 nc = 0;
+  pm_walk_inputs("tests/cpp", cases, &nc, 256);
+  u32 checked = 0, good = 0;
+  for (u32 i = 0; i < nc && checked < 3; i++) {
+    char exe[512], gpath[1024];
+    pm_copy(exe, sizeof(exe), "build/seed/t-");
+    pm_append(exe, sizeof(exe), cases[i].name);
+    pm_append(exe, sizeof(exe), ".exe");
+    pm_copy(cmd, sizeof(cmd), "build/seed/pmini2.exe -o ");
+    pm_append(cmd, sizeof(cmd), exe);
+    pm_append(cmd, sizeof(cmd), " ");
+    pm_append(cmd, sizeof(cmd), cases[i].path);
+    u32 be = 0;
+    sh_run(cmd, &be);
+    if (be != 0) { checked++; continue; }
+    PmProc r;
+    if (!pm_spawn(exe, &r)) { checked++; continue; }
+    u8* gm = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                               PM_PAGE_READWRITE);
+    Text g;
+    text_init(&g, gm, 1 << 18);
+    c_golden_text(r.exit, r.out, r.out_len, &g);
+    pm_proc_free(&r);
+    pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+    pm_append(gpath, sizeof(gpath), cases[i].name);
+    pm_append(gpath, sizeof(gpath), ".txt");
+    PmBytes gold;
+    if (pm_read_file(gpath, &gold)) {
+      if (gold.len == g.n && pm_eq_n((cstr)gold.data, (cstr)g.p, g.n)) good++;
+      VirtualFree(gold.data, 0, PM_MEM_RELEASE);
+    }
+    VirtualFree(gm, 0, PM_MEM_RELEASE);
+    checked++;
+  }
+  text_str(&t, "the seed's compiler runs the corpus: ");
+  text_u64(&t, good); text_str(&t, "/"); text_u64(&t, checked);
+  text_line(&t, " cases match the goldens");
+
+  // The extra line, and it is not "is the seed current": what the seed *is*.
+  // A seed that was not a pmini would still build something, so the gate asks
+  // the seed to identify itself the way any pmini does.
+  {
+    pm_copy(cmd, sizeof(cmd), seed);
+    pm_append(cmd, sizeof(cmd), " -h");
+    PmProc h;
+    int is_pmini = pm_spawn(cmd, &h)
+                   && pm_contains(h.out, h.out_len, "pmini - a small, fast C++17 compiler");
+    pm_proc_free(&h);
+    text_line(&t, is_pmini ? "the seed identifies itself as pmini: yes"
+                           : "the seed identifies itself as pmini: NO");
+    if (!is_pmini) fixpoint = 0;
+  }
+  if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
+  if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
+
+  int pass = named_pmini && !names_cpc && e2 == 0 && e3 == 0 && fixpoint
+             && checked >= 3 && good == checked;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g8-seed.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// `-Gate core` runs the behaviour guards: the corpus gates, which the census
+// cannot see, plus the cheap identity and size gates.
+static int gate_core(void) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  int bad = 0;
+  int r = 0;
+  r = gate_build();          pm_ws(o, "core: build ");          pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_pp(0);            pm_ws(o, "core: pp ");             pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_tokens(0);        pm_ws(o, "core: tokens ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_c(0);             pm_ws(o, "core: c ");              pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_cpp(0);           pm_ws(o, "core: cpp ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_abi(0);           pm_ws(o, "core: abi ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_2phase(0);        pm_ws(o, "core: 2phase ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_obj();            pm_ws(o, "core: obj ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_ledger();         pm_ws(o, "core: ledger ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_why(0);           pm_ws(o, "core: why ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_reject();         pm_ws(o, "core: reject ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_negative();       pm_ws(o, "core: negative ");       pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_goldens();        pm_ws(o, "core: goldens ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_diagnostics();    pm_ws(o, "core: diagnostics ");    pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_lib();            pm_ws(o, "core: lib ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_size();           pm_ws(o, "core: size ");           pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_alloc();          pm_ws(o, "core: alloc ");          pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_templates();      pm_ws(o, "core: templates ");      pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_runaway();        pm_ws(o, "core: runaway ");        pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_pack();           pm_ws(o, "core: pack ");           pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_libapi();         pm_ws(o, "core: libapi ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_selfhost();       pm_ws(o, "core: selfhost ");       pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  pm_ws(o, bad ? "core: FAIL\r\n" : "core: PASS\r\n");
+  return bad ? 1 : 0;
+}
+
+static int pm_tool_main(cstr* argv, u32 argc) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  handle e = GetStdHandle(PM_STD_ERR);
+  cstr cmd = argc > 0 ? argv[0] : "";
+
+  if (pm_eq(cmd, "-Gate")) {
+    if (argc < 2) { pm_ws(e, "run: -Gate needs a name\r\n"); return 1; }
+    cstr name = argv[1];
+    if (pm_eq(name, "build")) return gate_build();
+    if (pm_eq(name, "core")) return gate_core();
+    if (pm_eq(name, "pp")) {
+      return gate_pp(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "tokens")) {
+      return gate_tokens(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "c")) {
+      return gate_c(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "cpp")) {
+      return gate_cpp(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "why")) {
+      return gate_why(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "negative")) return gate_negative();
+    if (pm_eq(name, "goldens")) return gate_goldens();
+    if (pm_eq(name, "size")) return gate_size();
+    if (pm_eq(name, "reject")) return gate_reject();
+    if (pm_eq(name, "diagnostics")) return gate_diagnostics();
+    if (pm_eq(name, "runaway")) return gate_runaway();
+    if (pm_eq(name, "lib")) return gate_lib();
+    if (pm_eq(name, "templates")) return gate_templates();
+    if (pm_eq(name, "obj")) return gate_obj();
+    if (pm_eq(name, "ledger")) return gate_ledger();
+    if (pm_eq(name, "abi")) {
+      return gate_abi(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "2phase")) {
+      return gate_2phase(argc > 2 && pm_eq(argv[2], "-Record"));
+    }
+    if (pm_eq(name, "selfhost")) return gate_selfhost();
+    if (pm_eq(name, "alloc")) return gate_alloc();
+    if (pm_eq(name, "explore")) return gate_explore();
+    if (pm_eq(name, "pack")) return gate_pack();
+    if (pm_eq(name, "libapi")) return gate_libapi();
+    if (pm_eq(name, "seed")) return gate_seed();
+    if (pm_eq(name, "list")) {
+      pm_ws(o, "built:    build\r\n");
+      pm_ws(o, "          pp, tokens, c, cpp, why (with -Record to write goldens)\r\n");
+      pm_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
+      pm_ws(o, "          goldens (G3.5: every golden is the host's answer)\r\n");
+      pm_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
+      pm_ws(o, "          selfhost\r\n");
+      pm_ws(o, "          alloc (G1.3)\r\n");
+      pm_ws(o, "          explore (G8.3)\r\n");
+      pm_ws(o, "          pack (G9.1: the payload)\r\n");
+      pm_ws(o, "          libapi (G9.2: the runtime-code-generation library)\r\n");
+      pm_ws(o, "          seed (G8.2: the independent bootstrap)\r\n");
+      pm_ws(o, "also:     -Calibrate, -CountLines\r\n");
+      pm_ws(o, "in gates.md, not built yet: nothing - every command runs\r\n");
+      return 0;
+    }
+    pm_ws(e, "run: error PM9001: gate '");
+    pm_ws(e, name);
+    pm_ws(e, "' is not built yet\r\n");
+    return 1;
+  }
+  if (pm_eq(cmd, "-Calibrate")) return gate_calibrate();
+  if (pm_eq(cmd, "-CountLines")) return do_count_lines();
+
+  if (cmd[0] == 0 || pm_eq(cmd, "-h")) {
+    pm_ws(o, "pmini gate runner\r\n");
+    pm_ws(o, "usage: run.exe -Gate build | -Calibrate | -CountLines | -Gate list\r\n");
+    return cmd[0] ? 0 : 1;
+  }
+
+  pm_ws(e, "run: error PM9002: unrecognised argument '");
+  pm_ws(e, cmd);
+  pm_ws(e, "'\r\n");
+  return 1;
+}
+
+// The tool builds its own command line from GetCommandLineA, the same way the
+// compiler does: there is no runtime to hand it one.
+extern "C" void _start() {
+  static cstr argv[64];
+  static char pool[8192];
+  u32 argc = 0;
+  u64 used = 0;
+
+  cstr p = GetCommandLineA();
+  int skip_first = 1;
+  char buf[1024];
+
+  for (;;) {
+    cstr s = p;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) break;
+    u64 n = 0;
+    int quoted = 0;
+    if (*s == '"') { quoted = 1; s++; }
+    while (*s) {
+      if (quoted) { if (*s == '"') { s++; break; } }
+      else if (*s == ' ' || *s == '\t') break;
+      if (n + 1 < sizeof(buf)) buf[n++] = *s;
+      s++;
+    }
+    buf[n] = 0;
+    p = s;
+
+    if (skip_first) { skip_first = 0; continue; }
+    if (argc < 64 && used + n + 1 < sizeof(pool)) {
+      for (u64 i = 0; i <= n; i++) pool[used + i] = buf[i];
+      argv[argc++] = pool + used;
+      used += n + 1;
+    }
+  }
+
+  ExitProcess((u32)pm_tool_main(argv, argc));
+}

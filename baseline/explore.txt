@@ -1,0 +1,78 @@
+# pmini exploration of CPrime's C++17 conformance corpus (G8.3).
+#
+# Each line is `<verdict> <path> <clause>`.
+#   pass  the file must compile with `pmini -c`; the gate fails if it does not.
+#   wip   the file does not compile yet; the divergence is recorded with the
+#         clause it belongs to, and does not fail the gate.  Growing this list
+#         into the `pass` list is what the exploration measures.
+#
+# Paths are relative to the pmini directory.  Files that `#include "..."` a
+# sibling are left out until the include path is part of the run.
+
+# --- the named subset that must compile ---
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\All\pass\test_bool_literals.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Atomics\pass\test_atomic_typedefs.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Atomics\pass\test_cpp_atomic_arithmetic.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_class_const_member_returns_class_from_this_arrow.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_compound_assignment_operator_declarations.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Constructors\pass\test_aggregate_default_argument_lifetime.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Constructors\pass\test_array_before_explicit_member_initializers.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Cpp17Gaps\pass\test_aggregate_base_initialization.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Cpp17Gaps\pass\test_atomic_flag.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Declarations\pass\test_alternative_operator_stringize.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Declarations\pass\test_local_const_short_circuit_initializer.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Destructors\pass\test_block_exit.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Destructors\pass\test_break_unwind_nested_loop_and_switch.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Exceptions\pass\test_aggregate_argument_temporary_unwind.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Exceptions\pass\test_array_construction_and_delete_unwind.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Expressions\pass\test_aggregate_list_default_initializer_context.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Expressions\pass\test_auto_does_not_inherit_static_storage.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Functions\pass\test_nrvo_member_then_free_return.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\HeaderParser\pass\test_cpp_struct_alias_visibility.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\HeaderParser\pass\test_typedef_enum_member_visibility.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Includes\pass\test_include_cctype_std_names.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Includes\pass\test_include_climits.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\InlineLifecycle\pass\test_declared_inline_defined_out_of_class_ctor_dtor.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\InlineLifecycle\pass\test_inline_constructor_and_destructor.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\MemberFunctions\pass\test_access_sections_ignored.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\MemberFunctions\pass\test_bool_predicate_method_in_class_body.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Namespaces\pass\test_cstdlib_namespace_exports.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Namespaces\pass\test_default_argument_declaration_scope.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\OperatorOverloads\pass\test_assignment_from_converted_same_class_temporary.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\OperatorOverloads\pass\test_conditional_scalar_conversion.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Operators\pass\test_shift_right_class_operand_operator.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\References\pass\test_const_reference_parameter_binds_temporary_expression.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\stackList\pass\test_nested_template_type_argument.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\stackList\pass\test_templated_stack_list_class.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Statements\pass\test_classic_for_const_pointer_initializer.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Statements\pass\test_declaration_substatement.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Templates\pass\test_anonymous_typedef_member_overload.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Templates\pass\test_anonymous_typedef_pointer_linkage.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Expressions\pass\test_conditional_lvalue_identity.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_object_qualified_member_scope.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Cpp17Gaps\pass\test_pack_expansion_in_return_template_id.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Cpp17Gaps\pass\test_filesystem_header.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Cpp17Gaps\pass\test_filesystem_path_operations.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Expressions\pass\test_scalar_atomic_builtins.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\GnuExtensions\pass\test_atomic_exchange_aggregate.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\StdConcurrency\pass\test_cpp17_scoped_lock_variadic.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Templates\pass\test_qualified_member_class_template_specializations.cpp -
+
+# --- recorded divergences, filed by clause ---
+wip  ..\CPrime\tasks\C++17Compatibility\tests\features\All\pass\test_builtin_setjmp_round_trip.cpp GNU builtin (__builtin_setjmp): not built yet
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Abi\pass\test_msvc_interlocked_counter.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\All\pass\test_cpp14_deprecated_attribute.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_anonymous_enum_member_replay.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_base_assignment_preserves_virtual_dispatch.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_braced_list_forwarded_to_member_call.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_class_suffix_does_not_hide_enum.cpp -
+wip  ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_conditional_with_auto_unary_member_result.cpp member and variable templates
+wip  ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_const_template_assignment_preserves_implicit_copy.cpp overload resolution gap
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_conversion_operator_bool_declaration.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_copy_constructor_default_initializes_omitted_class_member.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_dynamic_cast_virtual_base_primary_vptr.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_friend_function_declarations_ignored.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_functional_constructor_prefers_class_over_constructor_template.cpp -
+wip  ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_inline_friend_function_definition.cpp non-type template parameters
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_out_of_class_member_body_unqualified_nested_enum.cpp -
+pass ..\CPrime\tasks\C++17Compatibility\tests\features\Classes\pass\test_using_base_class_alias_in_specialization.cpp -
