@@ -9,7 +9,7 @@
 // for: a new keyword is a new row, and the loop that dispatches on it is a
 // switch on one small integer, not a chain of comparisons.
 
-enum PmTokKind {
+typedef enum PmTokKind {
   PM_TK_END = 0,
   PM_TK_IDENT,      // an identifier or pp-identifier
   PM_TK_KEYWORD,    // an identifier that is a keyword; `id` says which
@@ -20,20 +20,20 @@ enum PmTokKind {
   PM_TK_HEADER,     // a header-name, produced only inside #include
   PM_TK_OTHER,      // a character that starts no token ('@', '`', '\')
   PM_TK_KIND_COUNT
-};
+} PmTokKind;
 
-enum PmTokFlags {
+typedef enum PmTokFlags {
   PM_TOK_BOL     = 1,   // first token on a logical line
   PM_TOK_SPLICED = 2,   // the spelling was rebuilt because a splice crossed it
   PM_TOK_RAW     = 4,   // a raw string literal
   PM_TOK_PREFIX  = 8,   // the literal carried an encoding prefix
   PM_TOK_SUFFIX  = 16,  // the literal carried a user-defined suffix
   PM_TOK_SPACE   = 32   // whitespace or a comment stood before this token
-};
+} PmTokFlags;
 
 // The keywords.  Order here is the order of the table; the dispatcher in
 // pm_stmt() switches on these values.
-enum PmKw {
+typedef enum PmKw {
   PM_KW_NONE = 0,
   PM_KW_ALIGNAS, PM_KW_ALIGNOF, PM_KW_AND, PM_KW_AND_EQ, PM_KW_ASM,
   PM_KW_AUTO, PM_KW_BITAND, PM_KW_BITOR, PM_KW_BOOL, PM_KW_BREAK,
@@ -53,7 +53,7 @@ enum PmKw {
   PM_KW_TYPENAME, PM_KW_UNION, PM_KW_UNSIGNED, PM_KW_USING, PM_KW_VIRTUAL,
   PM_KW_VOID, PM_KW_VOLATILE, PM_KW_WCHAR_T, PM_KW_WHILE, PM_KW_XOR,
   PM_KW_XOR_EQ
-};
+} PmKw;
 
 struct PmKwRow {
   cstr  spelling;
@@ -118,7 +118,7 @@ static const PmKwRow k_keywords[] = {
 // The punctuators, longest spelling first so that one forward walk is maximal
 // munch.  The digraphs are here because the standard defines them as
 // punctuators, not as a preprocessing convenience.
-enum PmPunct {
+typedef enum PmPunct {
   PM_PP_NONE = 0,
   PM_PP_LBRACE, PM_PP_RBRACE, PM_PP_LBRACKET, PM_PP_RBRACKET, PM_PP_LPAREN,
   PM_PP_RPAREN, PM_PP_SEMI, PM_PP_COLON, PM_PP_QUESTION, PM_PP_SCOPE,
@@ -132,7 +132,7 @@ enum PmPunct {
   PM_PP_COMMA, PM_PP_HASH, PM_PP_HASHHASH, PM_PP_ELLIPSIS,
   PM_PP_LBRACE_DG, PM_PP_RBRACE_DG, PM_PP_LBRACKET_DG, PM_PP_RBRACKET_DG,
   PM_PP_HASH_DG, PM_PP_HASHHASH_DG, PM_PP_COUNT
-};
+} PmPunct;
 
 struct PmPunctRow {
   cstr spelling;

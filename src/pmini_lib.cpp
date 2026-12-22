@@ -8,6 +8,7 @@
 // Built by cpc like the executable is (baseline/bootstrap.txt, `lib-command:`),
 // and by the same rule: exactly one translation unit, nothing else compiled.
 
+#include "pm_types.h"
 #include "pm_os.h"
 #include "pm_arena.h"
 #include "pm_diag.h"

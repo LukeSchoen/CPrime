@@ -1222,7 +1222,10 @@ static u32 pm_run_batch(cstr path, int keep_going, int markers) {
 // The entry point.  There is no runtime underneath this file, so the command
 // line comes from the operating system directly and the exit is the
 // operating system's (pm_os.h).
-extern "C" void _start() {
+#ifdef __cplusplus
+extern "C"
+#endif
+void _start(void) {
   cstr batch_line = GetCommandLineA();
   char batch_exe[1024], batch_file[1024], batch_tail[8];
   pm_next_arg(&batch_line, batch_exe, sizeof(batch_exe));

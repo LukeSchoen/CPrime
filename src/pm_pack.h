@@ -53,7 +53,7 @@ static u32 pm_le32(const u8* p) {
 // The running image's path.  Every reader here wants it - the packer copies the
 // image it is running as, the installer reads the footer out of it - and the
 // driver never moves the image, so one buffer serves them all.
-static cstr pm_self_path() {
+static cstr pm_self_path(void) {
   static char exe[1024];
   if (!exe[0]) {
     u32 n = GetModuleFileNameA(0, exe, sizeof(exe));
@@ -472,7 +472,7 @@ static cstr pm_install_include(cstr* diag) {
 // `-print-search-dirs`: where the compiler looks, and why.  The image-relative
 // directories come first because a build in the tree keeps its own headers;
 // the install directory is what a packed image falls back to.
-static void pm_print_search_dirs() {
+static void pm_print_search_dirs(void) {
   handle o = GetStdHandle(PM_STD_OUT);
   static char exe[1024];
   static char dir[1024];

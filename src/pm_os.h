@@ -19,29 +19,38 @@ typedef int                i32;
 typedef void*              handle;
 typedef const char*        cstr;
 
+// The shared headers are consumed by the C compiler and by the C++ gate
+// runner.  A C++ declaration has to keep C linkage so it names the same import.
+#ifdef __cplusplus
+#define PM_EXTERN_C_BEGIN extern "C" {
+#define PM_EXTERN_C_END   }
+#else
+#define PM_EXTERN_C_BEGIN
+#define PM_EXTERN_C_END
+#endif
+
 // --- the constants ---------------------------------------------------------
 
-enum {
-  PM_STD_IN  = 0xFFFFFFF6u,   // (u32)-10
-  PM_STD_OUT = 0xFFFFFFF5u,   // (u32)-11
-  PM_STD_ERR = 0xFFFFFFF4u    // (u32)-12
-};
+// C enumerators have the range of int even when an initializer is unsigned.
+// API masks that do not fit stay macros, which are valid constant expressions
+// in both implementation languages.
+#define PM_STD_IN  0xFFFFFFF6u
+#define PM_STD_OUT 0xFFFFFFF5u
+#define PM_STD_ERR 0xFFFFFFF4u
 
-enum {
-  PM_ACCESS_READ    = 0x80000000u,
-  PM_SHARE_READ     = 0x00000001u,
-  PM_OPEN_EXISTING  = 3u,
-  PM_ATTR_NORMAL    = 0x00000080u,
-  PM_MEM_COMMIT     = 0x00001000u,
-  PM_MEM_RESERVE    = 0x00002000u,
-  PM_MEM_RELEASE    = 0x00008000u,
-  PM_PAGE_READWRITE = 0x00000004u,
-  PM_INVALID_HANDLE = 0xFFFFFFFFFFFFFFFFull
-};
+#define PM_ACCESS_READ    0x80000000u
+#define PM_SHARE_READ     0x00000001u
+#define PM_OPEN_EXISTING  3u
+#define PM_ATTR_NORMAL    0x00000080u
+#define PM_MEM_COMMIT     0x00001000u
+#define PM_MEM_RESERVE    0x00002000u
+#define PM_MEM_RELEASE    0x00008000u
+#define PM_PAGE_READWRITE 0x00000004u
+#define PM_INVALID_HANDLE 0xFFFFFFFFFFFFFFFFull
 
 // --- the imports -----------------------------------------------------------
 
-extern "C" {
+PM_EXTERN_C_BEGIN
 handle GetStdHandle(u32 which);
 int    WriteFile(handle h, const void* buf, u32 n, u32* wrote, void* ov);
 int    ReadFile(handle h, void* buf, u32 n, u32* got, void* ov);
@@ -54,11 +63,11 @@ int    VirtualFree(void* at, u64 bytes, u32 type);
 int    VirtualProtect(void* at, u64 bytes, u32 protect, u32* old);
 int    FlushInstructionCache(handle proc, const void* at, u64 bytes);
 void   ExitProcess(u32 code);
-cstr   GetCommandLineA();
+cstr   GetCommandLineA(void);
 int    QueryPerformanceCounter(i64* c);
 int    QueryPerformanceFrequency(i64* f);
-u64    GetTickCount64();
-u32    GetCurrentProcessId();
+u64    GetTickCount64(void);
+u32    GetCurrentProcessId(void);
 u32    GetCurrentDirectoryA(u32 cap, char* buf);
 u32    GetModuleFileNameA(handle mod, char* buf, u32 cap);
 u32    GetSystemDirectoryA(char* buf, u32 cap);
@@ -73,15 +82,15 @@ handle GetModuleHandleA(cstr name);
 int    SetFilePointerEx(handle h, i64 dist, i64* new_pos, u32 method);
 u32    GetEnvironmentVariableA(cstr name, char* buf, u32 cap);
 int    CreateDirectoryA(cstr path, void* sa);
-}
+PM_EXTERN_C_END
 
 enum { PM_FILE_BEGIN = 0u, PM_FILE_END = 2u, PM_ATTR_DIRECTORY = 0x10u };
 
 // The directory-walk record, laid out to the host's documented shape (the same
 // one tools/run.cpp uses for its corpus walks).
-struct PmFileTime { u32 lo; u32 hi; };
+typedef struct PmFileTime { u32 lo; u32 hi; } PmFileTime;
 
-struct PmFindData {
+typedef struct PmFindData {
   u32        attrs;
   PmFileTime created;
   PmFileTime accessed;
@@ -92,13 +101,13 @@ struct PmFindData {
   u32        reserved1;
   char       name[260];
   char       alt[14];
-};
+} PmFindData;
 
-extern "C" {
+PM_EXTERN_C_BEGIN
 handle FindFirstFileA(cstr pattern, PmFindData* data);
 int    FindNextFileA(handle find, PmFindData* data);
 int    FindClose(handle find);
-}
+PM_EXTERN_C_END
 
 // --- processes -------------------------------------------------------------
 //
@@ -106,13 +115,13 @@ int    FindClose(handle find);
 // two handles back.  The structs are laid out to the host's documented shape,
 // which is why the reserved fields are spelled out rather than padded silently.
 
-struct PmSecurity {
+typedef struct PmSecurity {
   u32   n_length;
   void* descriptor;
   int   inherit;
-};
+} PmSecurity;
 
-struct PmStartupInfo {
+typedef struct PmStartupInfo {
   u32   cb;
   cstr  reserved;
   cstr  desktop;
@@ -121,38 +130,41 @@ struct PmStartupInfo {
   u16   show, reserved2;
   u8*   reserved2_ptr;
   handle std_in, std_out, std_err;
-};
+} PmStartupInfo;
 
-struct PmProcessInfo {
+typedef struct PmProcessInfo {
   handle process;
   handle thread;
   u32    pid;
   u32    tid;
-};
+} PmProcessInfo;
 
 
-extern "C" {
+PM_EXTERN_C_BEGIN
 int CreateProcessA(cstr app, char* line, PmSecurity* proc_attrs,
                    PmSecurity* thread_attrs, int inherit, u32 flags, void* env,
                    cstr cwd, PmStartupInfo* si, PmProcessInfo* pi);
 u32 WaitForSingleObject(handle h, u32 ms);
 int GetExitCodeProcess(handle h, u32* code);
-}
+PM_EXTERN_C_END
 
-struct PmSystemTime {
+typedef struct PmSystemTime {
   u16 year, month, day_of_week, day;
   u16 hour, minute, second, millis;
-};
+} PmSystemTime;
 
-extern "C" void GetLocalTime(PmSystemTime* t);
+PM_EXTERN_C_BEGIN
+void GetLocalTime(PmSystemTime* t);
+PM_EXTERN_C_END
 
 enum {
-  PM_CREATE_ALWAYS   = 2u,
-  PM_ACCESS_WRITE    = 0x40000000u,
-  PM_PAGE_EXECUTE_READ = 0x20u,
-  PM_PAGE_EXECUTE_READWRITE = 0x40u,
-  PM_INFINITE        = 0xFFFFFFFFu
+  PM_CREATE_ALWAYS          = 2,
+  PM_ACCESS_WRITE           = 0x40000000,
+  PM_PAGE_EXECUTE_READ      = 0x20,
+  PM_PAGE_EXECUTE_READWRITE = 0x40
 };
+
+#define PM_INFINITE 0xFFFFFFFFu
 
 // --- strings ---------------------------------------------------------------
 
@@ -272,11 +284,11 @@ static u64 pm_digest(const void* p, u64 n) {
 
 // --- files -----------------------------------------------------------------
 
-struct PmBytes {
+typedef struct PmBytes {
   u8*  data;
   u64  len;
   u64  cap;
-};
+} PmBytes;
 
 // Reads a whole file into a fresh allocation.  Returns 0 on failure, with no
 // message: the caller owns the diagnostic (it knows the file's role).

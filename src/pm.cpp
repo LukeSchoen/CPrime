@@ -5,6 +5,7 @@
 // inlined across every stage boundary and there is no link-time guesswork about
 // what is hot.
 
+#include "pm_types.h"
 #include "pm_os.h"
 #include "pm_arena.h"
 #include "pm_diag.h"

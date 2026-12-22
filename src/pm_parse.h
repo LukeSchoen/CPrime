@@ -618,7 +618,7 @@ enum { PM_PARK_MAX = 2 };
 
 // "No entry in `p->cleanups`": a temporary the elision path built, or one that
 // arrived when the cleanup list was full.
-enum { PM_NO_CLEANUP = 0xFFFFFFFFu };
+#define PM_NO_CLEANUP 0xFFFFFFFFu
 
 // One sub-object of an object that is being initialized ([except.ctor]/3): its
 // region's counter slot, its index in that region, the owning symbol and the
@@ -639,6 +639,26 @@ struct PmCondGuard {
   u32 off;
   PmCondGuard* parent;
 };
+
+typedef struct PmLabelRec {
+  cstr name;
+  u32  id;
+} PmLabelRec;
+
+typedef struct PmCleanup {
+  PmSym*       obj;
+  PmSym*       dtor;
+  u32          flag;
+  PmCondGuard* guard;
+  u8           is_place;
+  u8           place_n;
+  PmSym*       place_storage;
+  PmSym*       place_delete;
+  PmSym*       place_done;
+  PmSym*       place_args[8];
+  PmType*      place_types[8];
+  u8           place_ref[8];
+} PmCleanup;
 
 struct PmP {
   PmComp*   c;
@@ -844,7 +864,7 @@ struct PmP {
   cstr       cls_prefix;    // the class body being replayed, if any: a nested
                             // class's members are qualified by it, so two
                             // `Map<int, T>` instances' `node` do not collide
-  struct PmLabelRec { cstr name; u32 id; } labels[128];
+  PmLabelRec labels[128];
   u32        nlabels;
   // A parameter pack's *own* name and element type list.  A bound pack declares
   // no parameter of its own, so an empty pack (`f()`) leaves the body no name to
@@ -878,20 +898,7 @@ struct PmP {
   // whether the path that reaches the statement end actually built this
   // temporary (non-zero), or whether a short-circuited operand skipped it.
   // See the `&&`/`||` and `?:` handlers and `gen_stmt`'s drain.
-  struct PmCleanup {
-    PmSym* obj;
-    PmSym* dtor;
-    u32 flag;
-    PmCondGuard* guard;
-    u8 is_place;              // a failed construction calls placement delete
-    u8 place_n;
-    PmSym* place_storage;
-    PmSym* place_delete;
-    PmSym* place_done;
-    PmSym* place_args[8];
-    PmType* place_types[8];
-    u8 place_ref[8];
-  } cleanups[128];
+  PmCleanup cleanups[128];
   u32        ncleanups;
   u32        subcl_base;      // the first entry this function's body registered
   // The frame slots holding the *rounded size* of each VLA block live in this
@@ -926,7 +933,7 @@ struct PmP {
   // lives to the end of its full-expression, which is the statement that wrote
   // it, so these are destroyed when the statement ends - not at scope exit like
   // a named local.
-  struct PmCleanup temps[64];
+  PmCleanup temps[64];
   u32        ntemps;
   // While a conditional operand is parsed - the right side of `&&`/`||`, an arm
   // of `?:` - this is the innermost "this path ran" guard, linked to its
@@ -3186,7 +3193,7 @@ static void pm_emit_runtime(PmP* p);
 static PmType* pm_type_suffix(PmP* p, PmType* ty);
 static PmType* pm_template_type_arg(PmP* p);
 static PmSym* pm_find_ctor(PmType* cls, int nargs);
-static PmSym* pm_find_conv_ctor(PmP* p, PmType* cls, PmType* from);
+static PmSym* pm_find_conv_ctor(PmP* p, PmType* cls, PmType* from, int a_null);
 static int pm_rank_is_standard_arg(PmP* p, PmType* from, PmType* to,
                                    int is_null);
 static void pm_materialize_call_arg(PmP* p, PmVal* arg);
@@ -17990,7 +17997,7 @@ static void pm_build_static_init_list(PmP* p, PmSym* backing, PmType* elem,
         pm_perr(p, "too many initializer-list elements with destructors");
         return;
       }
-      auto* c = &p->cleanups[p->ncleanups++];
+      PmCleanup* c = &p->cleanups[p->ncleanups++];
       c->obj = backing;
       c->dtor = dtor;
       c->flag = (u32)flag->offset;
@@ -24993,7 +25000,7 @@ static void gen_call(PmP* p, PmSym* csym, PmSym** cands, u32 ncands, cstr cname,
 }
 
 static void pm_place_delete(PmP* p, u32 idx) {
-  auto* c = &p->cleanups[idx];
+  PmCleanup* c = &p->cleanups[idx];
   if (!c || !c->is_place || !c->place_storage || !c->place_done) return;
   PmSym* cands[64];
   u32 nc = pm_gather_overloads(p, "operator delete", cands, 64);
@@ -29278,7 +29285,7 @@ static void gen_primary(PmP* p, PmVal* v) {
         }
         if (have_place_delete && p->ncleanups < 128) {
           u32 ci = p->ncleanups++;
-          auto* pc = &p->cleanups[ci];
+          PmCleanup* pc = &p->cleanups[ci];
           pc->obj = place_storage;
           pc->dtor = 0;
           pc->flag = 0;

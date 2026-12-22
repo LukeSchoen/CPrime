@@ -230,7 +230,7 @@ static u64 pmini_find_addr(PminiState* s, cstr name) {
 
 // --- the API ---------------------------------------------------------------
 
-extern "C" {
+PM_EXTERN_C_BEGIN
 
 PminiState* pmini_new(void) {
   PminiState* s = (PminiState*)VirtualAlloc(0, sizeof(PminiState),
@@ -423,4 +423,4 @@ int pmini_output_file(PminiState* s, const char* path) {
   return 1;
 }
 
-}  // extern "C"
+PM_EXTERN_C_END

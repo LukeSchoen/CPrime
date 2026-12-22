@@ -20,7 +20,7 @@
 #define PM_CLANG_RT_NO_OPT
 #endif
 
-extern "C" {
+PM_EXTERN_C_BEGIN
 
 // MSVC-target Clang references `_fltused` when a translation unit uses
 // floating-point operations, even when no CRT startup exists to define it.
@@ -82,7 +82,7 @@ PM_CLANG_RT_NO_OPT u64 strlen(const char* s) {
   return (u64)(p - s);
 }
 
-}
+PM_EXTERN_C_END
 
 #endif
 

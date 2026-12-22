@@ -7,7 +7,7 @@
 // The scalar set is C++17's, spelled out rather than derived, because the
 // compiler decides sizes once and never asks anybody.
 
-enum PmTyKind {
+typedef enum PmTyKind {
   PM_TY_NONE = 0,
   PM_TY_VOID, PM_TY_BOOL,
   PM_TY_CHAR, PM_TY_SCHAR, PM_TY_UCHAR,
@@ -36,7 +36,7 @@ enum PmTyKind {
   // meaningful in a declaration - the declaration path is the one that resolves
   // it, and a use anywhere else is a located diagnostic rather than a guess.
   PM_TY_DEDUCE
-};
+} PmTyKind;
 
 enum {
   PM_TF_UNSIGNED = 1,
