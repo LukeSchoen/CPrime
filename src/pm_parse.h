@@ -3278,6 +3278,9 @@ static PmSym* pm_find_name(PmP* p, cstr name);
 // A qualified component's lookup, which descends into an inline namespace
 // (defined with the namespace reader).
 static PmSym* pm_ns_lookup(PmSym* ns, cstr name, int depth);
+// The same lookup, also seeing declarations already made in a namespace whose
+// body is still open (the symbol's published member list lags until the brace).
+static PmSym* pm_ns_lookup_live(PmP* p, PmSym* ns, cstr name);
 // A class's member through its bases (`C::A::Linner`).
 static PmSym* pm_class_member_deep(PmType* cls, cstr name, int depth);
 static i64 pm_noexcept_operand(PmP* p) {
@@ -9904,6 +9907,20 @@ static PmSym* pm_ns_lookup(PmSym* ns, cstr name, int depth) {
   return 0;
 }
 
+static PmSym* pm_ns_lookup_live(PmP* p, PmSym* ns, cstr name) {
+  PmSym* hit = pm_ns_lookup(ns, name, 0);
+  if (hit) return hit;
+  for (u32 i = 0; ns && name && i < p->ns_depth; i++) {
+    if (p->ns_syms[i] != ns) continue;
+    for (u32 j = i; j < p->ns_depth; j++) {
+      for (PmSym* q = p->ns_scopes[j]->first; q; q = q->next) {
+        if (q->name && str_eq(q->name, name)) return q;
+      }
+    }
+  }
+  return 0;
+}
+
 // Whether the token after the declarator's cursor is one of the punctuators a
 // static data member's definition may be followed by: an initializer, an array
 // bound, a braced initializer, or the declaration's own `;`.  It is its own
@@ -10593,7 +10610,7 @@ static PmType* pm_declspec(PmP* p, PmSpec* sp) {
         // type declared inside `lib`'s inline namespace
         // (`build/mgr-probe17.cpp`; the template-argument and is-a-type walks
         // already do this, and this is the *type-name* walk the probe hit).
-        PmSym* f = y ? pm_ns_lookup(y, part, 0) : 0;
+        PmSym* f = pm_ns_lookup_live(p, y, part);
         // A *nested class* holds its own members on its record type, not on the
         // member symbol, so `Outer::Nested::value` steps into the nested type.
         if (!f && y && y->type && y->type->kind == PM_TY_RECORD && y->type->def) {
@@ -24201,6 +24218,11 @@ static int pm_aggregate_pack_init(PmP* p, u32 slot, PmType* ty, PmVal* v) {
   if (p->failed) return 1;
   int handled = 0;
   if (nargs == 0) {
+    // A class with an implicit default constructor (notably a polymorphic one
+    // whose generated constructor installs the vptr) must run that constructor.
+    // The empty-pack form reached here for clConstruct<T>() and zero-filled the
+    // whole object, leaving a zero vtable pointer.
+    if (pm_find_ctor(ty, 0)) return 0;
     x_mov_ri32(tbuf(p), X_AX, 0);
     gen_load_temp(p, slot, 0, X_CX);
     gen_zero_mem(tbuf(p), X_CX, 0, ty->size);
@@ -29691,20 +29713,7 @@ static void gen_primary(PmP* p, PmVal* v) {
       PmSym* owner = pm_current_class_sym(p, y);
       if (owner) for (PmSym* m = owner->members; m; m = m->next) if (str_eq(m->name, part)) next = m;
       if (!next && y && y->kind == PM_SYM_NAMESPACE) {
-        next = pm_ns_lookup(y, part, 0);
-        // Member heads on open namespace symbols are published when a block
-        // closes.  Qualified lookup from inside the same block must also see
-        // the active nested scopes, including `impl::f` for a function in the
-        // anonymous namespace nested inside `impl`.
-        for (u32 ni = 0; !next && ni < p->ns_depth; ni++) {
-          if (p->ns_syms[ni] != y) continue;
-          for (u32 nj = ni + 1; nj < p->ns_depth; nj++) {
-            for (PmSym* q = p->ns_scopes[nj]->first; q; q = q->next) {
-              if (q->name && str_eq(q->name, part)) { next = q; break; }
-            }
-            if (next) break;
-          }
-        }
+        next = pm_ns_lookup_live(p, y, part);
       }
       // A qualified component may name a base class (`D::A::foo`).  The base's
       // injected constructor shares that spelling, so the base subobject is
@@ -30112,6 +30121,23 @@ static void gen_primary(PmP* p, PmVal* v) {
         v->lval = 1;
         return;
       }
+      // An unqualified call inside a static member has no receiver, but the
+      // same-name family may still contain a static arm.  Defer to overload
+      // resolution so declaration order does not hide it; gen_call_emit
+      // filters the instance arms when this_slot is zero.
+      if (!p->this_offset && p->cls && y->type
+          && y->type->kind == PM_TY_FUNC
+          && (tk_punct(p, PM_PP_LPAREN) || tk_punct(p, PM_PP_LT))) {
+        PmSym* family[128];
+        u32 nf = pm_gather_member_overloads(p->cls, name, family, 128);
+        for (u32 k = 0; k < nf; k++) {
+          if (family[k] && family[k]->is_static) {
+            v->type = y->type;
+            v->lval = 1;
+            return;
+          }
+        }
+      }
       if (!p->this_offset) { pm_perr(p, "a member used outside a member function"); return; }
       PmMember* m = p->cls ? pm_type_member(p, p->cls, name) : 0;
       PmMember* outer_this = (!m && p->cls) ? pm_type_member(p, p->cls, "this") : 0;
@@ -30173,17 +30199,12 @@ static void gen_primary(PmP* p, PmVal* v) {
       // the instance.
       if (y->kind != PM_SYM_TEMPLATE) {
         // A direct call is resolved against the complete overload set by the
-        // following postfix step.  If the name's current scope head is only a
-        // cached template instance, materializing it here would make a losing
-        // empty-pack body look used before a fixed overload wins the call.
-        int skip_instance = 0;
-        if (tk_at(p, 0)->kind == PM_TK_PUNCT
-            && tk_at(p, 0)->id == PM_PP_LPAREN) {
-          for (PmTmplInstance* ti = p->tinsts; ti; ti = ti->next) {
-            if (ti->fn == y) { skip_instance = 1; break; }
-          }
-        }
-        if (!skip_instance) {
+        // following postfix step.  Materializing the first same-name symbol
+        // here left a dead relocation to a losing overload (for example the
+        // hidden clStreamRead(clBitList*) when clStreamRead<clVector2> wins).
+        int direct_call = tk_at(p, 0)->kind == PM_TK_PUNCT
+                          && tk_at(p, 0)->id == PM_PP_LPAREN;
+        if (!direct_call) {
           x_lea_sym(p->obj, X_AX, pm_sym_index(p, y->asm_name), 0);
           y->used = 1;         // a function named as a value must be emitted
         }
@@ -30505,11 +30526,14 @@ static void gen_postfix(PmP* p, PmVal* v) {
           // An unqualified call to a member function has the object's address
           // in RAX; pass it as `this` explicitly rather than relying on the
           // callee still holding the caller's RCX.
-          int need_this = csym && csym->is_member && !csym->is_static;
-          for (u32 k = 0; k < ncands; k++) {
-            if (cands[k] && cands[k]->is_member && !cands[k]->is_static) {
-              need_this = 1;
-              break;
+          int need_this = 0;
+          if (p->this_offset) {
+            need_this = csym && csym->is_member && !csym->is_static;
+            for (u32 k = 0; k < ncands; k++) {
+              if (cands[k] && cands[k]->is_member && !cands[k]->is_static) {
+                need_this = 1;
+                break;
+              }
             }
           }
           if (need_this) {
