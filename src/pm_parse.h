@@ -32179,6 +32179,8 @@ static PmType* pm_probe_return(PmP* p, PmSym* fn, PmType* ftype, int push_scope)
   u32 save_max = p->fn ? p->fn->max_cleanups : 0;
   PmSym* save_lt = p->last_temp;
   PmSym* save_want = p->sret_want;
+  int save_park = p->park_n;
+  PmParkState save_xpark = x_park;
   int save_failed = p->failed;
   int save_probe = p->probe_ret;
   PmType* save_auto = p->auto_ret;
@@ -32236,6 +32238,8 @@ static PmType* pm_probe_return(PmP* p, PmSym* fn, PmType* ftype, int push_scope)
   if (p->fn) p->fn->max_cleanups = save_max;
   p->last_temp = save_lt;
   p->sret_want = save_want;
+  p->park_n = save_park;
+  x_park = save_xpark;
   p->failed = save_failed;
   p->probe_ret = save_probe;
   p->auto_ret = save_auto;

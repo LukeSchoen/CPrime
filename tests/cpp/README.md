@@ -44,6 +44,9 @@ The cases in the set today:
   in a `char16_t` one), a raw string holding the file's bytes and a CRLF inside
   it reading as one newline, `__null` as a null pointer constant, and a
   `constexpr` function template called with its template arguments written.
+- `template_auto_operand.cpp` - the first call to an `auto`-return function
+  template as the right operand of a larger expression preserves the parked
+  left operand, for both `+` and `-`.
 
 Every case was also compiled with CPrime's `cpc.exe` on the same source and
 agrees on exit code and output.  That comparison is a run, not a committed

@@ -673,7 +673,12 @@ static void x_jcc_label(PmObj* o, PmFnState* f, u32 cc, u32 label) {
 // Nothing is parked at statement level, so the spill emits nothing there.
 static void x_movsd_rm(PmBuf* b, int dst, int base, i32 disp);
 static void x_movsd_mr(PmBuf* b, int base, i32 disp, int src);
-static struct { int n; u32 slot[2]; u8 xmm[2]; } x_park;
+typedef struct PmParkState {
+  int n;
+  u32 slot[2];
+  u8  xmm[2];
+} PmParkState;
+static PmParkState x_park;
 
 static void x_park_spill(PmBuf* b) {
   for (int i = 0; i < x_park.n && i < 2; i++) {
