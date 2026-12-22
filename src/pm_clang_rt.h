@@ -1,4 +1,4 @@
-// pmini - freestanding support for a Clang host build.
+// pmini - freestanding support for compiler hosts that lower common loops.
 //
 // pmini has no C/C++ runtime underneath it.  CPrime leaves the small compiler
 // idioms in pmini's source as loops, but LLVM may lower those idioms to the
@@ -8,7 +8,10 @@
 #ifndef PM_CLANG_RT_H
 #define PM_CLANG_RT_H
 
-#if defined(__clang__)
+// Clang and TinyCC both lower some loop-shaped operations to these names.
+// Supplying them in the single translation unit keeps the seed and Clang host
+// builds on the same kernel32-only link contract.
+#if defined(__clang__) || defined(__TINYC__)
 
 #if defined(__has_attribute)
 #if __has_attribute(optnone)

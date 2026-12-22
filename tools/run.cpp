@@ -448,11 +448,12 @@ static int gate_build() {
   }
 
   u32 sources = pm_count_sources(cmd);
+  int names_c_source = pm_contains((const u8*)cmd, pm_len(cmd), "src/pm.c");
   // `byte-identical` is claimed only when *both* builds exited 0 and both files
   // were digested: a failed build cannot be compared with anything.
   int identical = ran1 && exit1 == 0 && ran2 && exit2 == 0
                   && got1 && got2 && size1 == size2 && d1 == d2;
-  int pass = identical && !held && sources == 1 && has_usage;
+  int pass = identical && !held && sources == 1 && names_c_source && has_usage;
 
   u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
                               PM_PAGE_READWRITE);
@@ -479,6 +480,8 @@ static int gate_build() {
   text_u64(&t, sources); text_str(&t, "\r\n");
   text_line(&t, sources == 1 ? "one translation unit: yes"
                              : "one translation unit: NO");
+  text_line(&t, names_c_source ? "C translation unit: src/pm.c"
+                               : "C translation unit: NOT src/pm.c");
   text_line(&t, has_usage ? "pmini -h: exit 0, usage text printed"
                           : "pmini -h: FAILED");
   text_line(&t, "usage captured in build/g0-usage.txt");
@@ -974,7 +977,7 @@ static int gate_asm(void) {
   return pass ? 0 : 1;
 }
 
-// --- G2.6: the standard C++17 / Clang host build -----------------------------
+// --- G2.6: the standard C99 / Clang host build -------------------------------
 //
 // The compiler is built by CPrime in the normal gate path.  This optional gate
 // proves the same single translation unit also builds freestanding with Clang,
@@ -986,7 +989,7 @@ static int gate_clang(void) {
                               PM_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
-  text_line(&t, "gate: G2.6 standard C++17 Clang host build");
+  text_line(&t, "gate: G2.6 standard C99 Clang host build");
   pm_mkdir("build");
   DeleteFileA("build/pmini-clang.exe");
   PmProc p;
@@ -1001,11 +1004,11 @@ static int gate_clang(void) {
   u64 s1 = 0, s2 = 0, d1 = 0, d2 = 0;
   if (built) {
     int ok1 = 0, ok2 = 0;
-    if (pm_spawn("build/pmini.exe -c -o build/clang-cpc.obj src/pm.cpp", &p)) {
+    if (pm_spawn("build/pmini.exe -c -o build/clang-cpc.obj src/pm.c", &p)) {
       ok1 = p.exit == 0;
       pm_proc_free(&p);
     }
-    if (pm_spawn("build/pmini-clang.exe -c -o build/clang-clang.obj src/pm.cpp", &p)) {
+    if (pm_spawn("build/pmini-clang.exe -c -o build/clang-clang.obj src/pm.c", &p)) {
       ok2 = p.exit == 0;
       pm_proc_free(&p);
     }
@@ -1036,9 +1039,9 @@ static int gate_clang(void) {
   int faster = 0;
   if (built) {
     base = pm_time_command(
-      "build/pmini.exe -c -o build/clang-time-cpc.obj src/pm.cpp", 3);
+      "build/pmini.exe -c -o build/clang-time-cpc.obj src/pm.c", 3);
     fast = pm_time_command(
-      "build/pmini-clang.exe -c -o build/clang-time-clang.obj src/pm.cpp", 3);
+      "build/pmini-clang.exe -c -o build/clang-time-clang.obj src/pm.c", 3);
     faster = base.exit == 0 && fast.exit == 0
              && base.median_us > 0 && fast.median_us > 0
              && fast.median_us < base.median_us;
@@ -1539,7 +1542,7 @@ static int gate_selfhost(void) {
 
   u32 e1 = 0, e2 = 0;
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/sh-p2.exe src/pm.cpp");
+  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/sh-p2.exe src/pm.c");
   u32 s1 = (u32)sh_run(cmd, &e1);
   text_str(&t, "  pmini1 builds pmini2: ");
   text_line(&t, e1 == 0 ? "ok" : "FAILED");
@@ -1550,7 +1553,7 @@ static int gate_selfhost(void) {
     VirtualFree(mem, 0, PM_MEM_RELEASE);
     return 1;
   }
-  pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o build/sh-p3.exe src/pm.cpp");
+  pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o build/sh-p3.exe src/pm.c");
   u32 s2 = (u32)sh_run(cmd, &e2);
   text_str(&t, "  pmini2 builds pmini3: ");
   text_line(&t, e2 == 0 ? "ok" : "FAILED");
@@ -1570,9 +1573,10 @@ static int gate_selfhost(void) {
   (void)s1; (void)s2;
 
   // The corpus, compiled by the self-hosted compiler.
-  static CCase cases[256];
+  static CCase cases[512];
   u32 nc = 0;
-  pm_walk_inputs("tests/cpp", cases, &nc, 256);
+  pm_walk_inputs("tests/c", cases, &nc, 512);
+  pm_walk_inputs("tests/cpp", cases, &nc, 512);
   u32 okc = 0, badc = 0;
   for (u32 i = 0; i < nc; i++) {
     char exe[512];
@@ -1600,9 +1604,15 @@ static int gate_selfhost(void) {
     c_golden_text(r.exit, r.out, r.out_len, &g);
     pm_proc_free(&r);
     char gpath[1024];
-    pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-    pm_append(gpath, sizeof(gpath), cases[i].name);
-    pm_append(gpath, sizeof(gpath), ".txt");
+    if (pm_contains((const u8*)cases[i].path, pm_len(cases[i].path), "tests/c/")) {
+      pm_copy(gpath, sizeof(gpath), "tests/golden/c/");
+      pm_append(gpath, sizeof(gpath), cases[i].name);
+      pm_append(gpath, sizeof(gpath), ".txt");
+    } else {
+      pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+      pm_append(gpath, sizeof(gpath), cases[i].name);
+      pm_append(gpath, sizeof(gpath), ".txt");
+    }
     PmBytes mine;
     int ok = 0;
     if (pm_read_file(gpath, &mine)) {
@@ -2963,7 +2973,7 @@ static int gate_obj() {
   {
     static char build2[1024];
     pm_copy(build2, sizeof(build2),
-            "../CPrime/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini_b.exe src/pm.cpp");
+            "../CPrime/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini_b.exe src/pm.c");
     if (pm_spawn(build2, &b)) { built = (b.exit == 0); }
     pm_proc_free(&b);
   }
@@ -3474,33 +3484,35 @@ static int gate_libapi() {
   return pass ? 0 : 1;
 }
 
-// --- G8.2: the seed, with CPrime out of the loop ----------------------------
+// --- G8.2: the C bootstrap, with CPrime out of the loop ----------------------
 //
-// pmini is a C++17 program, so no C compiler can be its seed - the chain has to
-// start from a pmini, and the honest version of "independently bootstrappable"
-// is a checked-in stage-0 compiler plus the proof that it builds a real one:
+// The implementation is C, so an independent chain starts at TCC:
 //
-//   seed -> pmini2 -> pmini3, with pmini2 == pmini3 (a fixpoint, so the seed's
-//   own quirks are not being copied forward), and pmini2 compiling the corpus
-//   to the goldens (a fixpoint on a wrong compiler is still a fixpoint).
+//   TCC -> build/seed/pmini1.exe -> pmini2.exe -> pmini3.exe
 //
-// The command comes from baseline/bootstrap.txt (`seed-command:`), which G8.2
-// asks to name a pmini and not CPrime.  `seed/README.md` says why the seed is a
-// pmini where CPrime's is a TCC build of its C source.
+// pmini1 must run, pmini2 must build a byte-identical pmini3, and pmini2 must
+// reproduce both behaviour corpora.  The TCC command comes from
+// baseline/bootstrap.txt (`seed-command:`); no part of this gate invokes CPrime.
 static int gate_seed() {
   handle o = GetStdHandle(PM_STD_OUT);
   u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
                               PM_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
-  text_line(&t, "gate: G8.2 the seed builds pmini with CPrime out of the loop");
+  text_line(&t, "gate: G8.2 TCC bootstraps pmini without CPrime");
   pm_mkdir("build");
   pm_mkdir("build/seed");
 
-  static char seed[1024], cmd[2048];
+  static char seed[1024], seed_cmd[2048], seed_src[1024], cmd[2048];
   int have = pm_field("seed", seed, sizeof(seed));
+  int have_cmd = pm_field("seed-command", seed_cmd, sizeof(seed_cmd));
+  int have_src = pm_field("seed-source", seed_src, sizeof(seed_src));
   text_str(&t, "seed: ");
   text_line(&t, have ? seed : "(missing from baseline/bootstrap.txt)");
+  text_str(&t, "seed-source: ");
+  text_line(&t, have_src ? seed_src : "(missing from baseline/bootstrap.txt)");
+  text_str(&t, "seed-command: ");
+  text_line(&t, have_cmd ? seed_cmd : "(missing from baseline/bootstrap.txt)");
 
   int present = have && pm_file_exists(seed);
   text_line(&t, present ? "the seed is here" : "the seed is MISSING");
@@ -3512,46 +3524,55 @@ static int gate_seed() {
     return 1;
   }
 
-  int named_pmini = pm_contains((const u8*)seed, pm_len(seed), "pmini");
-  int names_cpc = 0;
-  {
-    static char seed_cmd[2048];
-    if (pm_field("seed-command", seed_cmd, sizeof(seed_cmd))) {
-      names_cpc = pm_contains((const u8*)seed_cmd, pm_len(seed_cmd), "cpc");
-      text_str(&t, "seed-command: "); text_line(&t, seed_cmd);
-    } else {
-      text_line(&t, "seed-command: (missing from baseline/bootstrap.txt)");
-    }
+  int named_tcc = pm_contains((const u8*)seed, pm_len(seed), "tcc");
+  int names_cpc = have_cmd
+                  && pm_contains((const u8*)seed_cmd, pm_len(seed_cmd), "cpc");
+  int source_is_c = have_src && pm_eq(seed_src, "src/pm.c");
+  text_line(&t, named_tcc ? "seed is TCC: yes" : "seed is TCC: NO");
+  text_line(&t, names_cpc ? "seed-command names CPrime: YES"
+                          : "seed-command names CPrime: no");
+  text_line(&t, source_is_c ? "seed source is src/pm.c: yes"
+                            : "seed source is src/pm.c: NO");
+
+  // 1. TCC builds the first pmini from the C source.
+  u32 e1 = 1;
+  int built1 = 0;
+  if (have_cmd) {
+    u32 s1 = (u32)sh_run(seed_cmd, &e1);
+    built1 = e1 == 0 && pm_file_exists("build/seed/pmini1.exe");
+    (void)s1;
   }
+  text_str(&t, "TCC builds pmini1: ");
+  text_line(&t, built1 ? "ok" : "FAILED");
 
-  // 1. the seed builds stage 2.
-  u32 e2 = 0;
-  pm_copy(cmd, sizeof(cmd), seed);
-  pm_append(cmd, sizeof(cmd), " -o build/seed/pmini2.exe src/pm.cpp");
-  u32 s2 = (u32)sh_run(cmd, &e2);
-  text_str(&t, "the seed builds pmini2: ");
-  text_line(&t, e2 == 0 && pm_file_exists("build/seed/pmini2.exe") ? "ok" : "FAILED");
-  (void)s2;
-
-  // 2. stage 2 builds stage 3, and the two agree.
-  u32 e3 = 0;
-  pm_copy(cmd, sizeof(cmd), "build/seed/pmini2.exe -o build/seed/pmini3.exe src/pm.cpp");
-  u32 s3 = (u32)sh_run(cmd, &e3);
+  // 2. pmini1 builds pmini2, then pmini2 reaches its own fixpoint.
+  u32 e2 = 1, e3 = 1;
+  if (built1) {
+    pm_copy(cmd, sizeof(cmd),
+            "build/seed/pmini1.exe -o build/seed/pmini2.exe src/pm.c");
+    sh_run(cmd, &e2);
+    pm_copy(cmd, sizeof(cmd),
+            "build/seed/pmini2.exe -o build/seed/pmini3.exe src/pm.c");
+    sh_run(cmd, &e3);
+  }
   PmBytes a, b;
   int have_a = pm_read_file("build/seed/pmini2.exe", &a);
   int have_b = pm_read_file("build/seed/pmini3.exe", &b);
-  int fixpoint = e3 == 0 && have_a && have_b && a.len == b.len
+  int fixpoint = e2 == 0 && e3 == 0 && have_a && have_b && a.len == b.len
                  && bytes_eq(a.data, b.data, a.len);
+  text_str(&t, "pmini1 builds pmini2: ");
+  text_line(&t, e2 == 0 ? "ok" : "FAILED");
   text_str(&t, "pmini2 builds pmini3: ");
   text_line(&t, e3 == 0 ? "ok" : "FAILED");
   text_line(&t, fixpoint ? "pmini2 == pmini3: yes" : "pmini2 == pmini3: NO");
 
-  // 3. and stage 2 is a *compiler*: three corpus cases, to the goldens.
-  static CCase cases[256];
+  // 3. The fixpoint is a compiler only if it reproduces both corpora.
+  static CCase cases[512];
   u32 nc = 0;
-  pm_walk_inputs("tests/cpp", cases, &nc, 256);
+  pm_walk_inputs("tests/c", cases, &nc, 512);
+  pm_walk_inputs("tests/cpp", cases, &nc, 512);
   u32 checked = 0, good = 0;
-  for (u32 i = 0; i < nc && checked < 3; i++) {
+  for (u32 i = 0; i < nc; i++) {
     char exe[512], gpath[1024];
     pm_copy(exe, sizeof(exe), "build/seed/t-");
     pm_append(exe, sizeof(exe), cases[i].name);
@@ -3571,9 +3592,16 @@ static int gate_seed() {
     text_init(&g, gm, 1 << 18);
     c_golden_text(r.exit, r.out, r.out_len, &g);
     pm_proc_free(&r);
-    pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-    pm_append(gpath, sizeof(gpath), cases[i].name);
-    pm_append(gpath, sizeof(gpath), ".txt");
+    // Cases carry their corpus path, so derive the golden from its directory.
+    if (pm_contains((const u8*)cases[i].path, pm_len(cases[i].path), "tests/c/")) {
+      pm_copy(gpath, sizeof(gpath), "tests/golden/c/");
+      pm_append(gpath, sizeof(gpath), cases[i].name);
+      pm_append(gpath, sizeof(gpath), ".txt");
+    } else {
+      pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+      pm_append(gpath, sizeof(gpath), cases[i].name);
+      pm_append(gpath, sizeof(gpath), ".txt");
+    }
     PmBytes gold;
     if (pm_read_file(gpath, &gold)) {
       if (golden_bytes_eq(gold.data, gold.len, g.p, g.n)) good++;
@@ -3582,29 +3610,29 @@ static int gate_seed() {
     VirtualFree(gm, 0, PM_MEM_RELEASE);
     checked++;
   }
-  text_str(&t, "the seed's compiler runs the corpus: ");
+  text_str(&t, "pmini2 reproduces both corpora: ");
   text_u64(&t, good); text_str(&t, "/"); text_u64(&t, checked);
   text_line(&t, " cases match the goldens");
 
-  // The extra line, and it is not "is the seed current": what the seed *is*.
-  // A seed that was not a pmini would still build something, so the gate asks
-  // the seed to identify itself the way any pmini does.
+  // pmini2 must be the compiler, not merely a file with the right size.
+  int identifies = 0;
   {
-    pm_copy(cmd, sizeof(cmd), seed);
-    pm_append(cmd, sizeof(cmd), " -h");
     PmProc h;
-    int is_pmini = pm_spawn(cmd, &h)
-                   && pm_contains(h.out, h.out_len, "pmini - a small, fast C++17 compiler");
-    pm_proc_free(&h);
-    text_line(&t, is_pmini ? "the seed identifies itself as pmini: yes"
-                           : "the seed identifies itself as pmini: NO");
-    if (!is_pmini) fixpoint = 0;
+    if (pm_spawn("build/seed/pmini2.exe -h", &h)) {
+      identifies = h.exit == 0
+                   && pm_contains(h.out, h.out_len,
+                                  "pmini - a small, fast C++17 compiler");
+      pm_proc_free(&h);
+    }
+    text_line(&t, identifies ? "pmini2 identifies itself as pmini: yes"
+                             : "pmini2 identifies itself as pmini: NO");
   }
   if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
   if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
 
-  int pass = named_pmini && !names_cpc && e2 == 0 && e3 == 0 && fixpoint
-             && checked >= 3 && good == checked;
+  int pass = present && named_tcc && !names_cpc && source_is_c && built1
+             && e2 == 0 && e3 == 0 && fixpoint && identifies
+             && checked > 0 && good == checked;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g8-seed.txt", t.p, t.n);
   pm_write(o, t.p, t.n);
@@ -3700,7 +3728,7 @@ static int pm_tool_main(cstr* argv, u32 argc) {
       pm_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
       pm_ws(o, "          goldens (G3.5: every golden is the host's answer)\r\n");
       pm_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
-      pm_ws(o, "          clang (standard C++17 host build)\r\n");
+      pm_ws(o, "          clang (standard C99 host build)\r\n");
       pm_ws(o, "          selfhost\r\n");
       pm_ws(o, "          alloc (G1.3)\r\n");
       pm_ws(o, "          explore (G8.3)\r\n");

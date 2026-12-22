@@ -3,6 +3,11 @@
 A C++ compiler is both small and fast when the front end is wired straight to
 the back end and complexity is expressed as case tables.
 
+The implementation is ISO C99 and builds as one freestanding translation unit
+against kernel32 alone. The target language remains C++17; host C99 and target
+C++17 are separate contracts, so the implementation language never narrows the
+programs pmini accepts.
+
 ## 1. The one very fast function
 
 The required model is one declaration/statement loop named `pm_stmt()`. It

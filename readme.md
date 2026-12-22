@@ -1,8 +1,8 @@
 # pmini
 
-`pmini` is a from-scratch C++17 compiler for Windows x64. It compiles from one
-translation unit with no IR, no borrowed compiler source, no host C++ runtime,
-and no dependency on the C++ standard library inside the compiler.
+`pmini` is a from-scratch C++17 compiler written in C99 for Windows x64. It
+compiles from one translation unit with no IR, no borrowed compiler source, no
+host runtime, and no dependency on a host C or C++ standard library.
 
 `pmini` is licensed under the MIT License; see [LICENSE](LICENSE).
 
@@ -27,7 +27,7 @@ the language/library ledger, and `plan.md` for the completion sequence.
 Run from this directory:
 
 ```text
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.cpp
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
 ..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
@@ -36,17 +36,18 @@ library build, and seed command.
 
 ### Clang host build
 
-The same translation unit is standard C++17 and can also be built with a
+The same translation unit is standard C99 and can also be built with a
 freestanding Clang/lld toolchain:
 
 ```powershell
 powershell -File tools\build-clang.ps1
 ```
 
-The script locates CPrime's bundled Clang by default, compiles `src/pm.cpp`
-with `-std=c++17 -fno-builtin -ffreestanding`, and links `_start` against
+The script locates CPrime's bundled Clang by default, compiles `src/pm.c`
+with strict C99, `-fno-builtin -ffreestanding`, and links `_start` against
 `kernel32.lib` with `lld-link`. The Clang-only support symbols live in
-`src/pm_clang_rt.h`; the CPrime build does not compile that layer.
+`src/pm_clang_rt.h`; TCC uses the same fallback layer when it lowers a
+loop-shaped operation to a support symbol.
 
 ## Test
 
@@ -96,9 +97,9 @@ architecture.md    compiler model and invariants
 compatibility.md   clause ledger, shipped headers, measured gaps
 baseline/          pinned build/rig data and CPrime exploration manifest
 include/           headers carried by a packed compiler image
-seed/              checked-in stage-0 compiler
+seed/              pinned TCC host, support files, and C bootstrap gate inputs
 sdk/               runtime code-generation API and host
-src/               compiler source, included by the single src/pm.cpp unit
+src/               compiler source, included by the single src/pm.c unit
 tests/             C, C++, preprocessing, ABI, template, and negative corpora
   golden/          committed expected outputs
 tools/run.cpp      gate and measurement runner
@@ -114,8 +115,8 @@ The behavior, library, self-host, payload, and oracle gates are exercised by the
 three required tiers. The current census covers 1607 compiles and 1519 links
 out of 2183 CPrime pass-test rows, with zero timeouts and zero crashes.
 
-The same compiler source is standard C++17 and has a freestanding Clang build
-path. `-Gate clang` rebuilds it with Clang/lld and confirms that the
+The same compiler source is standard C99 and has a freestanding Clang build
+path. `-Gate clang` rebuilds it as C99 with Clang/lld and confirms that the
 CPrime-built and Clang-built compilers emit byte-identical objects; on the
 current checkout the self-compile median is 2.44 s for the CPrime-built
 compiler and 1.10 s for the Clang-built compiler.

@@ -1,0 +1,15 @@
+Component: TinyCC
+Version: 0.9.28rc
+Upstream: https://github.com/TinyCC/tinycc.git
+Commit: 2ba12e83b3599ca8f5d50c179fe5138fe956f0c9
+Target: Windows x64
+License: LGPL-2.1; see TCC-COPYING.txt
+
+seed/tcc.exe was built as one source from the vendored upstream tree with:
+
+cpc.exe -O1 -DTCC_TARGET_PE -DTCC_TARGET_X86_64 -I<generated config.h> \
+  -I<upstream tcc> -o tcc.exe tcc.c
+
+The checked-in seed is used by pmini's bootstrap gate; building the TCC host
+once is a release/provenance action, while bootstrapping pmini from it does not
+invoke CPrime.

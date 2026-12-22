@@ -19,7 +19,8 @@ located diagnostic and an entry in `compatibility.md`.
   no crashes.
 - `-Gate selfhost` proves `pmini2 == pmini3` and runs the corpus through the
   self-built compiler.
-- `-Gate seed` proves the checked-in seed rebuilds the compiler without CPrime.
+- `-Gate seed` proves TCC bootstraps the C implementation and reaches a
+  self-host fixpoint without CPrime.
 - `-Gate profile` identifies the dominant hot path and enforces the G7.1
   attribution and concentration limits.
 
@@ -33,8 +34,8 @@ Current evidence:
 
 - pmini builds with that CPrime, and `-Gate core`, `-Gate explore`, and
   `-Gate seed` pass. It also builds freestanding with Clang and emits
-  byte-identical objects through both host builds. `-Gate pedantic` is red only
-  at G7.1.
+  byte-identical objects through both host builds. `-Gate pedantic` is still
+  owed and is not implemented in this checkout.
 - The CPrime census compiles 1607 of 2183 pass-tests and links 1519, with zero
   timeouts and zero crashes.
 - A direct `-c` sweep using each of CL's 171 manifest command lines compiles
@@ -93,8 +94,9 @@ Complete these in order:
 
 ## Phase 0 - Bootstrap and gate rig
 
-Pin one host build command, one linker set, and one source input. Provide the
-gate runner, line counter, calibration data, and stable diagnostics.
+Pin one C99 host build command, one linker set, and one source input. Provide
+the gate runner, line counter, calibration data, stable diagnostics, and a TCC
+bootstrap that does not depend on CPrime.
 
 Gates: G0.1-G0.4.
 

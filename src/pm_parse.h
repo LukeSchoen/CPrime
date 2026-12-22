@@ -134,7 +134,7 @@ struct PmSym {
   // rewritten: every PmSym is allocated in pm_sym_new, and that is the only
   // place a symbol's name is assigned.  Every lookup compares this one word
   // against the query's hash before it looks at any bytes, and the profile of a
-  // large unit is why (G7.1 on src/pm.cpp: pm_eq 165 per-mille, pm_eq_n 96,
+  // large unit is why (G7.1 on src/pm.c: pm_eq 165 per-mille, pm_eq_n 96,
   // pm_len 63).  It is a filter only: a hash match still runs the exact
   // comparison, so a collision costs a compare and never a wrong answer.
   u32         name_h;
@@ -1120,7 +1120,7 @@ static u32 pm_name_hash(cstr s) {
 // A scope's declarations are a list in reverse declaration order, and a lookup
 // is "the first node in that order whose name matches".  On a large unit that
 // walk - not the comparison - is the compiler's largest cost (G7.1 on
-// src/pm.cpp: pm_gather_overloads 96 per-mille, pm_scope_find_in 62,
+// src/pm.c: pm_gather_overloads 96 per-mille, pm_scope_find_in 62,
 // pm_scope_find_tok 34, and the pm_eq/pm_eq_n/pm_len calls they drive at
 // 165/96/63).  So a scope indexes itself once it has enough declarations to be
 // worth the buckets: every insert prepends to its name's chain, which makes a

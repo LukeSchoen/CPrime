@@ -54,13 +54,19 @@ $outPath = if ([System.IO.Path]::IsPathRooted($Out)) {
 $outDir = Split-Path -Parent $outPath
 if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 $objPath = [System.IO.Path]::ChangeExtension($outPath, ".obj")
+$libObjPath = [System.IO.Path]::ChangeExtension($outPath, ".lib.obj")
 
 Push-Location $rootArg
 try {
-  & $Clang -std=c++17 $Optimization -fno-builtin -ffreestanding -fno-stack-protector `
+  & $Clang -std=c99 -pedantic-errors $Optimization -fno-builtin -ffreestanding -fno-stack-protector `
     -nostdinc -I include -target x86_64-pc-windows-msvc `
-    -c src\pm.cpp -o $objPath
+    -c src\pm.c -o $objPath
   if ($LASTEXITCODE -ne 0) { throw "Clang compilation failed with exit $LASTEXITCODE." }
+
+  & $Clang -std=c99 -pedantic-errors $Optimization -fno-builtin -ffreestanding -fno-stack-protector `
+    -nostdinc -I include -target x86_64-pc-windows-msvc `
+    -c src\pmini_lib.c -o $libObjPath
+  if ($LASTEXITCODE -ne 0) { throw "Clang library compilation failed with exit $LASTEXITCODE." }
 
   & $LldLink /nologo /entry:_start /subsystem:console /nodefaultlib /machine:x64 `
     "/out:$outPath" $objPath $Kernel32Lib

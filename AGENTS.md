@@ -1,9 +1,9 @@
 # pmini
 
-`pmini` is a from-scratch C++17 compiler for Windows x64. It is built as one
-translation unit with no IR, borrowed compiler source, or host C++ runtime. The
-target is the C++17 language and library CPrime accepts, with faster compilation
-and a self-host fixpoint.
+`pmini` is a from-scratch C++17 compiler written in C99 for Windows x64. It is
+built as one translation unit with no IR, borrowed compiler source, or host
+runtime. The target is the C++17 language and library CPrime accepts, with faster
+compilation and a self-host fixpoint.
 
 ## Source of truth
 
@@ -27,7 +27,9 @@ project history.
   or census work, not by inspection alone.
 - Run compiler and gate commands serially.
 - After compiler-source changes, run the affected tests, `-Gate core`,
-  `-Gate explore`, `-Gate pedantic`, and `-Gate seed`.
+  `-Gate explore`, `-Gate selfhost`, and `-Gate seed`; also run
+  `-Gate pedantic`, `-Gate clang`, and `-Gate lib` when those host-toolchain
+  checks are available.
 - Keep a green cycle committed. If work cannot proceed, name the single blocker
   directly and continue with independent work.
 
@@ -36,7 +38,7 @@ project history.
 Run from this directory:
 
 ```text
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.cpp
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
 ..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
@@ -48,6 +50,7 @@ The authoritative build, library, and seed commands are in
 ```text
 build\run.exe -Gate core
 build\run.exe -Gate explore
+build\run.exe -Gate selfhost
 build\run.exe -Gate seed
 ```
 

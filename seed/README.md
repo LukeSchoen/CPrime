@@ -1,41 +1,34 @@
-# the seed
+# the C bootstrap
 
-`pmini-stage0.exe` is a compiler of this source, checked in, and it is what
-builds pmini when CPrime is not on the machine.
+`tcc.exe` is the pinned TinyCC 0.9.28rc Windows x64 host used to bootstrap
+pmini without CPrime. It is built from upstream TinyCC commit
+`2ba12e83b3599ca8f5d50c179fe5138fe956f0c9`, the version recorded in
+`TCC-PROVENANCE.txt`. `TCC-COPYING.txt` carries its LGPL-2.1 terms.
 
-## Why a *pmini* seed, where CPrime seeds from TCC
+The implementation is C, so the bootstrap follows the same shape as CPrime's:
 
-CPrime's `scripts/seed-tcc.c` reseeds `cpc` with TinyCC, and that works because
-`cpc` is written in C: a C compiler can build a C compiler, so the chain can
-start from something that is not CPrime at all.  pmini is written in C++17 -
-that is the point of it - so no pure C compiler can build it, and a seed built
-that way cannot exist.  The chain has to start from a pmini:
-
-```
-seed/pmini-stage0.exe -> build/seed/pmini2.exe -> build/seed/pmini3.exe
+```text
+seed/tcc.exe -> build/seed/pmini1.exe -> pmini2.exe -> pmini3.exe
 ```
 
-which is what `tools/run.exe -Gate seed` runs and checks.  The two claims it
-makes are the two that matter:
+`tools/run.exe -Gate seed` reads the authoritative TCC command from
+`baseline/bootstrap.txt` (`seed-command:`), runs it, and proves four things:
 
-1. **The seed builds pmini without CPrime.**  The command is the one recorded in
-   `baseline/bootstrap.txt` (`seed-command:`), it names the seed as the compiler,
-   and nothing in it mentions `cpc`.
-2. **What it builds is a compiler**, proven the way pmini proves a compiler:
-   `pmini2` builds `pmini3` and the two are byte-identical, and `pmini2` compiles
-   the corpus to the goldens.
+1. TCC builds `pmini1.exe` from `src/pm.c` without invoking CPrime.
+2. `pmini1.exe` builds `pmini2.exe` from the same C source.
+3. `pmini2.exe` builds `pmini3.exe`, and the two PE images are byte-identical.
+4. `pmini2.exe` reproduces both the C and C++ behavior corpora.
 
-## Refreshing the seed
+The TCC command uses `-nostdlib` and the checked-in `kernel32.def`. The
+executable imports only kernel32 and enters at `_start`. `libtcc1.a` contains
+TCC's `__chkstk` code-generation helper; it supplies no host C runtime or
+standard library.
 
-The seed is a build of *some* revision of this source.  When the source moves
-on, the seed still builds a working compiler - it just builds an older one, and
-the stage-2/stage-3 fixpoint still holds.  A run refreshes it deliberately, as a
-release act, with:
+`include/` carries the headers TCC itself needs to parse a translation unit.
+`lib/kernel32.def` is the upstream TinyCC import definition extended with the
+two newer kernel32 exports pmini imports (`GetFileSizeEx` and
+`GetTickCount64`).
 
-```
-copy build\pmini.exe seed\pmini-stage0.exe
-```
-
-which is why `-Gate seed` also reports whether `pmini2` came out byte-identical
-to the compiler the *bootstrap* host builds: when it does, the seed is current,
-and CPrime has been out of the loop for that whole build.
+This directory intentionally contains TCC, not a prebuilt pmini stage 0. A
+prebuilt pmini seed would hide whether the C source could still bootstrap from
+an unrelated C compiler.

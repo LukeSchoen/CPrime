@@ -9,7 +9,7 @@ write project logs or maintain historical run records.
 From the repository root:
 
 ```text
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.cpp
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
 ..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
@@ -62,7 +62,7 @@ is exposed by the pmini command line.
 | `-Gate asm` | G2.5 assembly text export and assembly input |
 | `-Gate abi` | G2.3 |
 | `-Gate obj` | G2.4 |
-| `-Gate clang` | G2.6 standard C++17 Clang host build and speed |
+| `-Gate clang` | G2.6 standard C99 Clang host build and speed |
 | `-Gate cpp` | G3.1, G5.2 |
 | `-Gate why` | G3.2 |
 | `-Gate negative` | G3.3 |
@@ -93,7 +93,7 @@ size; `-Gate list` prints the implemented command list.
 - G0.1: two consecutive builds are byte-identical, `pmini -h` exits 0, and the
   runner builds the expected artifact.
 - G0.2: `baseline/bootstrap.txt` names one host command and one link set.
-- G0.3: the build names `src/pm.cpp` as its only translation unit.
+- G0.3: the build names `src/pm.c` as its only translation unit.
 - G0.4: calibration data exists in `baseline/rig.txt`.
 
 ### G1 - preprocessor
@@ -111,7 +111,7 @@ size; `-Gate list` prints the implemented command list.
 - G2.5: C++ emits byte-exact section/relocation assembly text, that text
   reassembles through `.s`/`.asm` inputs to an object and executable, and a
   hand-written assembly file links and runs.
-- G2.6: the same `src/pm.cpp` builds freestanding with Clang/lld, emits
+- G2.6: the same `src/pm.c` builds as freestanding C99 with Clang/lld, emits
   byte-identical objects to the CPrime-built compiler, runs a round-tripped
   program, and reports a faster self-compile median.
 
@@ -157,8 +157,9 @@ size; `-Gate list` prints the implemented command list.
 
 - G8.1: `pmini1` builds `pmini2`, `pmini2` builds `pmini3`,
   `pmini2 == pmini3`, and the self-built compiler reproduces corpus goldens.
-- G8.2: the checked-in seed identifies as pmini, does not invoke CPrime, builds
-  `pmini2`, reaches the same fixpoint, and reproduces corpus behavior.
+- G8.2: the checked-in TCC host builds `pmini1` from `src/pm.c` without
+  invoking CPrime, `pmini1` builds `pmini2`, `pmini2` builds a byte-identical
+  `pmini3`, and `pmini2` reproduces both behavior corpora.
 - G8.3: the named CPrime subset compiles, divergences name their clause, the
   census has no crashes, and neither coverage column drops below its zero-loss
   baseline.
