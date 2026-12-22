@@ -1581,7 +1581,7 @@ static int pm_opt_x64_rewrite(PmObj* o, PmFnState* f, u32 rel_start,
   static const u8 nonvolatile_order[6] = {
     X_SI, X_12, X_BX, X_DI, X_13, X_14
   };
-  u32 nv_n = calls ? 5u : 6u;
+  u32 nv_n = calls ? 3u : 6u;
   u8 save_regs[6];
   u32 nsave = 0;
   int promoted = 0, dropped = 0;

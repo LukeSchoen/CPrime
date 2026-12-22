@@ -1936,6 +1936,16 @@ static void gen_load(PmP* p, PmType* t, int addr_reg) {
   }
 }
 
+// A bit-field shares its storage unit with other fields (and padding bits).
+// Loading that unit as a bool would collapse it to 0/1 before the requested
+// bit is isolated, so read the raw unit and let gen_materialize extract it.
+static void gen_load_bits(PmP* p, PmType* t, int addr_reg) {
+  PmBuf* b = tbuf(p);
+  u32 sz = pm_ty_reg_size(t);
+  int sgn = !pm_ty_unsigned(t) && t->kind != PM_TY_BOOL;
+  x_mov_rm_sz(b, X_AX, addr_reg, 0, sz, sgn);
+}
+
 // Copy a compile-time-sized object with the widest x64 moves that fit.  The
 // old byte-at-a-time walk turned every 64-byte matrix copy into 128
 // instructions; qword/dword moves make it 16/32.  X8/X9 are scratch registers
@@ -2094,6 +2104,17 @@ static void gen_load_home(PmP* p, PmType* t, PmSym* y) {
     x_test_rr(b, X_AX, X_AX);
     x_setcc(b, XC_NE, X_AX);
   }
+}
+
+static void gen_load_home_bits(PmP* p, PmType* t, PmSym* y) {
+  if (y->kind != PM_SYM_LOCAL && y->kind != PM_SYM_PARAM) {
+    gen_addr_of_sym(p, y);
+    gen_load_bits(p, t, X_AX);
+    return;
+  }
+  u32 sz = pm_ty_reg_size(t);
+  int sgn = !pm_ty_unsigned(t) && t->kind != PM_TY_BOOL;
+  x_mov_rm_sz(tbuf(p), X_AX, X_LOC, (i32)(-y->offset), sz, sgn);
 }
 
 // The 8-byte contents of a variable's home - a reference variable's slot, or a
@@ -2744,14 +2765,17 @@ static void gen_materialize(PmP* p, PmVal* v) {
   // instruction where the primary expression used to build the address first.
   if (pm_is_prefix_addr_home(v->home)) {
     x_mov_rm(tbuf(p), X_AX, X_BP, (i32)pm_temp_slot(p, (u32)v->home->offset));
-    gen_load(p, v->type, X_AX);
+    if (v->bitfield) gen_load_bits(p, v->type, X_AX);
+    else gen_load(p, v->type, X_AX);
     v->home = 0;
   } else
   if (v->home) {
-    gen_load_home(p, v->type, v->home);
+    if (v->bitfield) gen_load_home_bits(p, v->type, v->home);
+    else gen_load_home(p, v->type, v->home);
     v->home = 0;
   } else {
-    gen_load(p, v->type, X_AX);
+    if (v->bitfield) gen_load_bits(p, v->type, X_AX);
+    else gen_load(p, v->type, X_AX);
   }
   if (v->type->kind != PM_TY_RECORD) v->lval = 0;
   v->xmm = pm_ty_is_float(v->type) ? 1 : 0;
@@ -4652,6 +4676,9 @@ static void gen_binary(PmP* p, int min_prec, PmVal* v) {
       PmBuf* b2 = tbuf(p);
       PmType* lt = v->type;
       int was_ref = (lt->kind == PM_TY_LREF || lt->kind == PM_TY_RREF);
+      int was_bitfield = v->bitfield;
+      u32 was_bit_off = v->bit_off;
+      u32 was_bit_width = v->bit_width;
       // A plain local or parameter being assigned to has a fixed home, so the
       // address does not have to be kept: the general path builds it with `lea`,
       // keeps it in a temporary, reloads it after the right side and stores
@@ -4940,6 +4967,11 @@ static void gen_binary(PmP* p, int min_prec, PmVal* v) {
         v->type = lt;
         v->xmm = r.xmm;
         v->lval = 1;
+        if (was_bitfield) {
+          v->bitfield = 1;
+          v->bit_off = was_bit_off;
+          v->bit_width = was_bit_width;
+        }
         if (home) {
           v->home = home;
         } else {

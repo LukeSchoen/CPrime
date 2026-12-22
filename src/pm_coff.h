@@ -111,7 +111,11 @@ static PmOutSym* pm_coff_defined(PmCoffLoad* l, cstr name, u32 storage,
   PmObj* o = l->obj;
   int special = pm_eq(name, "__pmini_init") || pm_eq(name, "__pmini_fini");
   PmOutSym* s = 0;
-  if (storage == 3 || special || !name[0]) {
+  // COFF STATIC (3) and LABEL (6) symbols are local to their object.  MSVC
+  // emits switch jump-table targets as `$LN...` LABEL symbols, so letting
+  // those enter the global name table merges unrelated functions' labels and
+  // redirects their jump tables into unrelated code.
+  if (storage == 3 || storage == 6 || special || !name[0]) {
     s = pm_obj_sym_unique(o, name[0] ? name : "coff$local", ++l->serial);
   } else {
     s = pm_coff_global(o, name);
@@ -128,7 +132,8 @@ static PmOutSym* pm_coff_defined(PmCoffLoad* l, cstr name, u32 storage,
 }
 
 static PmOutSym* pm_coff_undefined(PmCoffLoad* l, cstr name, u32 storage) {
-  if (storage == 3) return pm_obj_sym_unique(l->obj, name, ++l->serial);
+  if (storage == 3 || storage == 6)
+    return pm_obj_sym_unique(l->obj, name, ++l->serial);
   return pm_coff_global(l->obj, name);
 }
 
