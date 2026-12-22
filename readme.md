@@ -4,6 +4,8 @@
 translation unit with no IR, no borrowed compiler source, no host C++ runtime,
 and no dependency on the C++ standard library inside the compiler.
 
+`pmini` is licensed under the MIT License; see [LICENSE](LICENSE).
+
 The goal is full compatibility with the C++17 language and library CPrime
 accepts, faster compilation on the shared corpus, a zero-loss CPrime census,
 and a byte-identical self-host fixpoint.
@@ -32,6 +34,20 @@ Run from this directory:
 `baseline/bootstrap.txt` records the authoritative compiler, flags, link set,
 library build, and seed command.
 
+### Clang host build
+
+The same translation unit is standard C++17 and can also be built with a
+freestanding Clang/lld toolchain:
+
+```powershell
+powershell -File tools\build-clang.ps1
+```
+
+The script locates CPrime's bundled Clang by default, compiles `src/pm.cpp`
+with `-std=c++17 -fno-builtin -ffreestanding`, and links `_start` against
+`kernel32.lib` with `lld-link`. The Clang-only support symbols live in
+`src/pm_clang_rt.h`; the CPrime build does not compile that layer.
+
 ## Test
 
 ```text
@@ -47,11 +63,26 @@ Useful focused commands:
 
 ```text
 build\run.exe -Gate cpp
+build\run.exe -Gate asm
+build\run.exe -Gate clang
 build\run.exe -Gate lib
 build\run.exe -Gate selfhost
 build\run.exe -Gate size
 powershell -File tools\cppcensus.ps1 -Filter 'test_atomic*'
 ```
+
+The assembly surface is byte-exact text and round-trips through pmini:
+
+```text
+build\pmini.exe -S -o build\unit.s tests\asm\roundtrip.cpp
+build\pmini.exe -c -o build\unit.obj build\unit.s
+build\pmini.exe build\unit.obj -o build\unit.exe
+build\pmini.exe tests\asm\hello.s -o build\hello.exe
+```
+
+`-S` / `-Sbytes` emit sections, symbols, `.byte` data, and symbolic
+relocations. `.s` and `.asm` inputs assemble through the same module model.
+Instruction-mnemonic assembly is a separate front end and is not built yet.
 
 `-Record` deliberately replaces a golden and is not part of normal testing.
 
@@ -80,8 +111,14 @@ record.
 ## Current state
 
 The behavior, library, self-host, payload, and oracle gates are exercised by the
-three required tiers. The current census covers 1585 compiles and 1488 links
+three required tiers. The current census covers 1607 compiles and 1519 links
 out of 2183 CPrime pass-test rows, with zero timeouts and zero crashes.
+
+The same compiler source is standard C++17 and has a freestanding Clang build
+path. `-Gate clang` rebuilds it with Clang/lld and confirms that the
+CPrime-built and Clang-built compilers emit byte-identical objects; on the
+current checkout the self-compile median is 2.44 s for the CPrime-built
+compiler and 1.10 s for the Clang-built compiler.
 
 The current CL replacement probe compiles all 171 of the 171 Release x64
 manifest units directly with zero failures and zero crashes. The current

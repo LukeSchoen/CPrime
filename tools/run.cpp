@@ -658,6 +658,21 @@ static void c_golden_text(u32 exit_code, const u8* out, u64 n, Text* t) {
   }
 }
 
+// Git stores text canonically with LF, while Windows checkouts and program
+// output commonly carry CRLF.  A golden compares logical text, so CRLF and LF
+// are the same line ending on either side.
+static int golden_bytes_eq(const u8* a, u64 an, const u8* b, u64 bn) {
+  u64 i = 0, j = 0;
+  for (;;) {
+    while (i < an && a[i] == '\r' && i + 1 < an && a[i + 1] == '\n') i++;
+    while (j < bn && b[j] == '\r' && j + 1 < bn && b[j + 1] == '\n') j++;
+    if (i == an || j == bn) return i == an && j == bn;
+    if (a[i] != b[j]) return 0;
+    i++;
+    j++;
+  }
+}
+
 // One behaviour gate, parameterised by the corpus directory and where its
 // goldens live.  The C gate and the C++ gate are the same code against two
 // corpora, so a fix to one is a fix to both.
@@ -759,7 +774,7 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
         text_str(&t, "  "); text_str(&t, c->name);
         text_line(&t, ": no golden (run -Gate c -Record first)");
         failed++;
-      } else if (mine.len == g.n && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n)) {
+      } else if (golden_bytes_eq(mine.data, mine.len, g.p, g.n)) {
         passed++;
       } else {
         text_str(&t, "  "); text_str(&t, c->name);
@@ -874,6 +889,173 @@ static int gate_c(int record) {
 
 static int gate_cpp(int record) {
   return behaviour_gate("tests/cpp", "tests/golden/cpp", "build/g3-cpp.txt", record);
+}
+
+// --- G2.5: assembly text export and assembly input --------------------------
+//
+// One path compiles C++ to text assembly, reassembles that text to a COFF
+// object, links the object, and runs it.  A second path feeds hand-written
+// assembly straight to the linker.  Both are the same module model the normal
+// compiler uses, so relocations and symbols survive the text boundary.
+static int gate_asm(void) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 17);
+  text_line(&t, "gate: G2.5 assembly text export and assembly input");
+  pm_mkdir("build");
+  DeleteFileA("build/asm-roundtrip.s");
+  DeleteFileA("build/asm-roundtrip.obj");
+  DeleteFileA("build/asm-roundtrip.exe");
+  DeleteFileA("build/asm-hello.exe");
+
+  int emitted = 0, assembled = 0, linked = 0;
+  PmProc p;
+  if (pm_spawn("build/pmini.exe -S -o build/asm-roundtrip.s tests/asm/roundtrip.cpp", &p)) {
+    emitted = p.exit == 0 && pm_file_exists("build/asm-roundtrip.s");
+    pm_proc_free(&p);
+  }
+  PmBytes asm_text;
+  int text_ok = 0;
+  if (pm_read_file("build/asm-roundtrip.s", &asm_text)) {
+    text_ok = pm_contains(asm_text.data, asm_text.len, ".globl main")
+              && pm_contains(asm_text.data, asm_text.len, ".byte")
+              && pm_contains(asm_text.data, asm_text.len, ".long");
+    VirtualFree(asm_text.data, 0, PM_MEM_RELEASE);
+  }
+  text_line(&t, emitted ? "C++ -> assembly text: yes" : "C++ -> assembly text: FAIL");
+  text_line(&t, text_ok ? "assembly carries symbols, bytes, and relocations: yes"
+                        : "assembly carries symbols, bytes, and relocations: FAIL");
+
+  if (emitted) {
+    if (pm_spawn("build/pmini.exe -c -o build/asm-roundtrip.obj build/asm-roundtrip.s", &p)) {
+      assembled = p.exit == 0 && pm_file_exists("build/asm-roundtrip.obj");
+      pm_proc_free(&p);
+    }
+  }
+  text_line(&t, assembled ? "assembly -> object: yes" : "assembly -> object: FAIL");
+  if (assembled) {
+    if (pm_spawn("build/pmini.exe build/asm-roundtrip.obj -o build/asm-roundtrip.exe", &p)) {
+      linked = p.exit == 0 && pm_file_exists("build/asm-roundtrip.exe");
+      pm_proc_free(&p);
+    }
+  }
+  text_line(&t, linked ? "object -> executable: yes" : "object -> executable: FAIL");
+
+  int ran = 0;
+  if (linked) {
+    if (pm_spawn("build/asm-roundtrip.exe", &p)) {
+      ran = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
+      pm_proc_free(&p);
+    }
+  }
+  text_line(&t, ran ? "round-tripped program ran: asm 37" : "round-tripped program: FAIL");
+
+  int hand = 0, hand_exit = 0;
+  if (pm_spawn("build/pmini.exe tests/asm/hello.s -o build/asm-hello.exe", &p)) {
+    hand = p.exit == 0 && pm_file_exists("build/asm-hello.exe");
+    pm_proc_free(&p);
+  }
+  if (hand && pm_spawn("build/asm-hello.exe", &p)) {
+    hand_exit = p.exit;
+    pm_proc_free(&p);
+  }
+  text_line(&t, hand ? "hand-written assembly -> executable: yes"
+                     : "hand-written assembly -> executable: FAIL");
+  text_line(&t, hand && hand_exit == 42 ? "hand-written program returned 42: yes"
+                                        : "hand-written program returned 42: FAIL");
+
+  int pass = emitted && text_ok && assembled && linked && ran && hand && hand_exit == 42;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g2-asm.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
+}
+
+// --- G2.6: the standard C++17 / Clang host build -----------------------------
+//
+// The compiler is built by CPrime in the normal gate path.  This optional gate
+// proves the same single translation unit also builds freestanding with Clang,
+// emits byte-identical objects, runs a round-tripped program, and is faster on
+// the compiler's own source.
+static int gate_clang(void) {
+  handle o = GetStdHandle(PM_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                              PM_PAGE_READWRITE);
+  Text t;
+  text_init(&t, mem, 1 << 17);
+  text_line(&t, "gate: G2.6 standard C++17 Clang host build");
+  pm_mkdir("build");
+  DeleteFileA("build/pmini-clang.exe");
+  PmProc p;
+  int built = 0;
+  if (pm_spawn("powershell -ExecutionPolicy Bypass -File tools/build-clang.ps1 -Out build/pmini-clang.exe", &p)) {
+    built = p.exit == 0 && pm_file_exists("build/pmini-clang.exe");
+    pm_proc_free(&p);
+  }
+  text_line(&t, built ? "Clang host build: yes" : "Clang host build: FAIL");
+
+  int identity = 0, behaved = 0;
+  u64 s1 = 0, s2 = 0, d1 = 0, d2 = 0;
+  if (built) {
+    int ok1 = 0, ok2 = 0;
+    if (pm_spawn("build/pmini.exe -c -o build/clang-cpc.obj src/pm.cpp", &p)) {
+      ok1 = p.exit == 0;
+      pm_proc_free(&p);
+    }
+    if (pm_spawn("build/pmini-clang.exe -c -o build/clang-clang.obj src/pm.cpp", &p)) {
+      ok2 = p.exit == 0;
+      pm_proc_free(&p);
+    }
+    identity = ok1 && ok2
+               && pm_digest_file("build/clang-cpc.obj", &s1, &d1)
+               && pm_digest_file("build/clang-clang.obj", &s2, &d2)
+               && s1 == s2 && d1 == d2;
+
+    int made = 0;
+    if (pm_spawn("build/pmini-clang.exe -o build/clang-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
+      made = p.exit == 0 && pm_file_exists("build/clang-roundtrip.exe");
+      pm_proc_free(&p);
+    }
+    if (made && pm_spawn("build/clang-roundtrip.exe", &p)) {
+      behaved = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
+      pm_proc_free(&p);
+    }
+  }
+  text_line(&t, identity ? "CPrime- and Clang-built pmini emit identical objects: yes"
+                         : "CPrime- and Clang-built pmini emit identical objects: FAIL");
+  text_line(&t, behaved ? "Clang-built pmini compiled and ran the round trip: yes"
+                        : "Clang-built pmini compiled and ran the round trip: FAIL");
+
+  Timing base;
+  Timing fast;
+  base.median_us = -1; base.min_us = -1; base.exit = 0; base.runs = 0;
+  fast = base;
+  int faster = 0;
+  if (built) {
+    base = pm_time_command(
+      "build/pmini.exe -c -o build/clang-time-cpc.obj src/pm.cpp", 3);
+    fast = pm_time_command(
+      "build/pmini-clang.exe -c -o build/clang-time-clang.obj src/pm.cpp", 3);
+    faster = base.exit == 0 && fast.exit == 0
+             && base.median_us > 0 && fast.median_us > 0
+             && fast.median_us < base.median_us;
+  }
+  text_str(&t, "self-compile median us: CPrime-built ");
+  text_u64(&t, base.median_us > 0 ? (u64)base.median_us : 0);
+  text_str(&t, ", Clang-built ");
+  text_u64(&t, fast.median_us > 0 ? (u64)fast.median_us : 0);
+  text_line(&t, "");
+  text_line(&t, faster ? "Clang-built pmini is faster: yes"
+                       : "Clang-built pmini is faster: FAIL");
+  int pass = built && identity && behaved && faster;
+  text_line(&t, pass ? "result: PASS" : "result: FAIL");
+  pm_write_file("build/g2-clang.txt", t.p, t.n);
+  pm_write(o, t.p, t.n);
+  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  return pass ? 0 : 1;
 }
 
 // --- G4.2: two-phase lookup ------------------------------------------------
@@ -1424,7 +1606,7 @@ static int gate_selfhost(void) {
     PmBytes mine;
     int ok = 0;
     if (pm_read_file(gpath, &mine)) {
-      ok = (mine.len == g.n) && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n);
+      ok = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
       VirtualFree(mine.data, 0, PM_MEM_RELEASE);
     }
     VirtualFree(gm, 0, PM_MEM_RELEASE);
@@ -2121,7 +2303,7 @@ static int pm_case_golden_ok(cstr path, cstr name, u32* exit_out) {
   PmBytes mine;
   int ok = 0;
   if (pm_read_file(gpath, &mine)) {
-    ok = (mine.len == g.n) && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n);
+    ok = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
     VirtualFree(mine.data, 0, PM_MEM_RELEASE);
   }
   VirtualFree(mem, 0, PM_MEM_RELEASE);
@@ -2162,7 +2344,7 @@ static int pm_golden_matches_cpc(cstr path, cstr name, cstr* why) {
   PmBytes mine;
   int same = 0;
   if (pm_read_file(gpath, &mine)) {
-    same = (mine.len == g.n) && pm_eq_n((cstr)mine.data, (cstr)g.p, g.n);
+    same = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
     VirtualFree(mine.data, 0, PM_MEM_RELEASE);
   } else {
     *why = "no golden";
@@ -3394,7 +3576,7 @@ static int gate_seed() {
     pm_append(gpath, sizeof(gpath), ".txt");
     PmBytes gold;
     if (pm_read_file(gpath, &gold)) {
-      if (gold.len == g.n && pm_eq_n((cstr)gold.data, (cstr)g.p, g.n)) good++;
+      if (golden_bytes_eq(gold.data, gold.len, g.p, g.n)) good++;
       VirtualFree(gold.data, 0, PM_MEM_RELEASE);
     }
     VirtualFree(gm, 0, PM_MEM_RELEASE);
@@ -3441,6 +3623,7 @@ static int gate_core(void) {
   r = gate_tokens(0);        pm_ws(o, "core: tokens ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_c(0);             pm_ws(o, "core: c ");              pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_cpp(0);           pm_ws(o, "core: cpp ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_asm();            pm_ws(o, "core: asm ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_abi(0);           pm_ws(o, "core: abi ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_2phase(0);        pm_ws(o, "core: 2phase ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_obj();            pm_ws(o, "core: obj ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
@@ -3484,6 +3667,8 @@ static int pm_tool_main(cstr* argv, u32 argc) {
     if (pm_eq(name, "cpp")) {
       return gate_cpp(argc > 2 && pm_eq(argv[2], "-Record"));
     }
+    if (pm_eq(name, "asm")) return gate_asm();
+    if (pm_eq(name, "clang")) return gate_clang();
     if (pm_eq(name, "why")) {
       return gate_why(argc > 2 && pm_eq(argv[2], "-Record"));
     }
@@ -3511,10 +3696,11 @@ static int pm_tool_main(cstr* argv, u32 argc) {
     if (pm_eq(name, "seed")) return gate_seed();
     if (pm_eq(name, "list")) {
       pm_ws(o, "built:    build\r\n");
-      pm_ws(o, "          pp, tokens, c, cpp, why (with -Record to write goldens)\r\n");
+      pm_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
       pm_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
       pm_ws(o, "          goldens (G3.5: every golden is the host's answer)\r\n");
       pm_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
+      pm_ws(o, "          clang (standard C++17 host build)\r\n");
       pm_ws(o, "          selfhost\r\n");
       pm_ws(o, "          alloc (G1.3)\r\n");
       pm_ws(o, "          explore (G8.3)\r\n");

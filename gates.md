@@ -59,8 +59,10 @@ is exposed by the pmini command line.
 | `-Gate pp` | G1.1 |
 | `-Gate tokens` | G1.2 |
 | `-Gate c` | G2.1 |
+| `-Gate asm` | G2.5 assembly text export and assembly input |
 | `-Gate abi` | G2.3 |
 | `-Gate obj` | G2.4 |
+| `-Gate clang` | G2.6 standard C++17 Clang host build and speed |
 | `-Gate cpp` | G3.1, G5.2 |
 | `-Gate why` | G3.2 |
 | `-Gate negative` | G3.3 |
@@ -106,6 +108,12 @@ size; `-Gate list` prints the implemented command list.
 - G2.2: `pmini -run` returns the program exit code and output.
 - G2.3: every ABI vector matches the host ABI golden.
 - G2.4: repeated object builds and compiler rebuilds produce identical objects.
+- G2.5: C++ emits byte-exact section/relocation assembly text, that text
+  reassembles through `.s`/`.asm` inputs to an object and executable, and a
+  hand-written assembly file links and runs.
+- G2.6: the same `src/pm.cpp` builds freestanding with Clang/lld, emits
+  byte-identical objects to the CPrime-built compiler, runs a round-tripped
+  program, and reports a faster self-compile median.
 
 ### G3 - C++ core
 
@@ -154,6 +162,10 @@ size; `-Gate list` prints the implemented command list.
 - G8.3: the named CPrime subset compiles, divergences name their clause, the
   census has no crashes, and neither coverage column drops below its zero-loss
   baseline.
+
+`-Gate core` includes G2.5. `-Gate clang` is an optional host-toolchain gate
+because it depends on an external Clang/lld installation; it is not part of
+the host-compiler-only required tiers.
 
 ### G9 - payload and API
 

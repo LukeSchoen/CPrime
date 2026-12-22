@@ -2473,26 +2473,42 @@ static void gen_conv(PmP* p, PmVal* v, PmType* to) {
   // constant initializer gets the same treatment in pm_init_global.
   if (pm_strip_cv(from)->kind == PM_TY_MEMBERPTR
       && pm_strip_cv(to)->kind == PM_TY_MEMBERPTR) {
-    PmType* fc = pm_strip_cv(pm_strip_cv(from)->base);
-    PmType* tc = pm_strip_cv(pm_strip_cv(to)->base);
+    PmType* from_mp = pm_strip_cv(from);
+    PmType* to_mp = pm_strip_cv(to);
+    PmType* fc = pm_strip_cv(from_mp->base);
+    PmType* tc = pm_strip_cv(to_mp->base);
     u32 adj = 0;
     if (fc && tc && fc != tc) (void)pm_base_adjust_of(tc, fc, &adj);
     if (adj) {
+      int is_func = from_mp->mp_member
+                    && from_mp->mp_member->kind == PM_TY_FUNC;
       if (v->has_const) {
-        v->cval = (v->cval < 0) ? v->cval - (i64)adj * 65536 : v->cval + (i64)adj;
+        if (v->cval < 0) v->cval -= (i64)adj * 65536;
+        else if (is_func) v->cval = (i64)((u64)v->cval | ((u64)adj << 48));
+        else v->cval += (i64)adj;
         x_mov_ri(b, X_AX, (u64)v->cval);
       } else {
-        // A runtime value: the sign of the encoding is not known here, and the
-        // adjustment for a virtual pointer is packed above the slot while a data
-        // member's is a plain offset, so the value is tested the way the call
-        // does it.
-        u32 lbl_done = x_label(p->fn);
-        x_test_rr(b, X_AX, X_AX);
-        x_jcc_label(p->obj, p->fn, XC_NS, lbl_done);      // >= 0: a data member
-        x_sub_ri(b, X_AX, (i32)(adj * 65536));
+        // A runtime value keeps its category: virtual function pointers are
+        // negative with the adjustment above the slot, nonvirtual function
+        // pointers are code addresses with the adjustment in the high 16 bits,
+        // and data-member pointers are plain offsets.  Null remains null.
         u32 lbl_end = x_label(p->fn);
+        u32 lbl_nonvirtual = x_label(p->fn);
+        u32 lbl_data = x_label(p->fn);
+        x_test_rr(b, X_AX, X_AX);
+        x_jcc_label(p->obj, p->fn, XC_E, lbl_end);
+        x_test_rr(b, X_AX, X_AX);
+        x_jcc_label(p->obj, p->fn, XC_NS,
+                    is_func ? lbl_nonvirtual : lbl_data);
+        x_sub_ri(b, X_AX, (i32)(adj * 65536));
         x_jmp_label(p->obj, p->fn, lbl_end);
-        x_bind(p->obj, p->fn, lbl_done);
+        if (is_func) {
+          x_bind(p->obj, p->fn, lbl_nonvirtual);
+          x_mov_ri(b, X_CX, (u64)adj << 48);
+          x_add_rr(b, X_AX, X_CX);
+          x_jmp_label(p->obj, p->fn, lbl_end);
+        }
+        x_bind(p->obj, p->fn, lbl_data);
         x_add_ri(b, X_AX, (i32)adj);
         x_bind(p->obj, p->fn, lbl_end);
       }
@@ -4075,11 +4091,15 @@ static int pm_member_ptr_addr(PmP* p, PmVal* v) {
   PmType* ct = (owner && owner->kind == PM_SYM_TYPEDEF) ? pm_strip_cv(owner->type) : 0;
   if (!ct || ct->kind != PM_TY_RECORD) return 0;
   const PmTok* nm = tk_at(p, 3);
-  PmSym* m = 0;
-  if (ct->def) for (PmSym* q = ct->def->members; q; q = q->next) {
-    if (q->name && pm_eq_n(q->name, nm->text, nm->len) && q->name[nm->len] == 0) { m = q; break; }
-  }
+  // A qualified-id may name a member inherited from a base.  The resulting
+  // pointer-to-member type belongs to the class that *declared* the member, not
+  // to the derived class written before `::`; `&Derived::second` therefore has
+  // type `int Second::*` and records the offset within `Second`.
+  cstr member_name = tk_dup(p, nm);
+  PmSym* m = pm_class_find_member(p, ct, member_name);
   if (!m || !m->is_member || m->is_static || m->is_type_member) return 0;
+  PmType* decl_cls = m->own_cls ? pm_strip_cv(m->own_cls) : ct;
+  if (!decl_cls || decl_cls->kind != PM_TY_RECORD) decl_cls = ct;
   // `&A::good<int>`: the member is a function **template** and the explicit
   // argument list names the specialization ([temp.arg.explicit]).  The
   // specialization's own symbol is what the address is taken of, and its
@@ -4113,10 +4133,10 @@ static int pm_member_ptr_addr(PmP* p, PmVal* v) {
     // final overrider (row test_member_pointer_nonprimary_virtual_base.cpp).
     {
       u32 vslot = 0xFFFFFFFFu, vadj = 0;
-      if (!pm_member_ptr_slot(m, ct, &vslot, &vadj)) goto not_virtual;
+      if (!pm_member_ptr_slot(m, decl_cls, &vslot, &vadj)) goto not_virtual;
       i64 enc = -((i64)vadj * 65536 + (i64)vslot * 8 + 1);
       x_mov_ri(b, X_AX, (u64)enc);
-      v->type = pm_ty_memberptr(p->c, m->type, ct);
+      v->type = pm_ty_memberptr(p->c, m->type, decl_cls);
       v->has_const = 1;
       v->cval = enc;
       return 1;
@@ -4124,11 +4144,14 @@ static int pm_member_ptr_addr(PmP* p, PmVal* v) {
 not_virtual:
     x_lea_sym(p->obj, X_AX, pm_sym_index(p, m->asm_name), 0);
     m->used = 1;
-    v->type = pm_ty_memberptr(p->c, m->type, ct);
-    v->has_const = 1;
+    v->type = pm_ty_memberptr(p->c, m->type, decl_cls);
+    // A code address is a relocation, not a value known at compile time.  The
+    // member-pointer conversion may still add a base adjustment in the high
+    // bits, and that pass must preserve the address already in RAX.
+    v->has_const = 0;
     return 1;
   }
-  PmMember* mm = pm_type_member(p, ct, m->name);
+  PmMember* mm = pm_type_member(p, decl_cls, m->name);
   u32 off = mm ? mm->offset : 0;
   // A *pointer to data member* is the member's byte offset **plus one**: zero is
   // the null member pointer, so `int V::*p = &V::a;` where `a` sits at offset 0
@@ -4138,7 +4161,7 @@ not_virtual:
   // subtracts the one back (`gen_member_ptr_access`, `pm_ce_member_ptr_place`).
   off++;
   x_mov_ri(b, X_AX, (u64)off);
-  v->type = pm_ty_memberptr(p->c, m->type ? m->type : &p->c->t_int, ct);
+  v->type = pm_ty_memberptr(p->c, m->type ? m->type : &p->c->t_int, decl_cls);
   v->has_const = 1;
   v->cval = off;
   return 1;
@@ -4158,15 +4181,24 @@ static int pm_object_member_scope(PmP* p, PmType** out) {
   for (u32 i = start; i < p->pp->out.n && i < start + 96; i++) {
     const PmTok* t = &p->pp->out.v[i];
     if (t->kind == PM_TK_END) break;
-    if (t->kind == PM_TK_PUNCT) {
-      if (t->id == PM_PP_LT) angle++;
-      else if (t->id == PM_PP_GT) { if (angle) angle--; }
-      else if (t->id == PM_PP_SHR) { angle = angle >= 2 ? angle - 2 : 0; }
-      else if (t->id == PM_PP_SCOPE && angle == 0) sep = i;
-      else if (t->id == PM_PP_LPAREN || t->id == PM_PP_LBRACKET
-               || t->id == PM_PP_LBRACE || t->id == PM_PP_COMMA
-               || t->id == PM_PP_QUESTION) break;
+    if (angle) {
+      if (t->kind == PM_TK_PUNCT) {
+        if (t->id == PM_PP_LT) angle++;
+        else if (t->id == PM_PP_GT) angle--;
+        else if (t->id == PM_PP_SHR) angle = angle >= 2 ? angle - 2 : 0;
+      }
+      continue;
     }
+    if (t->kind == PM_TK_IDENT) continue;
+    if (t->kind == PM_TK_PUNCT && t->id == PM_PP_SCOPE) {
+      sep = i;
+      continue;
+    }
+    if (t->kind == PM_TK_PUNCT && t->id == PM_PP_LT) {
+      angle = 1;
+      continue;
+    }
+    break;
   }
   if (!sep || sep <= start) return 0;
   PmTok saved = p->pp->out.v[sep];
@@ -4194,6 +4226,10 @@ static int pm_object_member_scope(PmP* p, PmType** out) {
 // code address, and the object's address is parked for the call that follows.
 static void gen_member_ptr_access(PmP* p, PmVal* v, int arrow) {
   PmBuf* b = tbuf(p);
+  PmType* obj_ty = v->type ? pm_strip_cv(pm_strip_ref(v->type)) : 0;
+  if (arrow && obj_ty && obj_ty->kind == PM_TY_PTR) {
+    obj_ty = obj_ty->base ? pm_strip_cv(obj_ty->base) : 0;
+  }
   u32 obj_slot = pm_temp_push(p);
   if (arrow) {
     gen_materialize(p, v);
@@ -4216,6 +4252,18 @@ static void gen_member_ptr_access(PmP* p, PmVal* v, int arrow) {
     pm_perr(p, "the right operand of '.*' is not a pointer to member");
     pm_temp_pop(p);
     return;
+  }
+  // The pointer's member class (`Second::*`) may be a base of the object's
+  // class (`Derived`).  `d.*p` first adjusts `d` to the `Second` subobject, so
+  // both data offsets and a member function's `this` are relative to the class
+  // the pointer names.
+  PmType* member_cls = mpt->base ? pm_strip_cv(mpt->base) : 0;
+  u32 obj_adj = 0;
+  if (member_cls && obj_ty && member_cls != obj_ty
+      && pm_base_adjust_of(obj_ty, member_cls, &obj_adj) && obj_adj) {
+    gen_load_temp(p, obj_slot, 0, X_AX);
+    x_add_ri(b, X_AX, (i32)obj_adj);
+    x_mov_mr(b, X_BP, (i32)pm_temp_slot(p, obj_slot), X_AX);
   }
   gen_materialize(p, &rhs);                      // the offset or code address
   PmType* mty = mpt->mp_member;
@@ -4244,6 +4292,16 @@ static void gen_member_ptr_access(PmP* p, PmVal* v, int arrow) {
     x_add_rr(b, X_DX, X_AX);
     x_mov_rm(b, X_AX, X_DX, 0);                    // the entry's address
     x_bind(p->obj, p->fn, lbl_code);
+    // A positive nonvirtual member-function pointer stores the code address in
+    // the low 48 bits and the base-subobject adjustment in the high 16 bits.
+    // Decode the adjustment into `this`, then clear it from the callee address.
+    x_mov_rr(b, X_CX, X_AX);
+    x_shr_imm(b, X_CX, 48);
+    gen_load_temp(p, obj_slot, 0, X_DX);
+    x_add_rr(b, X_DX, X_CX);
+    x_mov_mr(b, X_BP, (i32)pm_temp_slot(p, obj_slot), X_DX);
+    x_shl_imm(b, X_AX, 16);
+    x_shr_imm(b, X_AX, 16);
     p->mp_this = (int)obj_slot + 1;              // consumed by the call
     pm_val_init(v);
     v->type = pm_ty_ptr(p->c, mty);
@@ -12947,15 +13005,17 @@ static int pm_ce_member_value(PmP* p, PmSym* m, PmType* ct, i64* addr_out,
     // `void (derived::*p)() = &secondary::call;` named the base's *code*, and
     // `(v.*p)()` called it with the complete object as a `secondary`
     // (test_member_pointer_nonprimary_virtual_base.cpp faulted).
+    PmType* owner = m->own_cls ? pm_strip_cv(m->own_cls) : ct;
     u32 vslot = 0xFFFFFFFFu, vadj = 0;
-    if (pm_member_ptr_slot(m, ct, &vslot, &vadj)) {
-      if (ty_out) *ty_out = ct ? pm_ty_memberptr(p->c, mt, ct) : mt;
+    if (pm_member_ptr_slot(m, owner, &vslot, &vadj)) {
+      if (ty_out) *ty_out = owner ? pm_ty_memberptr(p->c, mt, owner) : mt;
       *addr_out = -((i64)vadj * 65536 + (i64)vslot * 8 + 1);
       return 1;
     }
     i64 a = pm_ce_sym_addr(p, m, 0);
     if (p->failed || !a) return 0;
-    if (ty_out) *ty_out = (m->is_static || !ct) ? mt : pm_ty_memberptr(p->c, mt, ct);
+    if (ty_out) *ty_out = (m->is_static || !owner) ? mt
+                                                  : pm_ty_memberptr(p->c, mt, owner);
     *addr_out = a;
     return 1;
   }
@@ -12967,9 +13027,10 @@ static int pm_ce_member_value(PmP* p, PmSym* m, PmType* ct, i64* addr_out,
     return 1;
   }
   if (ct) {
-    PmMember* mm = pm_type_member(p, ct, m->name);
+    PmType* owner = m->own_cls ? pm_strip_cv(m->own_cls) : ct;
+    PmMember* mm = pm_type_member(p, owner, m->name);
     u32 off = mm ? mm->offset : 0;
-    if (ty_out) *ty_out = pm_ty_memberptr(p->c, m->type, ct);
+    if (ty_out) *ty_out = pm_ty_memberptr(p->c, m->type, owner);
     *addr_out = (i64)off + 1;
     return 1;
   }
@@ -19735,6 +19796,9 @@ static void pm_local_declaration_ex(PmP* p, int is_condition, PmSym** out_first)
         if (ctor_args) {
           gen_ctor_call(p, ty, y);
           if (p->failed) return;
+        } else if (pm_defaults_cover(ctor->type, 0)) {
+          gen_ctor_defaults(p, ctor, y);
+          if (p->failed) return;
         } else {
           x_lea_sym(p->obj, X_CX, osym, 0);
           x_call_sym(p->obj, ctor_id);
@@ -19875,37 +19939,53 @@ static void pm_local_declaration_ex(PmP* p, int is_condition, PmSym** out_first)
             elide_src = init.sym;
           }
           gen_materialize(p, &init);
-          // An rvalue source (`static_cast<T&&>(x)`, a function's rvalue
-          // reference) picks the move constructor; anything else the copy one.
-          PmSym* cp = 0;
-          if (from_rvalue) cp = pm_find_move_ctor(ty);
-          if (!cp && !elide_src) cp = pm_find_copy_ctor(ty);
-          if (cp) {
-            // `T a = b;` with a copy constructor: build the copy the way the
-            // class says to, not with a byte copy that would share the source's
-            // resource (and run its destructor twice).
-            x_mov_rr(tbuf(p), X_DX, X_AX);        // the source
-            gen_addr_of_sym(p, y);
-            x_mov_rr(tbuf(p), X_CX, X_AX);        // this
-            x_call_sym(p->obj, pm_sym_index(p, cp->asm_name));
-            cp->used = 1;
-          } else {
-            // A class with no written copy or move constructor still has an
-            // implicit one.  Replay it member by member: a raw byte copy shares
-            // every owning member, so both objects free the same allocation.
-            // This also handles closures, whose captures initialize by their
-            // own special members.
+          if (elide_src) {
+            // The prvalue object and `y` are the same result object.  Move its
+            // representation directly instead of asking a special member to
+            // make a second object; the temporary's destructor is released
+            // below.  Going through `pm_memberwise_op` with `move` set used to
+            // find the class's copy constructor for a move-less class and call
+            // it even though C++17 guarantees that no copy happens.
             u32 src = pm_temp_push(p);
             gen_save_to_temp(p, &init, src);
-            u32 dst = pm_temp_push(p);
             gen_addr_of_sym(p, y);
-            x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, dst), X_AX);
-            pm_memberwise_op(p, ty, dst, src, 0, from_rvalue ? 1 : 0, 1);
+            x_mov_rr(tbuf(p), X_CX, X_AX);
+            gen_load_temp(p, src, 0, X_AX);
+            gen_copy_mem(tbuf(p), X_CX, 0, X_AX, 0, ty->size);
             pm_temp_pop(p);
-            pm_temp_pop(p);
+            pm_temp_release(p, elide_src);
+          } else {
+            // An rvalue source (`static_cast<T&&>(x)`, a function's rvalue
+            // reference) picks the move constructor; anything else the copy
+            // one.
+            PmSym* cp = 0;
+            if (from_rvalue) cp = pm_find_move_ctor(ty);
+            if (!cp) cp = pm_find_copy_ctor(ty);
+            if (cp) {
+              // `T a = b;` with a copy constructor: build the copy the way the
+              // class says to, not with a byte copy that would share the
+              // source's resource (and run its destructor twice).
+              x_mov_rr(tbuf(p), X_DX, X_AX);        // the source
+              gen_addr_of_sym(p, y);
+              x_mov_rr(tbuf(p), X_CX, X_AX);        // this
+              x_call_sym(p->obj, pm_sym_index(p, cp->asm_name));
+              cp->used = 1;
+            } else {
+              // A class with no written copy or move constructor still has an
+              // implicit one.  Replay it member by member: a raw byte copy
+              // shares every owning member, so both objects free the same
+              // allocation.  This also handles closures, whose captures
+              // initialize by their own special members.
+              u32 src = pm_temp_push(p);
+              gen_save_to_temp(p, &init, src);
+              u32 dst = pm_temp_push(p);
+              gen_addr_of_sym(p, y);
+              x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, dst), X_AX);
+              pm_memberwise_op(p, ty, dst, src, 0, from_rvalue ? 1 : 0, 1);
+              pm_temp_pop(p);
+              pm_temp_pop(p);
+            }
           }
-          // The object is `y` now; what the temporary held belongs to it.
-          if (elide_src) pm_temp_release(p, elide_src);
         } else if (ty->kind == PM_TY_ARRAY) {
           pm_perr(p, "an array needs a braced initializer");
         } else if (ty->kind == PM_TY_LREF || ty->kind == PM_TY_RREF) {
@@ -20817,21 +20897,49 @@ static void gen_stmt_inner(PmP* p) {
           p->scope = cscope.parent;
           return;
         }
-        PmVal c;
-        gen_cond(p, &c);
-        expect_punct(p, PM_PP_RPAREN, "expected ')'");
-        u32 l_else = x_label(p->fn);
-        gen_jump_if(p, &c, 0, l_else);
-        gen_stmt(p);
-        if (eat_kw(p, PM_KW_ELSE)) {
-          u32 l_end = x_label(p->fn);
+        // Ordinary `if` / `else if` chains are lowered in one loop.  A chain
+        // is not semantically nested (C++17 conformance carries an 11,000-arm
+        // chain), and recursing through gen_stmt would overflow the compiler
+        // stack long before the parser's depth guard could diagnose it.
+        u32 l_end = 0;
+        for (;;) {
+          PmVal c;
+          gen_cond(p, &c);
+          expect_punct(p, PM_PP_RPAREN, "expected ')'");
+          if (p->failed) return;
+          u32 l_else = x_label(p->fn);
+          gen_jump_if(p, &c, 0, l_else);
+          gen_stmt(p);
+          if (!eat_kw(p, PM_KW_ELSE)) {
+            x_bind(p->obj, p->fn, l_else);
+            break;
+          }
+          if (!l_end) l_end = x_label(p->fn);
           x_jmp_label(p->obj, p->fn, l_end);
           x_bind(p->obj, p->fn, l_else);
-          gen_stmt(p);
-          x_bind(p->obj, p->fn, l_end);
-        } else {
-          x_bind(p->obj, p->fn, l_else);
+          // Continue the chain only when the next arm is another ordinary
+          // `if`; constexpr, init-statement, and condition-declaration arms
+          // keep their own scopes and take the existing statement path.
+          int chainable = 0;
+          if (tk_kw(p, PM_KW_IF)) {
+            u32 save = p->at;
+            tk_next(p);
+            if (!tk_kw(p, PM_KW_CONSTEXPR)
+                && tk_punct(p, PM_PP_LPAREN)) {
+              tk_next(p);
+              chainable = !pm_selection_has_init(p)
+                          && !pm_cond_decl_look(p);
+            }
+            p->at = save;
+          }
+          if (!chainable) {
+            gen_stmt(p);
+            break;
+          }
+          tk_next(p);                     // 'if'
+          expect_punct(p, PM_PP_LPAREN, "expected '(' after if");
         }
+        if (l_end) x_bind(p->obj, p->fn, l_end);
         return; }
       case PM_KW_WHILE: {
         tk_next(p);
@@ -21373,14 +21481,28 @@ static void gen_stmt_inner(PmP* p) {
         // the body, where jumping back into it is a forward branch.
         u32 saved_ncase = p->sw_ncase;
         u32 saved_default = p->sw_default;
+        i64* saved_vals = 0;
+        u32* saved_lbls = 0;
+        if (saved_ncase) {
+          saved_vals = (i64*)pm_alloc(p->c->arena,
+                                      (u64)saved_ncase * sizeof(i64), 8);
+          saved_lbls = (u32*)pm_alloc(p->c->arena,
+                                      (u64)saved_ncase * sizeof(u32), 4);
+        }
+        if (saved_ncase && (!saved_vals || !saved_lbls)) {
+          pm_perr(p, "out of memory saving a nested switch table");
+          return;
+        }
+        for (u32 i = 0; saved_vals && saved_lbls && i < saved_ncase; i++) {
+          saved_vals[i] = p->sw_vals[i];
+          saved_lbls[i] = p->sw_lbls[i];
+        }
         p->sw_ncase = 0;
         p->sw_default = 0;
         gen_stmt(p);
         if (p->nbreak) p->nbreak--;
         u32 ncase = p->sw_ncase;
         u32 l_default = p->sw_default;
-        p->sw_ncase = saved_ncase;
-        p->sw_default = saved_default;
         x_jmp_label(p->obj, p->fn, l_end);
         x_bind(p->obj, p->fn, l_dispatch);
         for (u32 i = 0; i < ncase; i++) {
@@ -21392,6 +21514,14 @@ static void gen_stmt_inner(PmP* p) {
         if (l_default) x_jmp_label(p->obj, p->fn, l_default);
         else x_jmp_label(p->obj, p->fn, l_end);
         x_bind(p->obj, p->fn, l_end);
+        // A nested switch shares these arrays.  Restore the enclosing switch's
+        // case table after the inner dispatch has consumed its own entries.
+        p->sw_ncase = saved_ncase;
+        p->sw_default = saved_default;
+        for (u32 i = 0; saved_vals && saved_lbls && i < saved_ncase; i++) {
+          p->sw_vals[i] = saved_vals[i];
+          p->sw_lbls[i] = saved_lbls[i];
+        }
         pm_temp_pop(p);
         if (switch_scope) {
           gen_cond_scope_close(p, switch_clean_mark);
@@ -22051,8 +22181,20 @@ static u32 pm_rank_one(PmP* p, PmType* A, PmType* P, int a_null) {
   // would win it.  Probe `build/inv5`.
   if (Ab->kind == PM_TY_MEMBERPTR || P->kind == PM_TY_MEMBERPTR) {
     if (Ab->kind != P->kind) return PM_RK_NONE;
-    return pm_memberptr_same(pm_strip_cv(Ab), pm_strip_cv(P)) ? PM_RK_EXACT
-                                                             : PM_RK_NONE;
+    PmType* am = pm_strip_cv(Ab);
+    PmType* pm = pm_strip_cv(P);
+    if (!am->mp_member || !pm->mp_member
+        || !pm_types_same(pm_strip_cv(am->mp_member),
+                          pm_strip_cv(pm->mp_member))) return PM_RK_NONE;
+    PmType* ac = pm_strip_cv(am->base);
+    PmType* pc = pm_strip_cv(pm->base);
+    if (ac == pc) return PM_RK_EXACT;
+    // [conv.mem]/2: a pointer to a member of a base can become a pointer to
+    // the same member of a derived class.  The owner in the parameter is the
+    // derived class; the argument's owner must be a base of it.
+    u32 adj = 0;
+    if (ac && pc && pm_base_adjust_of(pc, ac, &adj)) return PM_RK_CONV;
+    return PM_RK_NONE;
   }
   if (Ab->kind == PM_TY_PTR && P->kind == PM_TY_PTR) {
     // The pointees must be *equally* qualified for an exact match: binding an
@@ -23000,6 +23142,7 @@ static int pm_simd_intrinsic(PmP* p, cstr name, PmType* ftype,
 
   u32 need = 0;
   switch (op) {
+    case SI_NONE: need = 0; break;
     case SI_ZERO: need = 0; break;
     case SI_SET1_64:
     case SI_LOAD: case SI_LOADL: case SI_SET1_32:
@@ -24659,7 +24802,8 @@ static void gen_call_prefixed(PmP* p, PmSym* csym, PmSym** cands, u32 ncands,
         // Its expression value is already the array address, but preserving the
         // category here lets a forwarding parameter deduce `T (&)[N]`.
         if (expr_from < p->pp->out.n
-            && p->pp->out.v[expr_from].kind == PM_TK_STRING) {
+            && p->pp->out.v[expr_from].kind == PM_TK_STRING
+            && a.type && a.type->kind == PM_TY_ARRAY) {
           a.lval = 1;
         }
       }
@@ -25456,11 +25600,8 @@ static int pm_defaults_cover(PmType* ft, u32 given) {
 // Call a constructor that is missing its trailing arguments: `S a;` where
 // `S(int x = 5)`.  The default expressions are evaluated here and handed to the
 // same call emitter an ordinary call uses.
-static void gen_ctor_defaults(PmP* p, PmSym* ctor, PmSym* obj) {
+static void gen_ctor_defaults_at(PmP* p, PmSym* ctor, u32 this_slot) {
   PmType* ft = ctor->type;
-  u32 this_slot = pm_temp_push(p);
-  gen_addr_of_sym(p, obj);
-  x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, this_slot), X_AX);
   u32 argslots[32];
   u32 argaddrs[32];
   PmVal argv[32];
@@ -25475,7 +25616,7 @@ static void gen_ctor_defaults(PmP* p, PmSym* ctor, PmSym* obj) {
     PmVal a;
     gen_binary(p, 1, &a);
     p->at = save;
-    if (p->failed) return;
+    if (p->failed) { p->tmpl_env = saved_env; return; }
     // A default argument binds a reference parameter like any written call
     // argument.  Preserve an lvalue's address; for a prvalue the non-null
     // argaddrs array makes the emitter pass the address of the materialized
@@ -25487,7 +25628,7 @@ static void gen_ctor_defaults(PmP* p, PmSym* ctor, PmSym* obj) {
       a.sym = 0;
     }
     pm_materialize_call_arg(p, &a);
-    if (p->failed) return;
+    if (p->failed) { p->tmpl_env = saved_env; return; }
     argslots[nargs] = pm_temp_push(p);
     gen_save_to_temp(p, &a, argslots[nargs]);
     argv[nargs] = a;
@@ -25499,6 +25640,14 @@ static void gen_ctor_defaults(PmP* p, PmSym* ctor, PmSym* obj) {
   carrier.type = ft;
   gen_call_emit(p, ctor, 0, 0, 0, (int)this_slot + 1, ft, argslots, argaddrs, argv, nargs,
                 0, 0, &carrier, 0, 0, 0, 0);
+  p->tmpl_env = saved_env;
+}
+
+static void gen_ctor_defaults(PmP* p, PmSym* ctor, PmSym* obj) {
+  u32 this_slot = pm_temp_push(p);
+  gen_addr_of_sym(p, obj);
+  x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, this_slot), X_AX);
+  gen_ctor_defaults_at(p, ctor, this_slot);
   pm_temp_pop(p);
 }
 
@@ -25659,6 +25808,9 @@ static void gen_ctor(PmP* p, PmSym* ctor, PmSym* obj, int parse_args) {
     pm_val_init(&carrier);
     carrier.type = ctor->type;
     gen_call(p, ctor, 0, 0, 0, (int)this_slot + 1, ctor->type, &carrier, 0, 0, 0, 0);
+  } else if (ctor && ctor->type && ctor->type->kind == PM_TY_FUNC
+             && pm_defaults_cover(ctor->type, 0)) {
+    gen_ctor_defaults_at(p, ctor, this_slot);
   } else {
     gen_load_temp(p, this_slot, 0, X_CX);
     x_call_sym(p->obj, pm_sym_index(p, ctor->asm_name));
@@ -31472,6 +31624,9 @@ static void gen_subctor(PmP* p, PmType* cls, PmSym* ctor, int obj_slot,
     pm_val_init(&carrier);
     carrier.type = ctor->type;
     gen_call(p, ctor, 0, 0, 0, (int)this_slot + 1, ctor->type, &carrier, 0, 0, 0, 0);
+  } else if (ctor && ctor->type && ctor->type->kind == PM_TY_FUNC
+             && pm_defaults_cover(ctor->type, 0)) {
+    gen_ctor_defaults_at(p, ctor, this_slot);
   } else {
     gen_load_temp(p, this_slot, 0, X_CX);
     x_call_sym(p->obj, pm_sym_index(p, ctor->asm_name));
@@ -32125,7 +32280,8 @@ static int pm_emit_ctor_init(PmP* p, PmSym* fn) {
           pm_val_init(&v);
           gen_binary(p, 1, &v);
           if (p->failed) break;
-          int from_rvalue = (v.type && v.type->kind == PM_TY_RREF);
+          int from_rvalue = (v.type && v.type->kind == PM_TY_RREF)
+                            || v.rv || v.prv;
           gen_materialize(p, &v);
           if (p->failed) break;
           PmSym* cp = from_rvalue ? pm_find_move_ctor(sub) : pm_find_copy_ctor(sub);
@@ -32138,9 +32294,7 @@ static int pm_emit_ctor_init(PmP* p, PmSym* fn) {
           } else {
             u32 src = pm_temp_push(p);
             gen_save_to_temp(p, &v, src);
-            gen_load_temp(p, obj_slot, 0, X_CX);
-            gen_load_temp(p, src, 0, X_AX);
-            gen_copy_mem(tbuf(p), X_CX, 0, X_AX, 0, sub->size);
+            pm_memberwise_op(p, sub, obj_slot, src, 0, from_rvalue, 1);
             pm_temp_pop(p);
           }
           if (!eat_punct(p, PM_PP_RPAREN)) {
@@ -33444,6 +33598,8 @@ static void pm_init_global(PmP* p, PmType* ty, u32 section, u64 at, int depth) {
       if (named && target && named != target) (void)pm_base_adjust_of(target, named, &adj);
       if (adj) {
         if (a < 0) a -= (i64)adj * 65536;     // a virtual member's slot encoding
+        else if (mt->mp_member && mt->mp_member->kind == PM_TY_FUNC)
+          a = (i64)((u64)a | ((u64)adj << 48)); // a nonvirtual code address
         else a += (i64)adj;                   // a data member's offset
       }
       pm_write_int_at(p->obj, section, at, ty->size ? ty->size : 8, a);
@@ -35258,7 +35414,7 @@ static int pm_tmpl_deduce(PmP* p, PmType* pat, PmType* arg, PmTmpl* tm, PmType**
   }
   if (a->unqual) return pm_tmpl_deduce(p, pat, pm_strip_cv(a), tm, binds);
   switch (pat->kind) {
-    case PM_TY_PTR:
+    case PM_TY_PTR: {
       if (a->kind != PM_TY_PTR) return 0;
       // A cv-qualified *pointee* is part of the pattern's shape, not a demand
       // that the argument's pointee be qualified: `const T*` against `int*`
@@ -35295,7 +35451,8 @@ static int pm_tmpl_deduce(PmP* p, PmType* pat, PmType* arg, PmTmpl* tm, PmType**
       p->ref_exact = saved_ptr_ref;
       p->deduce_keep_ref = saved_member_keep;
       return ptr_ok;
-    case PM_TY_LREF: case PM_TY_RREF:
+    }
+    case PM_TY_LREF: case PM_TY_RREF: {
       // In a class partial pattern an `&`/`&&` pattern matches only that kind of
       // reference (`X<T&>` against `int&`), which is what `is_lvalue_reference`
       // reads.  A function template's `T&&` keeps the forwarding behaviour.
@@ -35314,7 +35471,8 @@ static int pm_tmpl_deduce(PmP* p, PmType* pat, PmType* arg, PmTmpl* tm, PmType**
         return pm_tmpl_deduce(p, pm_strip_cv(pat->base), pm_strip_cv(a), tm, binds);
       }
       return pm_tmpl_deduce(p, pat->base, a, tm, binds);
-    case PM_TY_ARRAY:
+    }
+    case PM_TY_ARRAY: {
       if (a->kind != PM_TY_ARRAY) return 0;
       if (pat->dependent_bound) {
         u32 j = tm->nparams;
@@ -35335,7 +35493,8 @@ static int pm_tmpl_deduce(PmP* p, PmType* pat, PmType* arg, PmTmpl* tm, PmType**
       }
       return pm_tmpl_deduce(p, pm_strip_cv(pat->base), pm_strip_cv(a->base),
                             tm, binds);
-    case PM_TY_MEMBERPTR:
+    }
+    case PM_TY_MEMBERPTR: {
       // `T C::*` and the member-function form `R (C::*)(A...)`: the *owner* and
       // the *member type* are each deduced.  The member type of a pointer to
       // member function is the whole function type, which is what lets
@@ -35357,6 +35516,7 @@ static int pm_tmpl_deduce(PmP* p, PmType* pat, PmType* arg, PmTmpl* tm, PmType**
       p->ref_exact = saved_ref_exact;
       p->deduce_keep_ref = saved_keep_ref;
       return member_ok && owner_ok;
+    }
     case PM_TY_RECORD: {
       if (a->kind != PM_TY_RECORD) return 0;
       if (pat == a) return 1;
@@ -40037,7 +40197,7 @@ static void pm_emit_global_inits(PmP* p) {
       x_epilogue(b, fs2.saved_rbx);
       x_finish_fn(o, &fs2);
       os2->size = (u32)(b->n - fs2.start);
-      p->fini_emitted = (u8)(p->fini_emitted || 1);
+      p->fini_emitted = 1;
     }
   }
   p->fn = saved_fn;

@@ -17,6 +17,7 @@
 #include "pm_type.h"
 #include "pm_x64.h"
 #include "pm_obj.h"
+#include "pm_opt.h"
 #include "pm_pp.h"
 #include "pm_parse.h"
 #include "pm_stmt.h"

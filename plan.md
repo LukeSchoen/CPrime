@@ -32,8 +32,10 @@ CL Release x64 successfully: 171 translation units, `common.lib`, and
 Current evidence:
 
 - pmini builds with that CPrime, and `-Gate core`, `-Gate explore`, and
-  `-Gate seed` pass. `-Gate pedantic` is red only at G7.1.
-- The CPrime census compiles 1585 of 2183 pass-tests and links 1488, with zero
+  `-Gate seed` pass. It also builds freestanding with Clang and emits
+  byte-identical objects through both host builds. `-Gate pedantic` is red only
+  at G7.1.
+- The CPrime census compiles 1607 of 2183 pass-tests and links 1519, with zero
   timeouts and zero crashes.
 - A direct `-c` sweep using each of CL's 171 manifest command lines compiles
   all 171 units (171/171) with zero failures and zero crashes.
@@ -79,7 +81,7 @@ Complete these in order:
   produce the resource object and `common.lib`, consume import libraries, and
   produce `Model Viewer.exe` (current 70-unit clipped graph, driven by
   `Modes\PM.exe`).
-- [ ] Close the remaining C++17 census headroom: 712 compile rows and 805 link
+- [ ] Close the remaining C++17 census headroom: 576 compile rows and 664 link
   rows below the 2183-row CPrime set, grouped by root diagnostic and protected
   by the zero-loss floor.
 - [ ] Finish G7.1 by routing compilation through the fused `pm_stmt` pipeline,

@@ -20,4 +20,6 @@
 #include "pm_parse.h"
 #include "pm_stmt.h"
 #include "pm_pack.h"
+#include "pm_asm.h"
 #include "pm_main.h"
+#include "pm_clang_rt.h"

@@ -95,8 +95,9 @@ The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
 
 ## Current measured coverage
 
-The current census has 2183 CPrime pass-test rows. The retained zero-loss
-baseline is:
+The current census has 2183 CPrime pass-test rows. The current measurement is
+1607 compiles and 1519 links, with zero timeouts and zero crashes. The retained
+zero-loss baseline is:
 
 - compile column: 1471 translation units.
 - link column: 1378 complete programs.

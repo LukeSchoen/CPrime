@@ -21,6 +21,7 @@ struct PmArgs {
   int  pre;            // -E
   int  tokens;         // -tokens
   int  compile_only;   // -c
+  int  emit_asm;       // -S / -Sbytes: byte-exact assembly text
   int  run;            // -run
   int  why;            // -why-expr
   int  stats;          // -stats: the loop's visit counts, for the gates
@@ -48,13 +49,15 @@ struct PmArgs {
 
 static void pm_usage(handle h) {
   pm_ws(h, "pmini - a small, fast C++17 compiler\r\n");
-  pm_ws(h, "usage: pmini [-h] [-E] [-tokens] [-stats] [-c] [-run] [-why-expr]\r\n");
+  pm_ws(h, "usage: pmini [-h] [-E] [-tokens] [-stats] [-c] [-S] [-run] [-why-expr]\r\n");
   pm_ws(h, "             [-Idir] [-Dname[=value]] [-Uname] [-o out] file\r\n");
   pm_ws(h, "  -h         print this help and exit\r\n");
   pm_ws(h, "  -E         preprocess only                  (phase 1)\r\n");
   pm_ws(h, "  -tokens    print the token stream           (phase 0)\r\n");
   pm_ws(h, "  -stats     print the loop's visit counts    (phase 0)\r\n");
   pm_ws(h, "  -c         compile to an object file        (phase 2)\r\n");
+  pm_ws(h, "  -S         compile to byte-exact assembly text\r\n");
+  pm_ws(h, "  -Sbytes    alias for -S\r\n");
   pm_ws(h, "  -run       compile, link in memory, and run (phase 2)\r\n");
   pm_ws(h, "  -why-expr  print the decision row for an expression (phase 3)\r\n");
   pm_ws(h, "  -I<dir>    add an include directory\r\n");
@@ -68,6 +71,7 @@ static void pm_usage(handle h) {
   pm_ws(h, "  -l <name> add an import library\r\n");
   pm_ws(h, "  -r        merge COFF inputs into one object\r\n");
   pm_ws(h, "  -ar rcs <archive> <objects...>  write a COFF archive\r\n");
+  pm_ws(h, "  input       .c/.cpp/.cc/.cxx compile, .s/.asm assemble, .obj/.lib link\r\n");
   pm_ws(h, "  -pack <dir>  copy the image with <dir>'s tree appended as its payload,\r\n");
   pm_ws(h, "               which a packed pmini unpacks under %LOCALAPPDATA% on first use\r\n");
   pm_ws(h, "  -print-search-dirs  print the include and library layout and exit\r\n");
@@ -200,6 +204,8 @@ static void pm_parse_args_text(PmArgs* a, cstr text, u32 depth) {
       else if (pm_eq(o, "-tokens"))                   a->tokens = 1;
       else if (pm_eq(o, "-stats"))                    a->stats = 1;
       else if (pm_eq(o, "-c"))                        a->compile_only = 1;
+      else if (pm_eq(o, "-S"))                        a->emit_asm = 1;
+      else if (pm_eq(o, "-Sbytes"))                   a->emit_asm = 1;
       else if (pm_eq(o, "-run"))                      a->run = 1;
       else if (pm_eq(o, "-why-expr"))                 a->why = 1;
       else if (pm_eq(o, "-anchor"))                   a->anchor = 1;
@@ -498,6 +504,10 @@ static int pm_source_input(cstr path) {
          pm_path_has_ext_ci(path, ".c++");
 }
 
+static int pm_asm_input(cstr path) {
+  return pm_path_has_ext_ci(path, ".s") || pm_path_has_ext_ci(path, ".asm");
+}
+
 static int pm_find_library(PmArgs* a, cstr name, char* out, u64 cap) {
   if (pm_file_exists(name)) {
     u64 n = pm_len(name);
@@ -661,6 +671,96 @@ static u32 pm_run_link_inputs(PmArgs* a, handle out, handle err, PmArena* arena)
   return PM_OK;
 }
 
+static u32 pm_exec_image(cstr path, handle err) {
+  PmProcessInfo pi;
+  PmStartupInfo si;
+  u8* zero = (u8*)&pi;
+  for (u64 i = 0; i < sizeof(pi); i++) zero[i] = 0;
+  u8* z2 = (u8*)&si;
+  for (u64 i = 0; i < sizeof(si); i++) z2[i] = 0;
+  si.cb = sizeof(PmStartupInfo);
+  char line[1024];
+  u64 m = 0;
+  line[m++] = '"';
+  for (u64 i = 0; path[i] && m + 2 < sizeof(line); i++) line[m++] = path[i];
+  line[m++] = '"';
+  line[m] = 0;
+  if (!CreateProcessA(path, line, 0, 0, 0, 0, 0, 0, &si, &pi)) {
+    pm_diag(err, "PM0032", path, 0, 0, "cannot start the program");
+    return PM_E_INTERNAL;
+  }
+  u32 code = 0;
+  WaitForSingleObject(pi.process, PM_INFINITE);
+  GetExitCodeProcess(pi.process, &code);
+  CloseHandle(pi.thread);
+  CloseHandle(pi.process);
+  return code;
+}
+
+static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a, handle out, handle err) {
+  char path[1024];
+  if (a->output) {
+    u64 i = 0;
+    for (; a->output[i] && i + 1 < sizeof(path); i++) path[i] = a->output[i];
+    path[i] = 0;
+  } else if (a->emit_asm) {
+    pm_path_set_ext(a->input, ".s", path, sizeof(path));
+  } else if (a->compile_only || a->resource_only) {
+    pm_path_set_ext(a->input, ".obj", path, sizeof(path));
+  } else {
+    pm_path_set_ext(a->input, ".exe", path, sizeof(path));
+  }
+  cstr lerr = 0;
+  if (a->emit_asm) {
+    if (!pm_obj_write_asm(obj, path, &lerr)) {
+      pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "cannot write assembly");
+      return PM_E_INTERNAL;
+    }
+    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, path);
+    pm_ws(out, "\r\n");
+    return PM_OK;
+  }
+  if (a->compile_only || a->resource_only) {
+    if (!pm_obj_write_coff(obj, path, &lerr)) {
+      pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "cannot write the object");
+      return PM_E_INTERNAL;
+    }
+    if (!a->run) {
+      pm_ws(out, "pmini: wrote ");
+      pm_ws(out, path);
+      pm_ws(out, "\r\n");
+      return PM_OK;
+    }
+  } else {
+    if (!pm_link_make_startup(obj, a->entry_name, &lerr)) {
+      pm_diag(err, "PM0033", a->input, 0, 0, lerr ? lerr : "no entry point");
+      return PM_E_PHASE;
+    }
+    PmLink k;
+    pm_link_init(&k, obj, obj->arena);
+    k.lib_dirs = a->lib_dirs.v;
+    k.nlib_dirs = a->lib_dirs.n;
+    if (a->stats) k.report_missing = 1;
+    if (!pm_link_pull_archives(&k, &lerr)) {
+      pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "an archive member could not be read");
+      return PM_E_INTERNAL;
+    }
+    pm_link_emit_global_wrappers(obj);
+    if (!pm_obj_write_exe(&k, path, a->libs.v, a->libs.n, "_start", &lerr)) {
+      pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "cannot link the image");
+      return PM_E_INTERNAL;
+    }
+    if (!a->run) {
+      pm_ws(out, "pmini: wrote ");
+      pm_ws(out, path);
+      pm_ws(out, "\r\n");
+      return PM_OK;
+    }
+  }
+  return pm_exec_image(path, err);
+}
+
 static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
   handle out = GetStdHandle(PM_STD_OUT);
   handle err = GetStdHandle(PM_STD_ERR);
@@ -703,6 +803,57 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     return PM_OK;
   }
 
+  if (!a->archive && a->input && pm_asm_input(a->input)) {
+    if (a->pre || a->tokens || a->why) {
+      pm_diag(err, "PM0001", a->input, 0, 0,
+              "this analysis option is not supported for assembly input");
+      return PM_E_USAGE;
+    }
+    PmArena asm_arena;
+    pm_arena_init(&asm_arena, 64 * 1024);
+    if (pm_arena_full(&asm_arena)) {
+      pm_diag(err, "PM0004", a->input, 0, 0, "arena could not be allocated");
+      return PM_E_INTERNAL;
+    }
+    PmObj* obj = (PmObj*)pm_alloc0(&asm_arena, sizeof(PmObj), 8);
+    if (!obj) {
+      pm_diag(err, "PM0004", a->input, 0, 0, "assembler could not start");
+      return PM_E_INTERNAL;
+    }
+    pm_obj_init(obj, &asm_arena);
+    for (u32 i = 0; i < a->inputs.n; i++) {
+      cstr input = a->inputs.v[i];
+      if (pm_asm_input(input)) {
+        PmBytes src;
+        if (!pm_read_file(input, &src)) {
+          pm_diag(err, "PM0003", input, 0, 0, "cannot read input file");
+          return PM_E_FILE;
+        }
+        u32 line = 0;
+        cstr aerr = 0;
+        int ok = pm_obj_assemble(obj, src.data, src.len, input, &line, &aerr);
+        VirtualFree(src.data, 0, PM_MEM_RELEASE);
+        if (!ok) {
+          pm_diag(err, "PM0030", input, line, 1,
+                  aerr ? aerr : "assembly could not be read");
+          return PM_E_LEX;
+        }
+      } else if (pm_source_input(input)) {
+        pm_diag(err, "PM0001", input, 0, 0,
+                "mixed C/C++ and assembly inputs are not built yet");
+        return PM_E_USAGE;
+      } else {
+        cstr lerr = 0;
+        if (!pm_obj_load_link_file(obj, input, !a->resource_only, &lerr)) {
+          pm_diag(err, "PM0031", input, 0, 0,
+                  lerr ? lerr : "cannot read link input");
+          return PM_E_INTERNAL;
+        }
+      }
+    }
+    return pm_write_assembled_image(obj, a, out, err);
+  }
+
   if (a->archive || (a->input && !pm_source_input(a->input))) {
     PmArena link_arena;
     pm_arena_init(&link_arena, 64 * 1024);
@@ -734,7 +885,8 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
   pp_init(pp, arena);
   int c_input = a->input && pm_path_has_ext_ci(a->input, ".c");
   pp->builtins_prelude =
-    !c_input && (a->compile_only || a->run || a->output || a->why) ? 1 : 0;
+    !c_input && (a->compile_only || a->emit_asm || a->run
+                 || a->output || a->why) ? 1 : 0;
   {
     u64 input_len = pm_len(a->input);
     if (input_len >= 2 && a->input[input_len - 2] == '.'
@@ -803,7 +955,7 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
 
   if (a->pre) pm_print_preprocessed(pp, out);
 
-  if (a->compile_only || a->run || a->output || a->why) {
+  if (a->compile_only || a->emit_asm || a->run || a->output || a->why) {
     // The front end runs over the preprocessed stream and emits as it goes.
     // The compiler's own state is arena-allocated: its tables are kilobytes
     // wide and the host charges a stack probe for a frame that large.
@@ -830,10 +982,10 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     pm_parse_unit(p);
     // A program needs somewhere to start; saying so is clearer than letting the
     // writer report that the entry point is nowhere.
-    int wants_artifact = a->compile_only || a->run || a->output;
+    int wants_artifact = a->compile_only || a->emit_asm || a->run || a->output;
     // `-c` writes a *translation unit*: no startup, no entry point, no
     // requirement that the unit have one.  The check below is the image's.
-    if (wants_artifact && !a->compile_only && !p->failed
+    if (wants_artifact && !a->compile_only && !a->emit_asm && !p->failed
         && !pm_scope_find_in(&p->file_scope, "main")
         && !pm_scope_find_in(&p->file_scope, "_start")) {
       pm_diag(err, "PM0033", a->input, 0, 0,
@@ -848,7 +1000,8 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     // objects had `.bss` storage but no initializer at all, so a static
     // `clMutex` reached `EnterCriticalSection` with a zeroed CRITICAL_SECTION.
     if (wants_artifact && !p->failed) pm_emit_global_inits(p);
-    if (wants_artifact && !a->compile_only && !p->failed) pm_emit_startup(p);
+    if (wants_artifact && !a->compile_only && !a->emit_asm && !p->failed)
+      pm_emit_startup(p);
     // A function map for the sampling profiler (`-Gate profile`): one line per
     // defined function symbol, `<name> <offset> <size>`.  It is written from the
     // same symbol table the linker uses, so a sample's address can be named.
@@ -903,6 +1056,10 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
       u64 i = 0;
       for (; a->output[i] && i + 1 < sizeof(path); i++) path[i] = a->output[i];
       path[i] = 0;
+    } else if (a->emit_asm) {
+      pm_path_set_ext(a->input, ".s", path, sizeof(path));
+    } else if (a->compile_only || a->resource_only) {
+      pm_path_set_ext(a->input, ".obj", path, sizeof(path));
     } else {
       pm_path_set_ext(a->input, ".exe", path, sizeof(path));
     }
@@ -912,6 +1069,20 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
   pm_link_init(&k, obj, arena);
   cstr lerr = 0;
   QueryPerformanceCounter(&t_c);
+  if (a->emit_asm) {
+    if (!pm_obj_write_asm(obj, path, &lerr)) {
+      handle e2 = GetStdHandle(PM_STD_ERR);
+      pm_ws(e2, "pmini: error PM0031: cannot write assembly: ");
+      pm_ws(e2, lerr ? lerr : "unknown reason");
+      pm_ws(e2, "\r\n");
+      return PM_E_INTERNAL;
+    }
+    pm_write_source_dep(a, pp);
+    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, path);
+    pm_ws(out, "\r\n");
+    return PM_OK;
+  }
   if (a->compile_only) {
     // `-c`: the object writer.  The linker's import directory, the entry point
     // and the base relocations are the image's business and are not reached.
@@ -956,29 +1127,7 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
   }
 
     // `-run`: run what was just built and hand back its exit code.
-    PmProcessInfo pi;
-    PmStartupInfo si;
-    u8* zero = (u8*)&pi;
-    for (u64 i = 0; i < sizeof(pi); i++) zero[i] = 0;
-    u8* z2 = (u8*)&si;
-    for (u64 i = 0; i < sizeof(si); i++) z2[i] = 0;
-    si.cb = sizeof(PmStartupInfo);
-    char line[1024];
-    u64 m = 0;
-    line[m++] = '"';
-    for (u64 i = 0; path[i] && m + 2 < sizeof(line); i++) line[m++] = path[i];
-    line[m++] = '"';
-    line[m] = 0;
-    if (!CreateProcessA(path, line, 0, 0, 0, 0, 0, 0, &si, &pi)) {
-      pm_diag(err, "PM0032", path, 0, 0, "cannot start the program");
-      return PM_E_INTERNAL;
-    }
-    u32 code = 0;
-    WaitForSingleObject(pi.process, PM_INFINITE);
-    GetExitCodeProcess(pi.process, &code);
-    CloseHandle(pi.thread);
-    CloseHandle(pi.process);
-    return code;
+    return pm_exec_image(path, err);
   }
 
   PmUnit u;
@@ -1100,7 +1249,7 @@ extern "C" void _start() {
   a.inputs.v = 0; a.inputs.n = a.inputs.cap = 0;
   a.input = 0;
   a.output = 0;
-  a.help = a.pre = a.tokens = a.compile_only = a.run = 0;
+  a.help = a.pre = a.tokens = a.compile_only = a.emit_asm = a.run = 0;
   a.why = a.stats = a.bad = 0;
   a.bad_opt = "";
   a.map_path = 0;

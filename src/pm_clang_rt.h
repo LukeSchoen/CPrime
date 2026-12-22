@@ -1,0 +1,89 @@
+// pmini - freestanding support for a Clang host build.
+//
+// pmini has no C/C++ runtime underneath it.  CPrime leaves the small compiler
+// idioms in pmini's source as loops, but LLVM may lower those idioms to the
+// conventional support symbols.  This file supplies only that tiny surface so
+// a Clang-built pmini still links against kernel32 alone.
+
+#ifndef PM_CLANG_RT_H
+#define PM_CLANG_RT_H
+
+#if defined(__clang__)
+
+#if defined(__has_attribute)
+#if __has_attribute(optnone)
+#define PM_CLANG_RT_NO_OPT __attribute__((optnone))
+#else
+#define PM_CLANG_RT_NO_OPT
+#endif
+#else
+#define PM_CLANG_RT_NO_OPT
+#endif
+
+extern "C" {
+
+// MSVC-target Clang references `_fltused` when a translation unit uses
+// floating-point operations, even when no CRT startup exists to define it.
+int _fltused = 1;
+
+PM_CLANG_RT_NO_OPT void* memcpy(void* dst, const void* src, u64 n) {
+  u8* d = (u8*)dst;
+  const u8* s = (const u8*)src;
+  while (n) {
+    *d++ = *s++;
+    n--;
+  }
+  return dst;
+}
+
+PM_CLANG_RT_NO_OPT void* memmove(void* dst, const void* src, u64 n) {
+  u8* d = (u8*)dst;
+  const u8* s = (const u8*)src;
+  if (d < s) {
+    while (n) {
+      *d++ = *s++;
+      n--;
+    }
+  } else if (d > s) {
+    d += n;
+    s += n;
+    while (n) {
+      *--d = *--s;
+      n--;
+    }
+  }
+  return dst;
+}
+
+PM_CLANG_RT_NO_OPT void* memset(void* dst, int value, u64 n) {
+  u8* d = (u8*)dst;
+  while (n) {
+    *d++ = (u8)value;
+    n--;
+  }
+  return dst;
+}
+
+PM_CLANG_RT_NO_OPT int memcmp(const void* lhs, const void* rhs, u64 n) {
+  const u8* a = (const u8*)lhs;
+  const u8* b = (const u8*)rhs;
+  while (n) {
+    if (*a != *b) return *a < *b ? -1 : 1;
+    a++;
+    b++;
+    n--;
+  }
+  return 0;
+}
+
+PM_CLANG_RT_NO_OPT u64 strlen(const char* s) {
+  const char* p = s;
+  while (*p) p++;
+  return (u64)(p - s);
+}
+
+}
+
+#endif
+
+#endif
