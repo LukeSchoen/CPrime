@@ -1,0 +1,55 @@
+# pmini
+
+`pmini` is a from-scratch C++17 compiler for Windows x64. It is built as one
+translation unit with no IR, borrowed compiler source, or host C++ runtime. The
+target is the C++17 language and library CPrime accepts, with faster compilation
+and a self-host fixpoint.
+
+## Source of truth
+
+- `plan.md`: current phases and completion conditions.
+- `gates.md`: exact commands and pass conditions.
+- `architecture.md`: compiler model and invariants.
+- `compatibility.md`: language/library ledger, shipped headers, and owed work.
+- `readme.md`: build, test, and repository overview.
+
+Do not create or depend on `build/log.md`, run histories, review queues, or
+snapshot copies. Gate reports under `build/` are transient command output, not
+project history.
+
+## Work rules
+
+- Keep the whole C++17 target. Missing features stay owed and receive a coded,
+  located diagnostic; they are not removed from scope to improve a number.
+- Preserve behavior goldens, oracles, compatibility entries, corpus fences, and
+  the zero-loss census baseline.
+- Land one coherent mechanism at a time and prove it with the affected corpus
+  or census work, not by inspection alone.
+- Run compiler and gate commands serially.
+- After compiler-source changes, run the affected tests, `-Gate core`,
+  `-Gate explore`, `-Gate pedantic`, and `-Gate seed`.
+- Keep a green cycle committed. If work cannot proceed, name the single blocker
+  directly and continue with independent work.
+
+## Build
+
+Run from this directory:
+
+```text
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.cpp
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+```
+
+The authoritative build, library, and seed commands are in
+`baseline/bootstrap.txt`.
+
+## Test
+
+```text
+build\run.exe -Gate core
+build\run.exe -Gate explore
+build\run.exe -Gate seed
+```
+
+Do not parallelize timing or compiler runs. `-Record` is only for deliberately
+refreshing a reviewed golden or baseline.

@@ -1,0 +1,168 @@
+# pmini C++17 compatibility
+
+The target is the C++17 language and standard-library surface accepted by
+CPrime. Built features have a compiler mechanism, a corpus fence, and a gate.
+Unsupported C++17 features remain owed as coded, located diagnostics. C++20 and
+later features are outside the target and keep explicit rejection fences.
+
+## The clause ledger: what is built
+
+| area | mechanism | current coverage |
+|---|---|---|
+| preprocessing | token replay and constant evaluation | phases 1-7, macros, conditionals, includes, line control, predefined macros |
+| lexical | lexer | full token set, raw strings, UDL suffixes, line splicing, string concatenation |
+| declarations | declarator engine | specifiers, aliases, attributes, `alignas`, linkage, storage, static assertions |
+| types | one type graph | scalar/pointer/array/function/record/union/enum types, `auto`, `decltype`, CTAD, references, member pointers |
+| expressions | direct-emitting expression parser | operators, casts, literals, value categories, placement new, member access, C receiver compatibility |
+| statements | statement loop | C++ statements, `if constexpr`, declarations in conditions, try, range-for |
+| classes | record and layout tables | members, access, friends, bit-fields, nested types, multiple bases, virtual bases, shared virtual subobjects |
+| special members | class-shape table | construction, destruction, copy/move, defaults/deletes, virtual-base construction and destruction |
+| overloads | overload case table | function overloads, ranking, ambiguity, template tie-breakers |
+| conversions | conversion case table | standard/user conversions, constructor templates, reference and qualification rules |
+| initialization | braced/direct initializer table | default, direct, copy, list, aggregate, narrowing, elision, global dynamic initialization |
+| namespaces | scope graph | namespaces, aliases, using declarations/directives, unnamed namespaces, imported templates |
+| templates | replay and deduction tables | class/function/member/variable templates, packs, folds, specialization, dependent template-ids |
+| two-phase lookup | frozen definition scope plus replay scope | dependent names, ADL, definition/instantiation binding |
+| SFINAE | substitution failure value | immediate-context candidate removal |
+| lambdas | capture plus replay | capture forms and generic lambdas |
+| `constexpr` | bounded token evaluator | functions, objects, arrays, pointers, references, memory operations, member calls |
+| exceptions | host EH emission | throw, try, catch, cleanup, base and derived exception types |
+| RTTI | layout table | `typeid`, pointer/reference `dynamic_cast`, virtual-base and cross-cast paths |
+| virtual functions | vtable/layout table | dispatch, override, final, covariance, adjustor thunks |
+| `noexcept` | function-type flag | specifier and unevaluated operator |
+| structured bindings | hidden object plus bindings | arrays, records, references, bit-fields, tuple protocol forms |
+| shipped library | owned headers | complete listed header set below; fenced cases run against oracle goldens |
+
+## The shipped library subset
+
+The following 168 files are the library currently carried in `include/`. The
+gates require each to exist, compile alone, and be either fenced by a matching
+`tests/cpp` case or explicitly recorded as unfenced. Header behavior must match
+the committed oracle goldens.
+
+`<algorithm>`, `<any>`, `<array>`, `<atomic>`, `<bitset>`, `<cctype>`,
+`<cerrno>`, `<cfloat>`, `<charconv>`, `<chrono>`, `<cinttypes>`, `<climits>`,
+`<clocale>`, `<cmath>`, `<codecvt>`, `<complex>`, `<condition_variable>`,
+`<cprime_exception.h>`, `<cstdarg>`, `<cstddef>`, `<cstdint>`, `<cstdio>`,
+`<cstdlib>`, `<cstring>`, `<ctime>`, `<ctype.h>`, `<cwchar>`, `<cwctype>`,
+`<cxxabi.h>`, `<deque>`, `<exception>`, `<execution>`, `<filesystem>`,
+`<float.h>`, `<forward_list>`, `<fstream>`, `<functional>`, `<future>`,
+`<initializer_list>`, `<inttypes.h>`, `<iomanip>`, `<ios>`, `<iosfwd>`,
+`<iostream>`, `<istream>`, `<iterator>`, `<limits>`, `<limits.h>`, `<list>`,
+`<locale>`, `<locale.h>`, `<malloc.h>`, `<map>`, `<math.h>`, `<memory>`,
+`<memory_resource>`, `<multimap>`, `<multiset>`, `<mutex>`, `<new>`,
+`<numeric>`, `<optional>`, `<ostream>`, `<process.h>`, `<queue>`, `<random>`,
+`<regex>`, `<set>`, `<shared_mutex>`, `<sstream>`, `<stack>`, `<stdarg.h>`,
+`<stdatomic.h>`, `<stdbool.h>`, `<stddef.h>`, `<stdexcept>`, `<stdint.h>`,
+`<stdio.h>`, `<stdlib.h>`, `<streambuf>`, `<string>`, `<string.h>`,
+`<string_view>`, `<sys/stat.h>`, `<system_error>`, `<thread>`, `<tuple>`,
+`<type_traits>`, `<typeindex>`, `<typeinfo>`, `<unordered_map>`,
+`<unordered_set>`, `<utility>`, `<valarray>`, `<variant>`, `<vector>`,
+`<wchar.h>`, `<wctype.h>`, `<windows.h>`.
+
+The CPrime runtime and platform headers carried alongside that standard subset
+are `<GL/gl.h>`, `<GL/glu.h>`, `<__cpc_hash>`, `<assert.h>`, `<avx2intrin.h>`,
+`<avxintrin.h>`, `<basetyps.h>`, `<cassert>`, `<combaseapi.h>`,
+`<commdlg.h>`, `<coroutine>`, `<cprime_bit_query.h>`, `<cprime_crt.h>`,
+`<cprime_overflow_query.h>`, `<cprime_regex.h>`, `<cprime_rtti.h>`,
+`<cprime_thread.h>`, `<cprimedefs.h>`, `<crtdbg.h>`, `<csetjmp>`,
+`<csignal>`, `<direct.h>`, `<dirent.h>`, `<emmintrin.h>`, `<errno.h>`,
+`<fcntl.h>`, `<gdiplus.h>`, `<guiddef.h>`, `<immintrin.h>`, `<initguid.h>`,
+`<intrin.h>`, `<io.h>`, `<memory.h>`, `<nmmintrin.h>`,
+`<_mingw.h>`,
+`<ntverp.h>`, `<objbase.h>`, `<objidl.h>`, `<pmmintrin.h>`, `<poppack.h>`,
+`<psapi.h>`, `<pshpack1.h>`, `<pshpack2.h>`, `<pshpack4.h>`,
+`<pshpack8.h>`, `<ratio>`, `<sal.h>`, `<setjmp.h>`,
+`<shellscalingapi.h>`, `<shlobj.h>`, `<shlwapi.h>`, `<shobjidl.h>`,
+`<shtypes.h>`, `<signal.h>`, `<smmintrin.h>`, `<stdalign.h>`,
+`<stdnoreturn.h>`, `<tchar.h>`, `<tgmath.h>`, `<time.h>`, `<tmmintrin.h>`,
+`<unknwn.h>`, `<varargs.h>`, `<wincrypt.h>`, `<winuser.h>`, `<wtypes.h>`,
+`<xmmintrin.h>`.
+
+The semantic coverage of these headers includes the completed future
+promise/shared-future/packaged-task surface, mutex and shared-mutex guards,
+thread arity and member-pointer launch forms, `std::invoke`, sequence aliases,
+and the C++17 library edge cases exercised by `tests/cpp`.
+
+unfenced: algorithm array bitset cctype cerrno cfloat cinttypes climits cmath complex cprime_exception.h cstddef cstdint cstdio cstdlib cstring ctime ctype.h cwchar cwctype cxxabi.h deque exception execution float.h forward_list functional inttypes.h iomanip ios iosfwd istream iterator limits limits.h list locale.h malloc.h map math.h memory_resource multimap multiset new numeric optional ostream process.h queue set sstream stack stdbool.h stddef.h stdint.h stdio.h stdlib.h streambuf string.h typeindex typeinfo unordered_map unordered_set utility wchar.h wctype.h windows.h sys/stat.h __cpc_hash _mingw.h assert.h avx2intrin.h avxintrin.h basetyps.h cassert combaseapi.h commdlg.h coroutine cprime_bit_query.h cprime_crt.h cprime_overflow_query.h cprime_regex.h cprime_rtti.h cprime_thread.h cprimedefs.h crtdbg.h csetjmp csignal direct.h dirent.h emmintrin.h errno.h fcntl.h gdiplus.h guiddef.h immintrin.h initguid.h intrin.h io.h memory.h nmmintrin.h ntverp.h objbase.h objidl.h pmmintrin.h poppack.h psapi.h pshpack1.h pshpack2.h pshpack4.h pshpack8.h ratio sal.h setjmp.h shellscalingapi.h shlobj.h shlwapi.h shobjidl.h shtypes.h signal.h smmintrin.h stdalign.h stdnoreturn.h tchar.h tgmath.h time.h tmmintrin.h unknwn.h varargs.h wincrypt.h winuser.h wtypes.h xmmintrin.h
+
+The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
+`codecvt`, `condition_variable`, `cstdarg`, `filesystem`, `fstream`, `future`,
+`initializer_list`, `iostream`, `locale`, `memory`, `mutex`, `random`,
+`regex`, `shared_mutex`, `stdarg.h`, `stdatomic.h`, `stdexcept`, `string`,
+`string_view`, `system_error`, `thread`, `tuple`, `type_traits`, `valarray`,
+`variant`, and `vector`.
+
+## Current measured coverage
+
+The current census has 2183 CPrime pass-test rows. The retained zero-loss
+baseline is:
+
+- compile column: 1471 translation units.
+- link column: 1378 complete programs.
+- timeouts: 0.
+- crashes: 0.
+- entry-less census exclusions: 59, named by `-Gate explore`.
+
+Neither column may decrease. `-Gate explore` is the source of current per-file
+results; no run history is kept. `tools/cppcensus.ps1` additionally executes
+runnable pass rows and compares `EXPECT_EXIT`/`EXPECT_STDOUT`. C++20 coroutine
+rows and kernel32-incompatible platform-link rows are classified explicitly.
+
+## Current CL replacement probe
+
+The 171-row CL Release x64 manifest now compiles 171/171 translation units
+directly through pmini with zero failures and zero crashes. The 17 failures
+that remained after the earlier probe were closed through general language,
+template, evaluator, linkage, and shipped-header mechanisms.
+The current CodeClip-selected Release x64 graph (70 translation units) also
+builds and links end to end through `Modes\PM.exe`, producing `common.lib` and
+`Model Viewer.exe`. Runtime acceptance of the viewer remains a separate
+milestone. These external-project results are acceptance evidence only; reduced
+fenced cases under `tests/cl` remain the normal regression surface.
+
+## C++17 work still visible in the census
+
+The largest current first-diagnostic groups are:
+
+- 36: no function template or overload matches a call.
+- 36: expected `;` after a declaration.
+- 35: no overload matches a call.
+- 33: expected an expression.
+- 27: a type name used in an expression.
+- 24: malformed declarator.
+- 23: failed static assertion.
+- 21: unknown type name, excluding the separately counted C++20 coroutine rows.
+- 19: unresolved `decltype`.
+- 18: no conversion from a class to the target type.
+- 17: ambiguous overload call.
+- 16: constant expression expected.
+- 16: expected `)` in a parameter list.
+- 15: range has no `begin()`/`end()`.
+- 14: member lookup failure.
+- 13: no conversion to a class type.
+- 13: expected `<` after template.
+- 12: class template declared but not defined.
+- 11: expected `>` after a template parameter list.
+- 10: expected `]` in a lambda.
+- 10: expected a template parameter name.
+- 10: cannot bind a reference to a non-lvalue.
+- 10: only function templates are built.
+
+Named narrow gaps still requiring dedicated mechanisms and fences include:
+
+- function-local `promise`/`packaged_task` thread-exit completion and the wider
+  deferred/ready-at-thread-exit state protocol;
+- out-of-class member class templates and fully qualified template-id
+  declarators;
+- remaining folds over value packs and packs read through dependent patterns in
+  class-template bodies;
+- substitution failure outside immediate deduction for constrained overloads;
+- deleting destructors for secondary-base deletion, freeing the complete-object
+  address;
+- standard stream objects and the remaining stream extraction cases;
+- remaining filesystem operations beyond the CPrime path surface, locale-sensitive
+  regex forms, and other library overloads recorded in the headers.
+
+`<coroutine>` and concepts/requires are C++20, not missing C++17. They remain
+rejected by the explicit out-of-set fences.

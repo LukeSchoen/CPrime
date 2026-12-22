@@ -1,0 +1,172 @@
+# pmini gates
+
+A gate is a command and a pass condition. A claim without a passing command is
+not evidence. Gate commands write transient reports under `build/`; they do not
+write project logs or maintain historical run records.
+
+## Build the runner
+
+From the repository root:
+
+```text
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.cpp
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+```
+
+The exact compiler, flags, link set, library, and seed commands are pinned in
+`baseline/bootstrap.txt`.
+
+## Required tiers
+
+Run serially:
+
+```text
+build\run.exe -Gate core
+build\run.exe -Gate explore
+```
+
+After any compiler-source change also run:
+
+```text
+build\run.exe -Gate seed
+```
+
+`core` covers the build, lexer, preprocessor, C/C++ behavior, templates, ABI,
+goldens, ledger, diagnostics, shipped headers, allocation, object identity,
+payload, library API, and self-host checks. `explore` runs the named CPrime
+subset and full census. Long fuzz, timing, memory, preprocessing-speed and
+profiling runs are not part of the gate surface.
+
+The behavioral CPrime census is a separate serial check. It compiles each pass
+row, links runnable single-source cases, and compares their exit status and
+stdout with the row's `EXPECT_EXIT`/`EXPECT_STDOUT` metadata:
+
+```text
+powershell -File tools\cppcensus.ps1
+powershell -File tools\cppcensus.ps1 -Filter 'test_filesystem*'
+```
+
+Rows carrying `-fcoroutines` are C++20 and reported separately. Rows requiring a
+link library outside the kernel32-only contract are compile-checked and marked
+`platform-compile-only`; multi-source rows are marked until object-set linking
+is exposed by the pmini command line.
+
+## Commands
+
+| command | checks |
+|---|---|
+| `-Gate build` | G0.1-G0.3 |
+| `-Gate pp` | G1.1 |
+| `-Gate tokens` | G1.2 |
+| `-Gate c` | G2.1 |
+| `-Gate abi` | G2.3 |
+| `-Gate obj` | G2.4 |
+| `-Gate cpp` | G3.1, G5.2 |
+| `-Gate why` | G3.2 |
+| `-Gate negative` | G3.3 |
+| `-Gate goldens` | G3.5 |
+| `-Gate templates` | G4.1 |
+| `-Gate 2phase` | G4.2 |
+| `-Gate runaway` | G4.4 |
+| `-Gate ledger` | G5.1 |
+| `-Gate lib` | G5.3 |
+| `-Gate reject` | G5.4 |
+| `-Gate diagnostics` | G6.2 |
+| `-Gate size` | G7.3 |
+| `-Gate alloc` | G1.3 |
+| `-Gate selfhost` | G8.1 |
+| `-Gate seed` | G8.2 |
+| `-Gate explore` | G8.3 |
+| `-Gate pack` | G9.1 |
+| `-Gate libapi` | G9.2 |
+
+`-Record` rewrites a golden deliberately and must not be used by a comparison
+run. `-Calibrate` rewrites `baseline/rig.txt`; `-CountLines` reports source
+size; `-Gate list` prints the implemented command list.
+
+## Pass conditions
+
+### G0 - build
+
+- G0.1: two consecutive builds are byte-identical, `pmini -h` exits 0, and the
+  runner builds the expected artifact.
+- G0.2: `baseline/bootstrap.txt` names one host command and one link set.
+- G0.3: the build names `src/pm.cpp` as its only translation unit.
+- G0.4: calibration data exists in `baseline/rig.txt`.
+
+### G1 - preprocessor
+
+- G1.1: every `tests/pp` output byte-matches `tests/golden/pp`.
+- G1.2: token kind, spelling, and location match `tests/golden/tokens`.
+- G1.3: one million preprocess tokens grow the arena in chunks, not per token.
+
+### G2 - objects and C
+
+- G2.1: every C case compiles, links, runs, and matches its golden.
+- G2.2: `pmini -run` returns the program exit code and output.
+- G2.3: every ABI vector matches the host ABI golden.
+- G2.4: repeated object builds and compiler rebuilds produce identical objects.
+
+### G3 - C++ core
+
+- G3.1: every C++ corpus case matches its committed golden.
+- G3.2: `-why-expr` rows match the decision goldens.
+- G3.3: every expected rejection exits nonzero with one coded, located
+  diagnostic and no crash.
+- G3.5: every cpc-buildable behavior golden matches a fresh cpc run; cases cpc
+  cannot build are named as not verifiable, never silently passed.
+
+### G4 - templates
+
+- G4.1: every template-area case matches its golden.
+- G4.2: the two-phase pairs distinguish definition-time and instantiation-time
+  binding exactly as declared.
+- G4.3: SFINAE removes only candidates failing in the immediate context and
+  selects the expected overload.
+- G4.4: runaway instantiation stops inside the step budget with the chain.
+
+### G5 - C++17 and library
+
+- G5.1: every compatibility area maps to a corpus test and every corpus test
+  maps to a compatibility area.
+- G5.2: the full C++17 corpus, including exceptions, RTTI, lambdas, constant
+  evaluation, structured bindings, and library cases, matches the goldens.
+- G5.3: every header listed in `compatibility.md` exists, compiles alone, is
+  fenced or explicitly recorded as unfenced, and `include/` has no unlisted
+  header.
+- G5.4: every construct still owed is rejected with a specific diagnostic.
+
+### G6 - robustness
+
+- G6.2: every rejection has a code, location, and message.
+- G6.3: no known approximation remains in the accepted language surface.
+
+### G7 - performance
+
+- G7.3: source-line and binary-size results are printed with no size ceiling.
+
+### G8 - bootstrap and coverage
+
+- G8.1: `pmini1` builds `pmini2`, `pmini2` builds `pmini3`,
+  `pmini2 == pmini3`, and the self-built compiler reproduces corpus goldens.
+- G8.2: the checked-in seed identifies as pmini, does not invoke CPrime, builds
+  `pmini2`, reaches the same fixpoint, and reproduces corpus behavior.
+- G8.3: the named CPrime subset compiles, divergences name their clause, the
+  census has no crashes, and neither coverage column drops below its zero-loss
+  baseline.
+
+### G9 - payload and API
+
+- G9.1: a packed image carries its headers, installs into an isolated directory,
+  compiles without `-I`, runs, and rejects a modified payload.
+- G9.2: `libpmini` compiles an in-memory source, links it in-process, calls the
+  result, supports a host callback, writes a runnable executable, and matches
+  its export declarations.
+
+## Goldens and oracle
+
+A behavior golden represents the authorized oracle, normally CPrime. A golden
+may not be replaced by this compiler's output to hide a disagreement. Every
+future compiler run is compared against the committed golden, and `-Gate
+goldens` independently validates every cpc-buildable C++ golden.
+

@@ -1,0 +1,97 @@
+# pmini
+
+`pmini` is a from-scratch C++17 compiler for Windows x64. It compiles from one
+translation unit with no IR, no borrowed compiler source, no host C++ runtime,
+and no dependency on the C++ standard library inside the compiler.
+
+The goal is full compatibility with the C++17 language and library CPrime
+accepts, faster compilation on the shared corpus, a zero-loss CPrime census,
+and a byte-identical self-host fixpoint.
+
+## Design
+
+- The front end parses, resolves, and emits in one pass.
+- Templates use captured-token replay and explicit overload/deduction tables.
+- The backend emits x86-64 directly into PE/COFF objects.
+- Missing C++17 features are coded diagnostics and owed work, never silent
+  wrong answers.
+- C++20 and later are outside the target and have explicit rejection fences.
+
+See `architecture.md` for the data model and hot path, `compatibility.md` for
+the language/library ledger, and `plan.md` for the completion sequence.
+
+## Build
+
+Run from this directory:
+
+```text
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.cpp
+..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+```
+
+`baseline/bootstrap.txt` records the authoritative compiler, flags, link set,
+library build, and seed command.
+
+## Test
+
+```text
+build\run.exe -Gate core
+build\run.exe -Gate explore
+build\run.exe -Gate seed
+```
+
+Run these serially. The first three are required for a complete verification;
+the seed gate is also required after every compiler-source change.
+
+Useful focused commands:
+
+```text
+build\run.exe -Gate cpp
+build\run.exe -Gate lib
+build\run.exe -Gate selfhost
+build\run.exe -Gate size
+powershell -File tools\cppcensus.ps1 -Filter 'test_atomic*'
+```
+
+`-Record` deliberately replaces a golden and is not part of normal testing.
+
+## Layout
+
+```text
+AGENTS.md          working rules and commands
+plan.md            phases and completion conditions
+gates.md           commands, pass conditions, and current blocker
+architecture.md    compiler model and invariants
+compatibility.md   clause ledger, shipped headers, measured gaps
+baseline/          pinned build/rig data and CPrime exploration manifest
+include/           headers carried by a packed compiler image
+seed/              checked-in stage-0 compiler
+sdk/               runtime code-generation API and host
+src/               compiler source, included by the single src/pm.cpp unit
+tests/             C, C++, preprocessing, ABI, template, and negative corpora
+  golden/          committed expected outputs
+tools/run.cpp      gate and measurement runner
+```
+
+`build/` is disposable command workspace. It contains compiled tools, temporary
+inputs, and transient gate reports; it is not a project log or historical
+record.
+
+## Current state
+
+The behavior, library, self-host, payload, and oracle gates are exercised by the
+three required tiers. The current census covers 1585 compiles and 1488 links
+out of 2183 CPrime pass-test rows, with zero timeouts and zero crashes.
+
+The current CL replacement probe compiles all 171 of the 171 Release x64
+manifest units directly with zero failures and zero crashes. The current
+CodeClip-selected Release x64 graph (70 translation units) builds and links end
+to end through `Modes\PM.exe`, producing `common.lib` and `Model Viewer.exe`;
+the PM-linked executable starts Racer and stays live; the broader behavior and
+timing comparison gate is still owed. `tools/clsweep.ps1` reproduces
+the direct manifest sweep and `tools/cltests.ps1` runs the reduced CL
+regressions. The ordered work is in `plan.md`. CL remains an acceptance target,
+not a dependency of the normal gate suite.
+
+The remaining language/library work is listed in `compatibility.md` and is
+measured directly by `-Gate explore`.
