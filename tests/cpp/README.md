@@ -47,6 +47,8 @@ The cases in the set today:
 - `template_auto_operand.cpp` - the first call to an `auto`-return function
   template as the right operand of a larger expression preserves the parked
   left operand, for both `+` and `-`.
+- `class_enum_member.cpp` - an unscoped enumerator declared in a class folds to
+  its value through `.` and `->`, including class-template instances.
 
 Every case was also compiled with CPrime's `cpc.exe` on the same source and
 agrees on exit code and output.  That comparison is a run, not a committed

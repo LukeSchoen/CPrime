@@ -7848,6 +7848,8 @@ static void pm_record_body(PmP* p, PmType* ty, PmSym* tag_sym, int is_class,
         for (PmEnumVal* ev = mt->enum_vals; ev; ev = ev->next) {
           PmSym* mem = pm_sym_new(p, ev->name, mt, PM_SYM_ENUMCONST);
           mem->enum_val = ev->value;
+          mem->has_cval = 1;
+          mem->is_static = 1;
           mem->is_type_member = 1;
           mem->is_member = 1;
           mem->access = access;
