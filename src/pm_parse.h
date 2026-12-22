@@ -2340,7 +2340,7 @@ static void pm_emit_rtti_adjust(PmP* p, PmType* from, PmType* to, u32 miss) {
   x_mov_rm(b, X_8, X_AX, 0);
   x_test_rr(b, X_8, X_8);
   x_jcc_label(p->obj, p->fn, XC_E, miss);
-  x_mov_rm(b, X_8, X_8, 8);
+  x_mov_rm(b, X_8, X_8, -8);
   x_test_rr(b, X_8, X_8);
   x_jcc_label(p->obj, p->fn, XC_E, miss);
   x_lea_sym(p->obj, X_9, pm_sym_index(p, fti), 0);
@@ -6831,22 +6831,29 @@ static void pm_rtti_collect(PmType* root, PmType* ty, u32 at,
   }
 }
 
-// `type_info` pointer a dynamic `typeid` reads and slot 1 the base table
-// `dynamic_cast` walks.  Each base entry is `{type_info*, complete_offset}`;
-// the old pointer-only table could not adjust a virtual base or a cross cast.
-// The tables of a class's *group* pass the class itself, so a table installed in
-// a secondary base subobject still answers with the dynamic type.
+// `type_info` pointer a dynamic `typeid` reads at vftable[-2] and the base
+// table `dynamic_cast` walks at vftable[-1].  Each base entry is
+// `{type_info*, complete_offset}`; the old pointer-only table could not adjust
+// a virtual base or a cross cast.  The tables of a class's *group* pass the
+// class itself, so a table installed in a secondary base subobject still
+// answers with the dynamic type.
+//
+// The function slots themselves begin at vftable[0], matching the MSVC x64
+// vftable ABI.  Externally compiled objects install MSVC tables, so reserving
+// positive slots for pmini's own RTTI made a virtual call through such an object
+// land two entries past the function it named.
 static void pm_emit_table_slots(PmP* p, cstr name, PmSym** slots, u32 n,
                                 PmType* ti_of) {
   if (!name || !slots || !n) return;
+  u64 meta = pm_obj_sec_zeros(p->obj, PM_SEC_RDATA, 16, 8);
   u64 at = pm_obj_sec_zeros(p->obj, PM_SEC_RDATA, (u64)n * 8, 8);
   PmOutSym* s = pm_obj_sym(p->obj, name);
   s->section = PM_SEC_RDATA;
   s->offset = at;
   s->defined = 1;
-  if (n > 1 && !slots[0]) {
+  {
     cstr tis = pm_type_info_sym(p, ti_of);
-    if (tis) pm_obj_reloc_add(p->obj, at, PM_REL_ABS64, PM_SEC_RDATA, pm_sym_index(p, tis), 0);
+    if (tis) pm_obj_reloc_add(p->obj, meta, PM_REL_ABS64, PM_SEC_RDATA, pm_sym_index(p, tis), 0);
     // The base table's *name* is what `pm_type_info_sym` has just built - the
     // call above is what fills `dtab_name` in - so it has to be read here and
     // not passed in from the caller, where it was still null and the table was
@@ -6881,19 +6888,11 @@ static void pm_emit_table_slots(PmP* p, cstr name, PmSym** slots, u32 n,
           }
         }
       }
-      pm_obj_reloc_add(p->obj, at + 8, PM_REL_ABS64, PM_SEC_RDATA,
+      pm_obj_reloc_add(p->obj, meta + 8, PM_REL_ABS64, PM_SEC_RDATA,
                        pm_sym_index(p, dtab_name), 0);
     }
   }
-  // Slots 0 and 1 carry the `type_info` pointer and the base table when the
-  // class's table *reserved* them; every other slot names a virtual function.
-  // A class whose base subobject already holds the vptr and which introduces
-  // its own virtual functions (`struct B{}; struct D : B { virtual int f(); };`)
-  // reserves no pair *today*, so its slot 0 is a function and the loop must not
-  // start past it (starting the loop at 2 left that slot zero, and the first
-  // virtual call jumped through it: probe `build/p98lay/v3`).
-  u32 first_fn = (n > 1 && !slots[0]) ? 2 : 0;
-  for (u32 i = first_fn; i < n; i++) {
+  for (u32 i = 0; i < n; i++) {
     PmSym* f = slots[i];
     if (!f) continue;
     if (f->is_pure) {
@@ -8353,7 +8352,6 @@ static void pm_record_body(PmP* p, PmType* ty, PmSym* tag_sym, int is_class,
   {
     PmSym* vt[64];
     u32 nvt = 0;
-    int ti_slot_reserved = 0;
     // The *primary* base - the first polymorphic one - owns the table the
     // derived class's own vptr points at, so its slots are the ones copied.
     // A non-polymorphic first base is not the primary base: with no polymorphic
@@ -8374,16 +8372,6 @@ static void pm_record_body(PmP* p, PmType* ty, PmSym* tag_sym, int is_class,
     PmType* pbase = (pidx == 0xFFFFFFFFu) ? 0 : pm_strip_cv(ty->bases[pidx].ty);
     if (pbase) {
       for (u32 i = 0; i < pbase->nvt && nvt < 64; i++) vt[nvt++] = pbase->vtbl[i];
-    } else {
-      // The class introduces the vtable, so slots 0 and 1 are reserved for the
-      // address of this class's `std::type_info` and for its base table: those
-      // are what make `typeid` and `dynamic_cast` answer with the *dynamic*
-      // type.  If no virtual function turns up, the reservation is dropped and
-      // there is no vtable.
-      vt[0] = 0;
-      vt[1] = 0;
-      nvt = 2;
-      ti_slot_reserved = 1;
     }
     for (PmSym* y = member_head; y; y = y->next) {
       if (y->kind == PM_SYM_TEMPLATE) continue;   // not a virtual until instantiated
@@ -8426,7 +8414,6 @@ static void pm_record_body(PmP* p, PmType* ty, PmSym* tag_sym, int is_class,
       }
       y->vslot = slot;
     }
-    if (ti_slot_reserved && nvt == 2) nvt = 0;   // no virtuals: no vtable at all
     if (nvt) {
       ty->nvt = nvt;
       ty->vtbl = (PmSym**)pm_alloc0(p->c->arena, 64 * sizeof(PmSym*), 8);
@@ -8434,8 +8421,8 @@ static void pm_record_body(PmP* p, PmType* ty, PmSym* tag_sym, int is_class,
       // And one table per *other* polymorphic base: a copy of that base's slots
       // with this class's overrides substituted, living in that base's subobject.
       // A virtual call through a pointer to that base reads this table, so the
-      // override is what runs - and slot 0 carries this class's `type_info`, so
-      // `typeid` through the base names the dynamic type.
+      // override is what runs - and the table's negative metadata names this
+      // class, so `typeid` through the base names the dynamic type.
       {
         PmVtGroup** gtail = &ty->vtgroups;
         for (u32 bi = 0; bi < ty->nbases; bi++) {
@@ -24111,6 +24098,12 @@ static void gen_call_emit(PmP* p, PmSym* csym, PmSym** cands, u32 ncands,
   if (!csym || !pm_function_is_nothrow(csym)) p->gen_may_throw = 1;
   if (virt_slot != 0xFFFFFFFFu) {
     gen_load_temp(p, virt_slot, 0, X_AX);
+    if (csym && csym->is_dtor) {
+      // MSVC's virtual destructor slot is its scalar deleting destructor, whose
+      // second argument says whether to free the object.  pmini frees after an
+      // explicit destructor or delete itself, so it asks only for destruction.
+      x_xor_rr32(b, X_DX, X_DX);
+    }
     x_call_reg(b, X_AX);
   } else if (csym) {
     x_call_sym(p->obj, pm_sym_index(p, csym->asm_name));
@@ -26460,8 +26453,8 @@ static cstr pm_type_info_sym(PmP* p, PmType* t) {
   for (u32 i = 0; i < 16 && k2 + 2 < sizeof(strn); i++) strn[k2++] = dig[i];
   strn[k2] = 0;
   // The base table `dynamic_cast` walks: this class and every base, ending with
-  // a null.  It is emitted with the vtable (slot 1) so a cast never has to know
-  // the dynamic class at compile time.
+  // a null.  It is emitted behind the vtable (vftable[-1]) so a cast never has
+  // to know the dynamic class at compile time.
   char dtn[64];
   u32 k3 = 0;
   dtn[k3++] = '\x01'; dtn[k3++] = 'd'; dtn[k3++] = 't';
@@ -28675,19 +28668,19 @@ static void gen_primary(PmP* p, PmVal* v) {
     PmType* cls = pm_type_info_class(p);
     if (!cls) { pm_perr(p, "typeid needs <typeinfo>"); return; }
     // A *polymorphic glvalue* answers with its dynamic type: the object's vptr
-    // names its most-derived class, and slot 0 of that class's vtable is its
-    // `type_info`.  Anything else - a type, a pointer, a non-polymorphic value -
-    // answers with the static type.
+    // names its most-derived class, and vftable[-2] is that class's `type_info`.
+    // Anything else - a type, a pointer, a non-polymorphic value - answers with
+    // the static type.
     if (is_expr && inner.lval && base_q && base_q->kind == PM_TY_RECORD && base_q->nvt > 0) {
       // A polymorphic glvalue's `typeid` reads the object's vptr, and a null one
       // throws `std::bad_typeid`: the expression is potentially throwing, which
       // is what `!noexcept(typeid(*base))` asks.
       if (p->ne_probe) p->ne_throwing = 1;
       // The object's address, materialized on demand (a deferred home, or the
-      // referent a reference variable names), then its vptr and slot 0.
+      // referent a reference variable names), then its vptr and type_info.
       gen_addr(p, &inner);
       x_mov_rm(tbuf(p), X_AX, X_AX, 0);        // the vptr
-      x_mov_rm(tbuf(p), X_AX, X_AX, 0);        // slot 0: the type_info pointer
+      x_mov_rm(tbuf(p), X_AX, X_AX, -16);      // vftable[-2]: type_info
     } else {
       cstr sym = pm_type_info_sym(p, base_q);
       if (!sym) { pm_perr(p, "out of memory"); return; }
@@ -29097,7 +29090,7 @@ static void gen_primary(PmP* p, PmVal* v) {
       if (is_dyn) gen_materialize(p, &inner);
       expect_punct(p, PM_PP_RPAREN, "expected ')'");
       // `dynamic_cast<T*>(p)`: walk the object's *dynamic* class's base table
-      // (vtable slot 1) looking for T.  With single inheritance and the base at
+      // (vftable[-1]) looking for T.  With single inheritance and the base at
       // offset zero, a match needs no pointer adjustment.  A failing cast
       // answers null - which is why it cannot share the branch above.
       if (is_dyn) {
@@ -29633,6 +29626,7 @@ static void gen_primary(PmP* p, PmVal* v) {
               x_mov_rm(tbuf(p), X_8, X_AX, 0);                       // the vptr
               x_mov_rm(tbuf(p), X_8, X_8, (i32)(m->sym->vslot * 8));
               x_mov_rr(tbuf(p), X_CX, X_AX);                         // this
+              x_xor_rr32(tbuf(p), X_DX, X_DX);                       // destroy only
               x_call_reg(tbuf(p), X_8);
             } else {
               x_mov_rr(tbuf(p), X_CX, X_AX);
