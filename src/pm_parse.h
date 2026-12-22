@@ -31967,6 +31967,16 @@ static int pm_emit_ctor_init(PmP* p, PmSym* fn) {
       sub = m ? m->type : 0;
     }
     if (!sub) { pm_perr(p, "an initializer names no member or base class"); break; }
+    // A base initializer may spell the base as a template-id:
+    // `Derived() : Base<int>(value) {}`.  The base lookup matched the
+    // specialization by name, but the argument list is after `<...>`; without
+    // consuming it the cursor stayed on `<` and this fell through to the
+    // zero-argument default-construction arm.
+    if (sub->kind == PM_TY_RECORD && tk_punct(p, PM_PP_LT)) {
+      u32 after = pm_scan_tmpl_gt(p, p->at);
+      if (!after) { pm_perr(p, "expected '>' after a base template-id"); break; }
+      p->at = after;
+    }
     u32 virt_skip = is_virtual ? pm_most_derived_branch(p) : 0;
     u32 obj_slot = pm_temp_push(p);
     gen_this_plus(p, m ? m->offset : boff);

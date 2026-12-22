@@ -49,6 +49,8 @@ The cases in the set today:
   left operand, for both `+` and `-`.
 - `class_enum_member.cpp` - an unscoped enumerator declared in a class folds to
   its value through `.` and `->`, including class-template instances.
+- `base_template_ctor.cpp` - a constructor initializer naming a base template-id
+  dispatches the base constructor with its written arguments.
 
 Every case was also compiled with CPrime's `cpc.exe` on the same source and
 agrees on exit code and output.  That comparison is a run, not a committed

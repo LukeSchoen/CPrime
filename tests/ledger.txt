@@ -10,7 +10,7 @@ declarations       basics globals objects attributes gnu_packed alignas static_m
 types              pointers structs functions const_types const_qual refs decltype_member ctad function_types dependent_function_pointer function_pointer_enum_tag function_typedef_parameter
 expressions        numbers compare logic operators conversions float_bits float_math float_negative simd_intrinsics paren_comma placement_new array_new conditional_lvalue member_pointers member_const_pointer receiver template_auto_operand
 statements         mixed ranged_for node_range logic ternary_loops big_function multi_return conditions 
-classes            classes objects member_types member_calls member_lookup_order member_name_hiding lazy_members nested_types multiple_bases virtual_inheritance member_class_templates static_member_definition class_enum_member
+classes            classes objects member_types member_calls member_lookup_order member_name_hiding lazy_members nested_types multiple_bases virtual_inheritance member_class_templates static_member_definition class_enum_member base_template_ctor
 special members    ctor_init object_lifetime short_circuit_lifetime by_value_params by_value_move move_semantics reference_params destructor_calls template_assignment_not_special
 overloads          overloads argument_conversion variadic_minmax operator_candidate_union braced_overload operator_template_cache
 conversions        conversions argument_conversion argument_convert explicit_args pointer_null pointer_from_integer converting_ctor_template converting_ctor_default member_conversion_argument class_conversion_assignment
