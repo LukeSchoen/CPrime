@@ -1,0 +1,16 @@
+# Generated output, never published (readme.md, "Repository layout").
+#
+# build/ is the scratch tree: the gate runner, the compiler it builds, the
+# probes, the per-run evidence and the gate snapshots.  The corpus is source
+# only, so an executable a test leaves beside its source is scratch too.
+build/
+*.exe
+*.obj
+*.o
+
+# ...with one exception: the seed is not generated output.  It is the artifact
+# that makes the build CPrime-independent (G8.2), so it has to travel with the
+# source - a seed that exists only in the working tree makes the fixpoint claim
+# unreproducible for anyone who clones this repository.  `seed/README.md` calls
+# it checked in, and this line is what makes that true.
+!seed/pmini-stage0.exe

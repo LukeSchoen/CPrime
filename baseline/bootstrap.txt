@@ -1,0 +1,36 @@
+# pmini bootstrap - the one command and the one link set (G0.2)
+#
+# Read by `tools/run.exe -Gate build`, which runs the `command:` line verbatim
+# from the pmini directory.  There is one host compiler and one link set; adding
+# a second way to build is not a convenience here, it is a phase failure.
+
+compiler: ../CPrime/cpc.exe
+cpc-version: 0.9.28
+host: Windows x64, Microsoft ABI
+link-set: kernel32 only - no CRT, no C++ runtime, no third-party library
+entry: _start
+flags: -nostdlib -lkernel32 -O1
+source: src/pm.cpp
+command: ../CPrime/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini.exe src/pm.cpp
+
+# The gate runner is built the same way, by the same host compiler.  It is a
+# tool, not the artifact: the gates measure the `command:` line above.
+runner: tools/run.cpp
+runner-command: ../CPrime/cpc.exe -nostdlib -lkernel32 -O1 -o build/run.exe tools/run.cpp
+
+# The runtime-code-generation library is the *same* stage chunks with the
+# library driver (src/pm_lib.h) in place of the command-line one, and the host
+# that proves it is an ordinary program built by the same host compiler.  Same
+# rule as above: one command, one input, written down rather than remembered.
+lib-source: src/pmini_lib.cpp
+lib-command: ../CPrime/cpc.exe -shared -rdynamic -o build/libpmini.dll src/pmini_lib.cpp
+lib-host-source: sdk/pminirun.c
+lib-host-command: ../CPrime/cpc.exe -o build/pminirun.exe sdk/pminirun.c
+
+# The seed: a checked-in compiler of this source, which builds pmini with
+# CPrime out of the loop (G8.2).  A C++17 compiler cannot be seeded from a C
+# compiler the way CPrime's C source can, so the seed is a pmini - built by the
+# bootstrap host once, and refreshed deliberately (seed/README.md).
+seed: seed/pmini-stage0.exe
+seed-source: src/pm.cpp
+seed-command: seed/pmini-stage0.exe -o build/seed/pmini2.exe src/pm.cpp
