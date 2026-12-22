@@ -1,0 +1,50 @@
+// <complex> - `complex<T>` with the arithmetic the corpus uses.  It is a
+// two-member template over the floating types, with the free operators written
+// as templates so `complex<double> * double` deduces like the standard's.
+#ifndef PMINI_COMPLEX
+#define PMINI_COMPLEX
+
+namespace std {
+
+template <class T>
+class complex {
+ public:
+  complex(const T& re = T(), const T& im = T()) : re_(re), im_(im) {}
+  T real() const { return re_; }
+  T imag() const { return im_; }
+  void real(const T& value) { re_ = value; }
+  void imag(const T& value) { im_ = value; }
+  complex& operator+=(const complex& other) {
+    re_ += other.re_; im_ += other.im_; return *this;
+  }
+  complex& operator-=(const complex& other) {
+    re_ -= other.re_; im_ -= other.im_; return *this;
+  }
+  complex& operator*=(const complex& other) {
+    T re = re_ * other.re_ - im_ * other.im_;
+    T im = re_ * other.im_ + im_ * other.re_;
+    re_ = re; im_ = im;
+    return *this;
+  }
+
+ private:
+  T re_;
+  T im_;
+};
+
+template <class T>
+complex<T> operator+(complex<T> left, const complex<T>& right) { return left += right; }
+template <class T>
+complex<T> operator-(complex<T> left, const complex<T>& right) { return left -= right; }
+template <class T>
+complex<T> operator*(complex<T> left, const complex<T>& right) { return left *= right; }
+template <class T>
+bool operator==(const complex<T>& left, const complex<T>& right) {
+  return left.real() == right.real() && left.imag() == right.imag();
+}
+template <class T>
+bool operator!=(const complex<T>& left, const complex<T>& right) { return !(left == right); }
+
+}  // namespace std
+
+#endif

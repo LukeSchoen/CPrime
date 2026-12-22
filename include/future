@@ -1,0 +1,1594 @@
+// pmini's <future>: shared result state, deferred execution and the launch-policy
+// async surface.  Jobs are arity-specialized because member packs are not
+// expressible in either compiler this tree targets.
+#ifndef PMINI_FUTURE
+#define PMINI_FUTURE
+
+#include <cstddef>
+#include <condition_variable>
+#include <exception>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+enum class launch : int {
+  async = 1,
+  deferred = 2,
+  any = 3,
+  deferred_policy = 2
+};
+
+enum class future_status { ready, timeout, deferred };
+
+enum class future_errc {
+  broken_promise = 1,
+  future_already_retrieved = 2,
+  promise_already_satisfied = 3,
+  no_state = 4
+};
+
+class future_error : public exception {
+ public:
+  explicit future_error(future_errc code) : code_(code) {}
+  future_errc code() const { return code_; }
+  virtual const char* what() const { return "future error"; }
+ private:
+  future_errc code_;
+};
+
+namespace __pm_future {
+
+template <class F> struct result_of { typedef void type; };
+template <class R> struct result_of<R (*)()> { typedef R type; };
+template <class R, class A1>
+struct result_of<R (*)(A1)> { typedef R type; };
+template <class R, class A1, class A2>
+struct result_of<R (*)(A1, A2)> { typedef R type; };
+template <class R, class A1, class A2, class A3>
+struct result_of<R (*)(A1, A2, A3)> { typedef R type; };
+
+template <class R, class F> struct Call0 {
+  F f;
+  explicit Call0(F value) : f(value) {}
+  R operator()() { return f(); }
+};
+
+// The reference-returning launch stores a pointer-returning callable.  This
+// keeps type erasure on a value return while `future<R&>` still exposes the
+// original reference.
+template <class R> struct RefCall0 {
+  R& (*f)();
+  explicit RefCall0(R& (*value)()) : f(value) {}
+  R* operator()() { return &f(); }
+};
+
+template <class R, class F, class A1> struct Call1 {
+  F f;
+  A1 a1;
+  Call1(F value, A1 x1) : f(value), a1(x1) {}
+  R operator()() { return f(a1); }
+};
+
+template <class R, class F, class A1, class A2> struct Call2 {
+  F f;
+  A1 a1;
+  A2 a2;
+  Call2(F value, A1 x1, A2 x2) : f(value), a1(x1), a2(x2) {}
+  R operator()() { return f(a1, a2); }
+};
+
+template <class R, class W, class A2> struct RefCall2 {
+  R (*f)(W&, A2);
+  W* a1;
+  A2 a2;
+  RefCall2(R (*value)(W&, A2), W& x1, A2 x2) : f(value), a1(&x1), a2(x2) {}
+  R operator()() { return f(*a1, a2); }
+};
+
+template <class R, class F, class W> struct CallableRef1 {
+  F* f;
+  W* a1;
+  CallableRef1(F& callable, W& value) : f(&callable), a1(&value) {}
+  R operator()() { return (*f)(*a1); }
+};
+
+template <class R, class F, class A1, class A2, class A3> struct Call3 {
+  F f;
+  A1 a1;
+  A2 a2;
+  A3 a3;
+  Call3(F value, A1 x1, A2 x2, A3 x3) : f(value), a1(x1), a2(x2), a3(x3) {}
+  R operator()() { return f(a1, a2, a3); }
+};
+
+template <class C> C* object(C* value) { return value; }
+template <class C> C* object(C& value) { return &value; }
+template <class C> C* object(reference_wrapper<C> value) { return &value.get(); }
+
+template <class R, class C> struct Mem0 {
+  R (C::*pm)();
+  C* obj;
+  Mem0(R (C::*p)(), C* o) : pm(p), obj(o) {}
+  R operator()() { return (obj->*pm)(); }
+};
+
+template <class R, class C, class A1> struct Mem1 {
+  R (C::*pm)(A1);
+  C* obj;
+  A1 a1;
+  Mem1(R (C::*p)(A1), C* o, A1 x1) : pm(p), obj(o), a1(x1) {}
+  R operator()() { return (obj->*pm)(a1); }
+};
+
+template <class R, class C, class W> struct MemRef1 {
+  R (C::*pm)(W&);
+  C* obj;
+  W* a1;
+  MemRef1(R (C::*p)(W&), C* o, W& x1) : pm(p), obj(o), a1(&x1) {}
+  R operator()() { return (obj->*pm)(*a1); }
+};
+
+template <class R, class C, class A1, class A2> struct Mem2 {
+  R (C::*pm)(A1, A2);
+  C* obj;
+  A1 a1;
+  A2 a2;
+  Mem2(R (C::*p)(A1, A2), C* o, A1 x1, A2 x2)
+      : pm(p), obj(o), a1(x1), a2(x2) {}
+  R operator()() { return (obj->*pm)(a1, a2); }
+};
+
+template <class R, class C, class W, class A2> struct MemRef2 {
+  R (C::*pm)(W&, A2);
+  C* obj;
+  W* a1;
+  A2 a2;
+  MemRef2(R (C::*p)(W&, A2), C* o, W& x1, A2 x2)
+      : pm(p), obj(o), a1(&x1), a2(x2) {}
+  R operator()() { return (obj->*pm)(*a1, a2); }
+};
+
+template <class R, class C> struct ConstMem0 {
+  R (C::*pm)() const;
+  const C* obj;
+  ConstMem0(R (C::*p)() const, const C* o) : pm(p), obj(o) {}
+  R operator()() { return (obj->*pm)(); }
+};
+
+template <class R, class C, class A1> struct ConstMem1 {
+  R (C::*pm)(A1) const;
+  C* obj;
+  A1 a1;
+  ConstMem1(R (C::*p)(A1) const, C* o, A1 x1) : pm(p), obj(o), a1(x1) {}
+  R operator()() { return (obj->*pm)(a1); }
+};
+
+template <class R, class C, class W> struct ConstMemRef1 {
+  R (C::*pm)(W&) const;
+  C* obj;
+  W* a1;
+  ConstMemRef1(R (C::*p)(W&) const, C* o, W& x1) : pm(p), obj(o), a1(&x1) {}
+  R operator()() { return (obj->*pm)(*a1); }
+};
+
+template <class R, class C> struct Data {
+  R* value;
+  Data(R C::*p, C* o)
+      : value((R*)((char*)o + (size_t)reinterpret_cast<unsigned long long>(p) - 1)) {}
+  R* operator()() { return value; }
+};
+
+template <class State> struct Runner {
+  State* state;
+  explicit Runner(State* value) : state(value) {}
+  void operator()() { state->run(); }
+};
+
+template <class R> struct State {
+  function<R()> fn;
+  R* value;
+  exception_ptr error;
+  thread* worker;
+  mutex lock;
+  condition_variable ready_cv;
+  bool ready;
+  bool consumed;
+  bool promise_state;
+  launch policy;
+  int references;
+
+  State(launch chosen, const function<R()>& callable)
+      : fn(), value(0), error(), worker(0), lock(), ready_cv(), ready(false),
+        consumed(false), promise_state(false), policy(chosen), references(1) {
+    fn = callable;
+  }
+
+  State()
+      : fn(), value(0), error(), worker(0), lock(), ready_cv(), ready(false),
+        consumed(false), promise_state(true), policy(launch::deferred),
+        references(1) {}
+
+  ~State() {
+    if (worker) {
+      if (worker->joinable()) worker->join();
+      delete worker;
+    }
+    if (value) delete value;
+  }
+
+  void run() {
+    {
+      unique_lock<mutex> guard(lock);
+      if (ready) return;
+    }
+    try {
+      if constexpr (is_trivially_copyable<R>::value) {
+        unsigned char* raw = new unsigned char[sizeof(R)];
+        R produced = fn();
+        for (size_t i = 0; i < sizeof(R); ++i) raw[i] = ((unsigned char*)&produced)[i];
+        unique_lock<mutex> guard(lock);
+        value = (R*)raw;
+      } else {
+        R produced = fn();
+        unique_lock<mutex> guard(lock);
+        value = new R(static_cast<R&&>(produced));
+      }
+    } catch (...) {
+      unique_lock<mutex> guard(lock);
+      error = current_exception();
+    }
+    {
+      unique_lock<mutex> guard(lock);
+      ready = true;
+    }
+    ready_cv.notify_all();
+  }
+
+  void start() {
+    if (policy == launch::async) {
+      worker = new thread(Runner<State>(this));
+    }
+  }
+
+  void ensure() {
+    if (policy == launch::deferred) run();
+    if (worker && worker->joinable()) worker->join();
+    unique_lock<mutex> guard(lock);
+    while (!ready) ready_cv.wait(guard);
+  }
+
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) {
+    if (!promise_state && policy == launch::deferred && !ready)
+      return future_status::deferred;
+    unique_lock<mutex> guard(lock);
+    if (!ready) ready_cv.wait_for(guard, rel);
+    if (!ready) return future_status::timeout;
+    guard.unlock();
+    if (worker && worker->joinable()) worker->join();
+    return future_status::ready;
+  }
+
+  future_status wait_for(const std::chrono::milliseconds& rel) {
+    if (!promise_state && policy == launch::deferred && !ready)
+      return future_status::deferred;
+    unique_lock<mutex> guard(lock);
+    if (!ready) ready_cv.wait_for(guard, rel);
+    if (!ready) return future_status::timeout;
+    guard.unlock();
+    if (worker && worker->joinable()) worker->join();
+    return future_status::ready;
+  }
+
+  void set_value(const R& produced) {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    value = new R(produced);
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void set_value(R&& produced) {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    value = new R(static_cast<R&&>(produced));
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void set_exception(exception_ptr produced) {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    error = produced;
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void retain() { ++references; }
+  void release() { if (--references == 0) delete this; }
+};
+
+template <class R> struct RefState;
+
+template <class R, class F> struct RefInvoke {
+  static R* call(void* p) { return (*static_cast<F*>(p))(); }
+};
+
+template <class F> struct RefDestroy {
+  static void call(void* p) { delete static_cast<F*>(p); }
+};
+
+template <class R> struct RefState {
+  void* fn;
+  R* (*call_)(void*);
+  void (*destroy_)(void*);
+  R* value;
+  exception_ptr error;
+  thread* worker;
+  mutex lock;
+  condition_variable ready_cv;
+  bool ready;
+  bool consumed;
+  bool promise_state;
+  launch policy;
+  int references;
+
+  explicit RefState(launch chosen)
+      : fn(0), call_(0), destroy_(0), value(0), error(),
+        worker(0), lock(), ready_cv(), ready(false), consumed(false),
+        promise_state(false), policy(chosen), references(1) {}
+
+  RefState()
+      : fn(0), call_(0), destroy_(0), value(0), error(), worker(0), lock(),
+        ready_cv(), ready(false), consumed(false), promise_state(true),
+        policy(launch::deferred), references(1) {}
+
+  ~RefState() {
+    if (worker) {
+      if (worker->joinable()) worker->join();
+      delete worker;
+    }
+    if (destroy_) destroy_(fn);
+  }
+
+  void run() {
+    {
+      unique_lock<mutex> guard(lock);
+      if (ready) return;
+    }
+    try {
+      R* produced = call_(fn);
+      unique_lock<mutex> guard(lock);
+      value = produced;
+    } catch (...) {
+      unique_lock<mutex> guard(lock);
+      error = current_exception();
+    }
+    {
+      unique_lock<mutex> guard(lock);
+      ready = true;
+    }
+    ready_cv.notify_all();
+  }
+
+  void start() {
+    if (policy == launch::async) {
+      worker = new thread(Runner<RefState>(this));
+    }
+  }
+
+  void ensure() {
+    if (policy == launch::deferred) run();
+    if (worker && worker->joinable()) worker->join();
+    unique_lock<mutex> guard(lock);
+    while (!ready) ready_cv.wait(guard);
+  }
+
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) {
+    if (!promise_state && policy == launch::deferred && !ready)
+      return future_status::deferred;
+    unique_lock<mutex> guard(lock);
+    if (!ready) ready_cv.wait_for(guard, rel);
+    if (!ready) return future_status::timeout;
+    guard.unlock();
+    if (worker && worker->joinable()) worker->join();
+    return future_status::ready;
+  }
+
+  future_status wait_for(const std::chrono::milliseconds& rel) {
+    if (!promise_state && policy == launch::deferred && !ready)
+      return future_status::deferred;
+    unique_lock<mutex> guard(lock);
+    if (!ready) ready_cv.wait_for(guard, rel);
+    if (!ready) return future_status::timeout;
+    guard.unlock();
+    if (worker && worker->joinable()) worker->join();
+    return future_status::ready;
+  }
+
+  void set_value(R& produced) {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    value = &produced;
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void set_exception(exception_ptr produced) {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    error = produced;
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void retain() { ++references; }
+  void release() { if (--references == 0) delete this; }
+};
+
+template <class R, class F>
+RefState<R>* make_ref_state(launch chosen, const F& callable) {
+  RefState<R>* state = new RefState<R>(chosen);
+  state->references = 0;             // the future constructor adopts it
+  F* kept = new F;
+  *kept = callable;
+  state->fn = kept;
+  state->call_ = &RefInvoke<R, F>::call;
+  state->destroy_ = &RefDestroy<F>::call;
+  return state;
+}
+
+struct VoidState {
+  function<void()> fn;
+  exception_ptr error;
+  thread* worker;
+  mutex lock;
+  condition_variable ready_cv;
+  bool ready;
+  bool consumed;
+  bool promise_state;
+  launch policy;
+  int references;
+
+  VoidState(launch chosen, const function<void()>& callable)
+      : fn(), error(), worker(0), lock(), ready_cv(), ready(false),
+        consumed(false), promise_state(false), policy(chosen), references(1) {
+    fn = callable;
+  }
+
+  VoidState()
+      : fn(), error(), worker(0), lock(), ready_cv(), ready(false),
+        consumed(false), promise_state(true), policy(launch::deferred),
+        references(1) {}
+
+  ~VoidState() {
+    if (worker) {
+      if (worker->joinable()) worker->join();
+      delete worker;
+    }
+  }
+
+  void run() {
+    {
+      unique_lock<mutex> guard(lock);
+      if (ready) return;
+    }
+    try {
+      fn();
+    } catch (...) {
+      unique_lock<mutex> guard(lock);
+      error = current_exception();
+    }
+    {
+      unique_lock<mutex> guard(lock);
+      ready = true;
+    }
+    ready_cv.notify_all();
+  }
+
+  void start() {
+    if (policy == launch::async) worker = new thread(Runner<VoidState>(this));
+  }
+
+  void ensure() {
+    if (policy == launch::deferred) run();
+    if (worker && worker->joinable()) worker->join();
+    unique_lock<mutex> guard(lock);
+    while (!ready) ready_cv.wait(guard);
+  }
+
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) {
+    if (!promise_state && policy == launch::deferred && !ready)
+      return future_status::deferred;
+    unique_lock<mutex> guard(lock);
+    if (!ready) ready_cv.wait_for(guard, rel);
+    if (!ready) return future_status::timeout;
+    guard.unlock();
+    if (worker && worker->joinable()) worker->join();
+    return future_status::ready;
+  }
+
+  future_status wait_for(const std::chrono::milliseconds& rel) {
+    if (!promise_state && policy == launch::deferred && !ready)
+      return future_status::deferred;
+    unique_lock<mutex> guard(lock);
+    if (!ready) ready_cv.wait_for(guard, rel);
+    if (!ready) return future_status::timeout;
+    guard.unlock();
+    if (worker && worker->joinable()) worker->join();
+    return future_status::ready;
+  }
+
+  void set_value() {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void set_exception(exception_ptr produced) {
+    unique_lock<mutex> guard(lock);
+    if (ready) throw future_error(future_errc::promise_already_satisfied);
+    error = produced;
+    ready = true;
+    guard.unlock();
+    ready_cv.notify_all();
+  }
+
+  void retain() { ++references; }
+  void release() { if (--references == 0) delete this; }
+};
+
+}  // namespace __pm_future
+
+template <class R> class shared_future;
+
+template <class R>
+class shared_future {
+ public:
+  shared_future() : state_(0) {}
+  explicit shared_future(__pm_future::State<R>* state, int retain = 1)
+      : state_(state) {
+    if (retain && state_) state_->retain();
+  }
+  shared_future(const shared_future& other) : state_(other.state_) {
+    if (state_) state_->retain();
+  }
+  shared_future(shared_future&& other) : state_(other.state_) {
+    other.state_ = 0;
+  }
+  shared_future& operator=(const shared_future& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      if (state_) state_->retain();
+    }
+    return *this;
+  }
+  shared_future& operator=(shared_future&& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      other.state_ = 0;
+    }
+    return *this;
+  }
+  ~shared_future() { clear(); }
+  bool valid() const { return state_ != 0; }
+  void wait() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+  }
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  future_status wait_for(const std::chrono::milliseconds& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  template <class Clock, class Duration>
+  future_status wait_until(const std::chrono::time_point<Clock, Duration>& until) const {
+    return wait_for(until - Clock::now());
+  }
+  future_status wait_until(const std::chrono::steady_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::steady_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  future_status wait_until(const std::chrono::system_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::system_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  const R& get() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+    if (state_->error) rethrow_exception(state_->error);
+    return *state_->value;
+  }
+ private:
+  void clear() {
+    if (state_) state_->release();
+    state_ = 0;
+  }
+  __pm_future::State<R>* state_;
+};
+
+template <class R>
+class shared_future<R&> {
+ public:
+  shared_future() : state_(0) {}
+  explicit shared_future(__pm_future::RefState<R>* state, int retain = 1)
+      : state_(state) {
+    if (retain && state_) state_->retain();
+  }
+  shared_future(const shared_future& other) : state_(other.state_) {
+    if (state_) state_->retain();
+  }
+  shared_future(shared_future&& other) : state_(other.state_) {
+    other.state_ = 0;
+  }
+  shared_future& operator=(const shared_future& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      if (state_) state_->retain();
+    }
+    return *this;
+  }
+  shared_future& operator=(shared_future&& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      other.state_ = 0;
+    }
+    return *this;
+  }
+  ~shared_future() { clear(); }
+  bool valid() const { return state_ != 0; }
+  void wait() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+  }
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  future_status wait_for(const std::chrono::milliseconds& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  template <class Clock, class Duration>
+  future_status wait_until(const std::chrono::time_point<Clock, Duration>& until) const {
+    return wait_for(until - Clock::now());
+  }
+  future_status wait_until(const std::chrono::steady_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::steady_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  future_status wait_until(const std::chrono::system_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::system_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  R& get() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+    if (state_->error) rethrow_exception(state_->error);
+    return *state_->value;
+  }
+ private:
+  void clear() {
+    if (state_) state_->release();
+    state_ = 0;
+  }
+  __pm_future::RefState<R>* state_;
+};
+
+template <>
+class shared_future<void> {
+ public:
+  shared_future() : state_(0) {}
+  explicit shared_future(__pm_future::VoidState* state, int retain = 1)
+      : state_(state) {
+    if (retain && state_) state_->retain();
+  }
+  shared_future(const shared_future& other) : state_(other.state_) {
+    if (state_) state_->retain();
+  }
+  shared_future(shared_future&& other) : state_(other.state_) {
+    other.state_ = 0;
+  }
+  shared_future& operator=(const shared_future& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      if (state_) state_->retain();
+    }
+    return *this;
+  }
+  shared_future& operator=(shared_future&& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      other.state_ = 0;
+    }
+    return *this;
+  }
+  ~shared_future() { clear(); }
+  bool valid() const { return state_ != 0; }
+  void wait() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+  }
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  future_status wait_for(const std::chrono::milliseconds& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  template <class Clock, class Duration>
+  future_status wait_until(const std::chrono::time_point<Clock, Duration>& until) const {
+    return wait_for(until - Clock::now());
+  }
+  future_status wait_until(const std::chrono::steady_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::steady_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  future_status wait_until(const std::chrono::system_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::system_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  void get() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+    if (state_->error) rethrow_exception(state_->error);
+  }
+ private:
+  void clear() {
+    if (state_) state_->release();
+    state_ = 0;
+  }
+  __pm_future::VoidState* state_;
+};
+
+template <class R>
+class future {
+ public:
+  future() : state_(0) {}
+  future(future&& other) : state_(other.state_) { other.state_ = 0; }
+  future& operator=(future&& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      other.state_ = 0;
+    }
+    return *this;
+  }
+  future(const future&) = delete;
+  future& operator=(const future&) = delete;
+  ~future() { clear(); }
+
+  bool valid() const { return state_ && !state_->consumed; }
+
+  void wait() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+  }
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  future_status wait_for(const std::chrono::milliseconds& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  template <class Clock, class Duration>
+  future_status wait_until(const std::chrono::time_point<Clock, Duration>& until) const {
+    return wait_for(until - Clock::now());
+  }
+  future_status wait_until(const std::chrono::steady_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::steady_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  future_status wait_until(const std::chrono::system_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::system_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+
+  R get() {
+    if (!state_ || state_->consumed) throw future_error(future_errc::no_state);
+    state_->ensure();
+    state_->consumed = true;
+    if (state_->error) rethrow_exception(state_->error);
+    R result = *state_->value;
+    return result;
+  }
+
+  future(launch policy, function<R()> callable) : state_(0) {
+    state_ = new __pm_future::State<R>(policy, callable);
+    state_->start();
+  }
+
+  explicit future(__pm_future::State<R>* state) : state_(state) {
+    if (state_) state_->retain();
+  }
+
+  shared_future<R> share() {
+    __pm_future::State<R>* state = state_;
+    state_ = 0;
+    return shared_future<R>(state, 0);
+  }
+
+ private:
+  void clear() {
+    if (!state_) return;
+    state_->release();
+    state_ = 0;
+  }
+
+  __pm_future::State<R>* state_;
+};
+
+template <class R>
+class future<R&> {
+ public:
+  future() : state_(0) {}
+  future(future&& other) : state_(other.state_) { other.state_ = 0; }
+  future& operator=(future&& other) {
+    if (this != &other) {
+      if (state_) state_->release();
+      state_ = other.state_;
+      other.state_ = 0;
+    }
+    return *this;
+  }
+  future(const future&) = delete;
+  ~future() { if (state_) state_->release(); }
+  bool valid() const { return state_ && !state_->consumed; }
+  void wait() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+  }
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  future_status wait_for(const std::chrono::milliseconds& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  template <class Clock, class Duration>
+  future_status wait_until(const std::chrono::time_point<Clock, Duration>& until) const {
+    return wait_for(until - Clock::now());
+  }
+  future_status wait_until(const std::chrono::steady_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::steady_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  future_status wait_until(const std::chrono::system_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::system_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  R& get() {
+    if (!state_ || state_->consumed) throw future_error(future_errc::no_state);
+    state_->ensure();
+    state_->consumed = true;
+    if (state_->error) rethrow_exception(state_->error);
+    return *state_->value;
+  }
+  explicit future(__pm_future::RefState<R>* state) : state_(state) {
+    if (state_) {
+      state_->retain();
+      state_->start();
+    }
+  }
+  shared_future<R&> share() {
+    __pm_future::RefState<R>* state = state_;
+    state_ = 0;
+    return shared_future<R&>(state, 0);
+  }
+ private:
+  __pm_future::RefState<R>* state_;
+};
+
+template <>
+class future<void> {
+ public:
+  future() : state_(0) {}
+  future(future&& other) : state_(other.state_) { other.state_ = 0; }
+  future& operator=(future&& other) {
+    if (this != &other) {
+      clear();
+      state_ = other.state_;
+      other.state_ = 0;
+    }
+    return *this;
+  }
+  future(const future&) = delete;
+  ~future() { clear(); }
+  bool valid() const { return state_ && !state_->consumed; }
+  void wait() const {
+    if (!state_) throw future_error(future_errc::no_state);
+    state_->ensure();
+  }
+  template <class Rep, class Period>
+  future_status wait_for(const std::chrono::duration<Rep, Period>& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  future_status wait_for(const std::chrono::milliseconds& rel) const {
+    if (!state_) throw future_error(future_errc::no_state);
+    return state_->wait_for(rel);
+  }
+  template <class Clock, class Duration>
+  future_status wait_until(const std::chrono::time_point<Clock, Duration>& until) const {
+    return wait_for(until - Clock::now());
+  }
+  future_status wait_until(const std::chrono::steady_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::steady_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  future_status wait_until(const std::chrono::system_clock::time_point& until) const {
+    long long remaining = until.time_since_epoch().count()
+        - std::chrono::system_clock::now().time_since_epoch().count();
+    if (remaining < 0) remaining = 0;
+    return wait_for(std::chrono::milliseconds(remaining));
+  }
+  void get() {
+    if (!state_ || state_->consumed) throw future_error(future_errc::no_state);
+    state_->ensure();
+    state_->consumed = true;
+    if (state_->error) rethrow_exception(state_->error);
+  }
+  future(launch policy, function<void()> callable)
+      : state_(0) {
+    state_ = new __pm_future::VoidState(policy, callable);
+    state_->start();
+  }
+  explicit future(__pm_future::VoidState* state) : state_(state) {
+    if (state_) state_->retain();
+  }
+  shared_future<void> share() {
+    __pm_future::VoidState* state = state_;
+    state_ = 0;
+    return shared_future<void>(state, 0);
+  }
+ private:
+  void clear() { if (state_) { state_->release(); state_ = 0; } }
+  __pm_future::VoidState* state_;
+};
+
+template <class R>
+class promise {
+ public:
+  promise()
+      : state_(new __pm_future::State<R>()), retrieved_(false),
+        satisfied_(false) {}
+  promise(promise&& other)
+      : state_(other.state_), retrieved_(other.retrieved_),
+        satisfied_(other.satisfied_) {
+    other.state_ = 0;
+    other.retrieved_ = true;
+    other.satisfied_ = true;
+  }
+  promise& operator=(promise&& other) {
+    if (this != &other) {
+      abandon();
+      state_ = other.state_;
+      retrieved_ = other.retrieved_;
+      satisfied_ = other.satisfied_;
+      other.state_ = 0;
+      other.retrieved_ = true;
+      other.satisfied_ = true;
+    }
+    return *this;
+  }
+  promise(const promise&) = delete;
+  promise& operator=(const promise&) = delete;
+  ~promise() { abandon(); }
+
+  future<R> get_future() {
+    if (!state_ || retrieved_) throw future_error(future_errc::future_already_retrieved);
+    retrieved_ = true;
+    future<R> result(state_);
+    return result;
+  }
+  void set_value(const R& value) {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_value(value);
+    satisfied_ = true;
+  }
+  void set_value(R&& value) {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_value(static_cast<R&&>(value));
+    satisfied_ = true;
+  }
+  void set_exception(exception_ptr error) {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_exception(error);
+    satisfied_ = true;
+  }
+  void swap(promise& other) {
+    __pm_future::State<R>* state = state_;
+    bool retrieved = retrieved_;
+    bool satisfied = satisfied_;
+    state_ = other.state_;
+    retrieved_ = other.retrieved_;
+    satisfied_ = other.satisfied_;
+    other.state_ = state;
+    other.retrieved_ = retrieved;
+    other.satisfied_ = satisfied;
+  }
+ private:
+  void abandon() {
+    if (!state_) return;
+    if (!satisfied_) {
+      try {
+        state_->set_exception(make_exception_ptr(
+            future_error(future_errc::broken_promise)));
+      } catch (...) {
+      }
+    }
+    state_->release();
+    state_ = 0;
+  }
+  __pm_future::State<R>* state_;
+  bool retrieved_;
+  bool satisfied_;
+};
+
+template <class R>
+class promise<R&> {
+ public:
+  promise()
+      : state_(new __pm_future::RefState<R>()), retrieved_(false),
+        satisfied_(false) {}
+  promise(promise&& other)
+      : state_(other.state_), retrieved_(other.retrieved_),
+        satisfied_(other.satisfied_) {
+    other.state_ = 0;
+    other.retrieved_ = true;
+    other.satisfied_ = true;
+  }
+  promise& operator=(promise&& other) {
+    if (this != &other) {
+      abandon();
+      state_ = other.state_;
+      retrieved_ = other.retrieved_;
+      satisfied_ = other.satisfied_;
+      other.state_ = 0;
+      other.retrieved_ = true;
+      other.satisfied_ = true;
+    }
+    return *this;
+  }
+  promise(const promise&) = delete;
+  promise& operator=(const promise&) = delete;
+  ~promise() { abandon(); }
+  future<R&> get_future() {
+    if (!state_ || retrieved_) throw future_error(future_errc::future_already_retrieved);
+    retrieved_ = true;
+    future<R&> result(state_);
+    return result;
+  }
+  void set_value(R& value) {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_value(value);
+    satisfied_ = true;
+  }
+  void set_exception(exception_ptr error) {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_exception(error);
+    satisfied_ = true;
+  }
+  void swap(promise& other) {
+    __pm_future::RefState<R>* state = state_;
+    bool retrieved = retrieved_;
+    bool satisfied = satisfied_;
+    state_ = other.state_;
+    retrieved_ = other.retrieved_;
+    satisfied_ = other.satisfied_;
+    other.state_ = state;
+    other.retrieved_ = retrieved;
+    other.satisfied_ = satisfied;
+  }
+ private:
+  void abandon() {
+    if (!state_) return;
+    if (!satisfied_) {
+      try {
+        state_->set_exception(make_exception_ptr(
+            future_error(future_errc::broken_promise)));
+      } catch (...) {
+      }
+    }
+    state_->release();
+    state_ = 0;
+  }
+  __pm_future::RefState<R>* state_;
+  bool retrieved_;
+  bool satisfied_;
+};
+
+template <>
+class promise<void> {
+ public:
+  promise()
+      : state_(new __pm_future::VoidState()), retrieved_(false),
+        satisfied_(false) {}
+  promise(promise&& other)
+      : state_(other.state_), retrieved_(other.retrieved_),
+        satisfied_(other.satisfied_) {
+    other.state_ = 0;
+    other.retrieved_ = true;
+    other.satisfied_ = true;
+  }
+  promise& operator=(promise&& other) {
+    if (this != &other) {
+      abandon();
+      state_ = other.state_;
+      retrieved_ = other.retrieved_;
+      satisfied_ = other.satisfied_;
+      other.state_ = 0;
+      other.retrieved_ = true;
+      other.satisfied_ = true;
+    }
+    return *this;
+  }
+  promise(const promise&) = delete;
+  promise& operator=(const promise&) = delete;
+  ~promise() { abandon(); }
+  future<void> get_future() {
+    if (!state_ || retrieved_) throw future_error(future_errc::future_already_retrieved);
+    retrieved_ = true;
+    future<void> result(state_);
+    return result;
+  }
+  void set_value() {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_value();
+    satisfied_ = true;
+  }
+  void set_exception(exception_ptr error) {
+    if (!state_ || satisfied_) throw future_error(future_errc::promise_already_satisfied);
+    state_->set_exception(error);
+    satisfied_ = true;
+  }
+  void swap(promise& other) {
+    __pm_future::VoidState* state = state_;
+    bool retrieved = retrieved_;
+    bool satisfied = satisfied_;
+    state_ = other.state_;
+    retrieved_ = other.retrieved_;
+    satisfied_ = other.satisfied_;
+    other.state_ = state;
+    other.retrieved_ = retrieved;
+    other.satisfied_ = satisfied;
+  }
+ private:
+  void abandon() {
+    if (!state_) return;
+    if (!satisfied_) {
+      try {
+        state_->set_exception(make_exception_ptr(
+            future_error(future_errc::broken_promise)));
+      } catch (...) {
+      }
+    }
+    state_->release();
+    state_ = 0;
+  }
+  __pm_future::VoidState* state_;
+  bool retrieved_;
+  bool satisfied_;
+};
+
+template <class R, class... Args>
+struct TaskBase {
+  virtual R run(Args... args) = 0;
+  virtual ~TaskBase() {}
+};
+
+template <class F, class R, class... Args>
+struct TaskModel : TaskBase<R, Args...> {
+  F held;
+  explicit TaskModel(F input) : held() { this->held = input; }
+  R run(Args... args) { return held(args...); }
+};
+
+template <class F, class... Args>
+struct TaskModel<F, void, Args...> : TaskBase<void, Args...> {
+  F held;
+  explicit TaskModel(F input) : held() { this->held = input; }
+  void run(Args... args) { held(args...); }
+};
+
+template <class F, class R, class... Args>
+TaskBase<R, Args...>* create_task(F input, TaskBase<R, Args...>*) {
+  TaskModel<F, R, Args...>* p = new TaskModel<F, R, Args...>;
+  p->held = input;
+  return p;
+}
+
+template <class Signature> class packaged_task;
+
+template <class R, class... Args>
+class packaged_task<R(Args...)> {
+ public:
+  packaged_task() : fn_(0), promise_(), valid_(false) {}
+  template <class F>
+  explicit packaged_task(F&& callable)
+      : fn_(0), promise_(), valid_(true) {
+    typedef typename decay<F>::type Callable;
+    fn_ = create_task(static_cast<Callable>(callable),
+                      (TaskBase<R, Args...>*)0);
+  }
+  packaged_task(packaged_task&& other)
+      : fn_(other.fn_),
+        promise_(static_cast<promise<R>&&>(other.promise_)),
+        valid_(other.valid_) {
+    other.fn_ = 0;
+    other.valid_ = false;
+  }
+  packaged_task& operator=(packaged_task&& other) {
+    if (this != &other) {
+      delete fn_;
+      fn_ = other.fn_;
+      promise_ = static_cast<promise<R>&&>(other.promise_);
+      valid_ = other.valid_;
+      other.fn_ = 0;
+      other.valid_ = false;
+    }
+    return *this;
+  }
+  packaged_task(const packaged_task&) = delete;
+  packaged_task& operator=(const packaged_task&) = delete;
+  ~packaged_task() { delete fn_; }
+
+  bool valid() const { return valid_; }
+  future<R> get_future() {
+    if (!valid_) throw future_error(future_errc::no_state);
+    return promise_.get_future();
+  }
+  void operator()(Args... args) {
+    if (!valid_) throw future_error(future_errc::no_state);
+    try {
+      promise_.set_value(fn_->run(args...));
+    } catch (...) {
+      promise_.set_exception(current_exception());
+    }
+  }
+  void reset() {
+    promise<R> fresh;
+    promise_ = static_cast<promise<R>&&>(fresh);
+    valid_ = true;
+  }
+  void swap(packaged_task& other) {
+    TaskBase<R, Args...>* f = fn_;
+    fn_ = other.fn_;
+    other.fn_ = f;
+    promise_.swap(other.promise_);
+    bool v = valid_;
+    valid_ = other.valid_;
+    other.valid_ = v;
+  }
+ private:
+  TaskBase<R, Args...>* fn_;
+  promise<R> promise_;
+  bool valid_;
+};
+
+template <class... Args>
+class packaged_task<void(Args...)> {
+ public:
+  packaged_task() : fn_(0), promise_(), valid_(false) {}
+  template <class F>
+  explicit packaged_task(F&& callable)
+      : fn_(0), promise_(), valid_(true) {
+    typedef typename decay<F>::type Callable;
+    fn_ = create_task(static_cast<Callable>(callable),
+                      (TaskBase<void, Args...>*)0);
+  }
+  packaged_task(packaged_task&& other)
+      : fn_(other.fn_),
+        promise_(static_cast<promise<void>&&>(other.promise_)),
+        valid_(other.valid_) {
+    other.fn_ = 0;
+    other.valid_ = false;
+  }
+  packaged_task& operator=(packaged_task&& other) {
+    if (this != &other) {
+      delete fn_;
+      fn_ = other.fn_;
+      promise_ = static_cast<promise<void>&&>(other.promise_);
+      valid_ = other.valid_;
+      other.fn_ = 0;
+      other.valid_ = false;
+    }
+    return *this;
+  }
+  packaged_task(const packaged_task&) = delete;
+  packaged_task& operator=(const packaged_task&) = delete;
+  ~packaged_task() { delete fn_; }
+  bool valid() const { return valid_; }
+  future<void> get_future() {
+    if (!valid_) throw future_error(future_errc::no_state);
+    return promise_.get_future();
+  }
+  void operator()(Args... args) {
+    if (!valid_) throw future_error(future_errc::no_state);
+    try {
+      fn_->run(args...);
+      promise_.set_value();
+    } catch (...) {
+      promise_.set_exception(current_exception());
+    }
+  }
+  void reset() {
+    promise<void> fresh;
+    promise_ = static_cast<promise<void>&&>(fresh);
+    valid_ = true;
+  }
+  void swap(packaged_task& other) {
+    TaskBase<void, Args...>* f = fn_;
+    fn_ = other.fn_;
+    other.fn_ = f;
+    promise_.swap(other.promise_);
+    bool v = valid_;
+    valid_ = other.valid_;
+    other.valid_ = v;
+  }
+ private:
+  TaskBase<void, Args...>* fn_;
+  promise<void> promise_;
+  bool valid_;
+};
+
+template <class R, class... Args>
+class packaged_task<R&(Args...)> {
+ public:
+  packaged_task() : fn_(0), promise_(), valid_(false) {}
+  template <class F>
+  explicit packaged_task(F&& callable)
+      : fn_(0), promise_(), valid_(true) {
+    typedef typename decay<F>::type Callable;
+    fn_ = create_task(static_cast<Callable>(callable),
+                      (TaskBase<R&, Args...>*)0);
+  }
+  packaged_task(packaged_task&& other)
+      : fn_(other.fn_),
+        promise_(static_cast<promise<R&>&&>(other.promise_)),
+        valid_(other.valid_) {
+    other.fn_ = 0;
+    other.valid_ = false;
+  }
+  packaged_task& operator=(packaged_task&& other) {
+    if (this != &other) {
+      delete fn_;
+      fn_ = other.fn_;
+      promise_ = static_cast<promise<R&>&&>(other.promise_);
+      valid_ = other.valid_;
+      other.fn_ = 0;
+      other.valid_ = false;
+    }
+    return *this;
+  }
+  packaged_task(const packaged_task&) = delete;
+  packaged_task& operator=(const packaged_task&) = delete;
+  ~packaged_task() { delete fn_; }
+  bool valid() const { return valid_; }
+  future<R&> get_future() {
+    if (!valid_) throw future_error(future_errc::no_state);
+    return promise_.get_future();
+  }
+  void operator()(Args... args) {
+    if (!valid_) throw future_error(future_errc::no_state);
+    try {
+      promise_.set_value(fn_->run(args...));
+    } catch (...) {
+      promise_.set_exception(current_exception());
+    }
+  }
+  void reset() {
+    promise<R&> fresh;
+    promise_ = static_cast<promise<R&>&&>(fresh);
+    valid_ = true;
+  }
+  void swap(packaged_task& other) {
+    TaskBase<R&, Args...>* f = fn_;
+    fn_ = other.fn_;
+    other.fn_ = f;
+    promise_.swap(other.promise_);
+    bool v = valid_;
+    valid_ = other.valid_;
+    other.valid_ = v;
+  }
+ private:
+  TaskBase<R&, Args...>* fn_;
+  promise<R&> promise_;
+  bool valid_;
+};
+
+template <class R>
+future<R> async(launch policy, R (*fn)()) {
+  if constexpr (is_lvalue_reference<R>::value) {
+    typedef typename remove_reference<R>::type Value;
+    __pm_future::RefCall0<Value> job(fn);
+    return future<R>(__pm_future::make_ref_state<Value>(policy, job));
+  } else {
+    __pm_future::Call0<R, R (*)()> job(fn);
+    function<R()> callable(job);
+    return future<R>(policy, callable);
+  }
+}
+
+template <class R, class A1>
+future<R> async(launch policy, R (*fn)(A1), A1 a1) {
+  __pm_future::Call1<R, R (*)(A1), A1> job(fn, a1);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class W, class A2>
+future<R> async(launch policy, R (*fn)(W&, A2),
+                reference_wrapper<W> a1, A2 a2) {
+  __pm_future::RefCall2<R, W, A2> job(fn, a1.get(), a2);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class F, class W>
+auto
+async(launch policy, reference_wrapper<F> fn, reference_wrapper<W> a1) {
+  typedef decltype(declval<F&>()(declval<W&>())) R;
+  __pm_future::CallableRef1<R, F, W> job(fn.get(), a1.get());
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class W, class A2>
+future<R> async(R (*fn)(W&, A2), reference_wrapper<W> a1, A2 a2) {
+  return async(launch::async, fn, a1, a2);
+}
+
+template <class R, class A1, class A2, class A3>
+future<R> async(launch policy, R (*fn)(A1, A2, A3), A1 a1, A2 a2, A3 a3) {
+  __pm_future::Call3<R, R (*)(A1, A2, A3), A1, A2, A3> job(fn, a1, a2, a3);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class A1, class A2, class A3, class W>
+future<R> async(launch policy, R (*fn)(A1, A2, A3),
+                reference_wrapper<W> a1, A2 a2, A3 a3) {
+  __pm_future::Call3<R, R (*)(A1, A2, A3), A1, A2, A3>
+      job(fn, a1, a2, a3);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C>
+future<R> async(launch policy, R (C::*pm)(), C* obj) {
+  __pm_future::Mem0<R, C> job(pm, obj);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C, class A1>
+future<R> async(launch policy, R (C::*pm)(A1), C* obj, A1 a1) {
+  __pm_future::Mem1<R, C, A1> job(pm, obj, a1);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C, class A1, class W>
+future<R> async(launch policy, R (C::*pm)(A1),
+                reference_wrapper<C> obj, reference_wrapper<W> a1) {
+  __pm_future::MemRef1<R, C, W> job(pm, &obj.get(), a1.get());
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C, class A1, class A2>
+future<R> async(launch policy, R (C::*pm)(A1, A2), C* obj, A1 a1, A2 a2) {
+  __pm_future::Mem2<R, C, A1, A2> job(pm, obj, a1, a2);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C, class A1, class A2, class W>
+future<R> async(launch policy, R (C::*pm)(A1, A2), C* obj,
+                reference_wrapper<W> a1, A2 a2) {
+  __pm_future::MemRef2<R, C, W, A2> job(pm, obj, a1.get(), a2);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C>
+future<R> async(launch policy, R (C::*pm)() const, const C* obj) {
+  __pm_future::ConstMem0<R, C> job(pm, obj);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C>
+future<R> async(launch policy, R (C::*pm)() const,
+                reference_wrapper<const C> obj) {
+  __pm_future::ConstMem0<R, C> job(pm, &obj.get());
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C, class A1>
+future<R> async(launch policy, R (C::*pm)(A1) const, C* obj, A1 a1) {
+  __pm_future::ConstMem1<R, C, A1> job(pm, obj, a1);
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+template <class R, class C, class A1, class W>
+future<R> async(launch policy, R (C::*pm)(A1) const,
+                reference_wrapper<C> obj, reference_wrapper<W> a1) {
+  __pm_future::ConstMemRef1<R, C, W> job(pm, &obj.get(), a1.get());
+  function<R()> callable(job);
+  return future<R>(policy, callable);
+}
+
+#if 0
+template <class R, class C>
+future<R&> async(launch policy, R C::*pm, C* obj) {
+  __pm_future::Data<R, C> job(pm, obj);
+  function<R&()> callable(job);
+  return future<R&>(policy, callable);
+}
+#endif
+
+template <class R, class C>
+future<R&> async(launch policy, R C::*pm, reference_wrapper<C> obj) {
+  __pm_future::Data<R, C> job(pm, &obj.get());
+  return future<R&>(__pm_future::make_ref_state<R>(policy, job));
+}
+
+}  // namespace std
+
+#endif

@@ -1,0 +1,64 @@
+// pmini's shipped <condition_variable> - kernel32's condition variable
+// (`InitializeConditionVariable`, `SleepConditionVariableSRW`,
+// `WakeConditionVariable`, `WakeAllConditionVariable`), which is a single
+// pointer and pairs with the SRW that `<mutex>` already holds.  The link set
+// stays `-nostdlib -lkernel32`.
+#ifndef PMINI_CONDITION_VARIABLE
+#define PMINI_CONDITION_VARIABLE
+
+#include <cstddef>
+#include <cstdint>
+#include <chrono>
+#include <mutex>
+
+extern "C" void InitializeConditionVariable(void*);
+extern "C" unsigned char SleepConditionVariableSRW(void*, void*, unsigned long,
+                                                   unsigned long);
+extern "C" void WakeConditionVariable(void*);
+extern "C" void WakeAllConditionVariable(void*);
+
+namespace std {
+
+enum class cv_status { no_timeout, timeout };
+
+class condition_variable {
+ public:
+  condition_variable() {
+    cv_ = 0;
+    InitializeConditionVariable(&cv_);
+  }
+  ~condition_variable() {}
+  condition_variable(const condition_variable&) = delete;
+  condition_variable& operator=(const condition_variable&) = delete;
+
+  void notify_one() { WakeConditionVariable(&cv_); }
+  void notify_all() { WakeAllConditionVariable(&cv_); }
+
+  // The caller holds the lock; `SleepConditionVariableSRW` releases it while
+  // waiting and holds it again on return, which is the contract `wait` promises.
+  void wait(unique_lock<mutex>& l) {
+    SleepConditionVariableSRW(&cv_, l.mutex()->raw(), 0xFFFFFFFFu, 0);
+  }
+
+  template <class Predicate>
+  void wait(unique_lock<mutex>& l, Predicate pred) {
+    while (!pred()) wait(l);
+  }
+
+  template <class Rep, class Period>
+  cv_status wait_for(unique_lock<mutex>& l,
+                     const chrono::duration<Rep, Period>& rel) {
+    long long us = (long long)chrono::duration_cast<chrono::microseconds>(rel).count();
+    if (us < 0) us = 0;
+    unsigned long ms = (unsigned long)((us + 999) / 1000);
+    unsigned char ok = SleepConditionVariableSRW(&cv_, l.mutex()->raw(), ms, 0);
+    return ok ? cv_status::no_timeout : cv_status::timeout;
+  }
+
+ private:
+  void* cv_;
+};
+
+}  // namespace std
+
+#endif

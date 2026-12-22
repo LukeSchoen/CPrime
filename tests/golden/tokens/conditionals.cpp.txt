@@ -1,0 +1,28 @@
+# 7 "tests/pp/conditionals.cpp"
+int modern = 1;
+# 19 "tests/pp/conditionals.cpp"
+int present = 1;
+# 23 "tests/pp/conditionals.cpp"
+int exact = 1;
+# 27 "tests/pp/conditionals.cpp"
+int arithmetic = 1;
+KEYWORD 7:1 int
+IDENT 7:5 modern
+PUNCT 7:12 assign =
+NUMBER 7:14 1
+PUNCT 7:15 semi ;
+KEYWORD 19:1 int
+IDENT 19:5 present
+PUNCT 19:13 assign =
+NUMBER 19:15 1
+PUNCT 19:16 semi ;
+KEYWORD 23:1 int
+IDENT 23:5 exact
+PUNCT 23:11 assign =
+NUMBER 23:13 1
+PUNCT 23:14 semi ;
+KEYWORD 27:1 int
+IDENT 27:5 arithmetic
+PUNCT 27:16 assign =
+NUMBER 27:18 1
+PUNCT 27:19 semi ;

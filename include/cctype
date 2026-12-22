@@ -1,0 +1,37 @@
+// pmini's shipped <cctype> - the character classification and case functions.
+#ifndef PMINI_CCTYPE
+#define PMINI_CCTYPE
+
+namespace std {
+extern "C" int isalpha(int);
+extern "C" int isdigit(int);
+extern "C" int isalnum(int);
+extern "C" int isblank(int);
+extern "C" int iscntrl(int);
+extern "C" int isgraph(int);
+extern "C" int isprint(int);
+extern "C" int isxdigit(int);
+extern "C" int isspace(int);
+extern "C" int isupper(int);
+extern "C" int islower(int);
+extern "C" int ispunct(int);
+extern "C" int toupper(int);
+extern "C" int tolower(int);
+}
+
+extern "C" int isalpha(int);
+extern "C" int isdigit(int);
+extern "C" int isalnum(int);
+extern "C" int isblank(int);
+extern "C" int iscntrl(int);
+extern "C" int isgraph(int);
+extern "C" int isprint(int);
+extern "C" int isxdigit(int);
+extern "C" int isspace(int);
+extern "C" int isupper(int);
+extern "C" int islower(int);
+extern "C" int ispunct(int);
+extern "C" int toupper(int);
+extern "C" int tolower(int);
+
+#endif

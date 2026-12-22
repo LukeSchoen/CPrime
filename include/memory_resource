@@ -1,0 +1,97 @@
+// pmini's shipped <memory_resource> - the `std::pmr` surface: the abstract
+// memory_resource base, the new-delete resource, the default resource and a
+// monotonic buffer resource over an upstream one.  The resource object sits at
+// namespace scope and is constructed at load time like any other
+// namespace-scope object.
+#ifndef PMINI_MEMORY_RESOURCE
+#define PMINI_MEMORY_RESOURCE
+
+#include <cstddef>
+#include <new>
+
+namespace std {
+namespace pmr {
+
+class memory_resource {
+ public:
+  virtual ~memory_resource() {}
+  void* allocate(size_t bytes, size_t align = 16) { return do_allocate(bytes, align); }
+  void deallocate(void* p, size_t bytes, size_t align = 16) {
+    do_deallocate(p, bytes, align);
+  }
+  bool is_equal(const memory_resource& other) const { return do_is_equal(other); }
+
+ protected:
+  virtual void* do_allocate(size_t bytes, size_t align) = 0;
+  virtual void do_deallocate(void* p, size_t bytes, size_t align) = 0;
+  virtual bool do_is_equal(const memory_resource& other) const = 0;
+};
+
+class new_delete_resource_t : public memory_resource {
+ protected:
+  virtual void* do_allocate(size_t bytes, size_t) { return operator new(bytes); }
+  virtual void do_deallocate(void* p, size_t, size_t) { operator delete(p); }
+  virtual bool do_is_equal(const memory_resource& other) const { return this == &other; }
+};
+
+static new_delete_resource_t pm_new_delete_resource_obj;
+
+inline memory_resource* new_delete_resource() { return &pm_new_delete_resource_obj; }
+inline memory_resource* get_default_resource() { return new_delete_resource(); }
+
+class monotonic_buffer_resource : public memory_resource {
+ public:
+  explicit monotonic_buffer_resource(memory_resource* upstream = 0)
+      : upstream_(upstream ? upstream : new_delete_resource()) {}
+  memory_resource* upstream_resource() const { return upstream_; }
+
+ protected:
+  virtual void* do_allocate(size_t bytes, size_t align) {
+    return upstream_->allocate(bytes, align);
+  }
+  virtual void do_deallocate(void*, size_t, size_t) {}
+  virtual bool do_is_equal(const memory_resource& other) const { return this == &other; }
+
+ private:
+  memory_resource* upstream_;
+};
+
+template <class T>
+class polymorphic_allocator {
+ public:
+  typedef T value_type;
+
+  polymorphic_allocator() : resource_(get_default_resource()) {}
+  explicit polymorphic_allocator(memory_resource* resource)
+      : resource_(resource ? resource : get_default_resource()) {}
+  template <class U>
+  polymorphic_allocator(const polymorphic_allocator<U>& other)
+      : resource_(other.resource()) {}
+
+  T* allocate(size_t n) {
+    return (T*)resource_->allocate(n * sizeof(T), alignof(T));
+  }
+  void deallocate(T* p, size_t n) {
+    resource_->deallocate(p, n * sizeof(T), alignof(T));
+  }
+  memory_resource* resource() const { return resource_; }
+
+ private:
+  memory_resource* resource_;
+};
+
+template <class T, class U>
+bool operator==(const polymorphic_allocator<T>& a,
+                const polymorphic_allocator<U>& b) {
+  return a.resource() == b.resource();
+}
+template <class T, class U>
+bool operator!=(const polymorphic_allocator<T>& a,
+                const polymorphic_allocator<U>& b) {
+  return !(a == b);
+}
+
+}  // namespace pmr
+}  // namespace std
+
+#endif

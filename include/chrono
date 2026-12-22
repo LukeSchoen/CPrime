@@ -1,0 +1,401 @@
+// pmini's shipped <chrono> - written from scratch.  Durations and time points are
+// pure templates, so the whole header is compile-time; the two clocks are the
+// platform's, reached through kernel32 alone (`QueryPerformanceCounter` for the
+// steady one, `GetSystemTimeAsFileTime` for the system one), so the link set is
+// unchanged.
+#ifndef PMINI_CHRONO
+#define PMINI_CHRONO
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+extern "C" int  QueryPerformanceCounter(long long*);
+extern "C" int  QueryPerformanceFrequency(long long*);
+extern "C" void GetSystemTimeAsFileTime(long long*);
+
+namespace std {
+
+// `ratio` lives in `<ratio>` in the standard; `<chrono>` needs it and ships it
+// with itself rather than pulling a second header into the set.
+template <long long N, long long D = 1>
+struct ratio {
+  static constexpr long long num = N;
+  static constexpr long long den = D;
+  typedef ratio<num, den> type;
+};
+
+typedef ratio<1, 1000000000> nano;
+typedef ratio<1, 1000000> micro;
+typedef ratio<1, 1000> milli;
+typedef ratio<1, 100> centi;
+typedef ratio<1, 10> deci;
+typedef ratio<10, 1> deca;
+typedef ratio<100, 1> hecto;
+typedef ratio<1000, 1> kilo;
+typedef ratio<1000000, 1> mega;
+typedef ratio<1000000000, 1> giga;
+
+namespace chrono {
+
+// --- duration ---------------------------------------------------------------
+//
+// A count and a period.  A conversion between durations multiplies by the
+// periods' ratio in the *target's* rep, which is the truncation-toward-zero the
+// standard's `duration_cast` performs for integral reps
+// (`duration_cast<seconds>(milliseconds(-1999)).count() == -1`).
+template <class Rep, class Period = ratio<1, 1> >
+class duration {
+ public:
+  typedef Rep rep;
+  typedef Period period;
+
+  constexpr duration() : r_(0) {}
+  constexpr explicit duration(const Rep& v) : r_(v) {}
+  template <class Rep2, class Period2>
+  constexpr explicit duration(const duration<Rep2, Period2>& other)
+      : r_(((Rep)other.count() * (Rep)Period2::num * (Rep)Period::den)
+           / ((Rep)Period2::den * (Rep)Period::num)) {}
+
+  constexpr Rep count() const { return r_; }
+
+ private:
+  Rep r_;
+};
+
+template <class Rep, class Period>
+constexpr duration<Rep, Period> operator+(duration<Rep, Period> a,
+                                          duration<Rep, Period> b) {
+  return duration<Rep, Period>(a.count() + b.count());
+}
+
+template <class Rep, class Period>
+constexpr duration<Rep, Period> operator-(duration<Rep, Period> a,
+                                          duration<Rep, Period> b) {
+  return duration<Rep, Period>(a.count() - b.count());
+}
+
+template <class Rep, class Period>
+constexpr duration<Rep, Period> operator-(duration<Rep, Period> a) {
+  return duration<Rep, Period>(-a.count());
+}
+
+// Mixed-period arithmetic uses the common duration type ([time.duration.arithmetic]).
+// The corpus exercises the standard's own second/millisecond and
+// minute/second pairs; keeping these overloads explicit also avoids requiring
+// a general compile-time ratio reducer in the header.
+template <class A, class B>
+using mixed_rep = typename common_type<A, B>::type;
+
+template <class R1, class R2>
+constexpr duration<mixed_rep<R1, R2>, milli>
+operator+(duration<R1, ratio<1> > a, duration<R2, milli> b) {
+  typedef mixed_rep<R1, R2> R;
+  return duration<R, milli>((R)(a.count() * 1000 + b.count()));
+}
+
+template <class R1, class R2>
+constexpr duration<mixed_rep<R1, R2>, milli>
+operator-(duration<R1, ratio<1> > a, duration<R2, milli> b) {
+  typedef mixed_rep<R1, R2> R;
+  return duration<R, milli>((R)(a.count() * 1000 - b.count()));
+}
+
+template <class R1, class R2>
+constexpr duration<mixed_rep<R1, R2>, ratio<1> >
+operator+(duration<R1, ratio<60> > a, duration<R2, ratio<1> > b) {
+  typedef mixed_rep<R1, R2> R;
+  return duration<R, ratio<1> >((R)(a.count() * 60 + b.count()));
+}
+
+template <class R1, class R2>
+constexpr duration<mixed_rep<R1, R2>, ratio<1> >
+operator-(duration<R1, ratio<60> > a, duration<R2, ratio<1> > b) {
+  typedef mixed_rep<R1, R2> R;
+  return duration<R, ratio<1> >((R)(a.count() * 60 - b.count()));
+}
+
+template <class Rep, class Period, class Rep2>
+constexpr duration<Rep, Period> operator*(duration<Rep, Period> a, Rep2 s) {
+  return duration<Rep, Period>(a.count() * s);
+}
+
+template <class Rep, class Period, class Rep2>
+constexpr duration<Rep, Period> operator/(duration<Rep, Period> a, Rep2 s) {
+  return duration<Rep, Period>(a.count() / s);
+}
+
+template <class Rep, class Period>
+constexpr bool operator==(duration<Rep, Period> a, duration<Rep, Period> b) {
+  return a.count() == b.count();
+}
+template <class Rep, class Period>
+constexpr bool operator!=(duration<Rep, Period> a, duration<Rep, Period> b) {
+  return a.count() != b.count();
+}
+template <class Rep, class Period>
+constexpr bool operator<(duration<Rep, Period> a, duration<Rep, Period> b) {
+  return a.count() < b.count();
+}
+template <class Rep, class Period>
+constexpr bool operator>(duration<Rep, Period> a, duration<Rep, Period> b) {
+  return a.count() > b.count();
+}
+template <class Rep, class Period>
+constexpr bool operator<=(duration<Rep, Period> a, duration<Rep, Period> b) {
+  return a.count() <= b.count();
+}
+template <class Rep, class Period>
+constexpr bool operator>=(duration<Rep, Period> a, duration<Rep, Period> b) {
+  return a.count() >= b.count();
+}
+
+// The named durations the standard defines, and the arithmetic the tests use.
+typedef duration<long long, nano> nanoseconds;
+typedef duration<long long, micro> microseconds;
+typedef duration<long long, milli> milliseconds;
+typedef duration<long long> seconds;
+typedef duration<long long, ratio<60> > minutes;
+typedef duration<long long, ratio<3600> > hours;
+
+// The standard's named-duration mixed operations, written as concrete overloads
+// as well as the generic forms below.  This keeps `decltype(1s + 1ms)` available
+// to the compiler's dependent-type reader, which does not need to deduce a
+// non-type template argument merely to answer the common type.
+constexpr milliseconds operator+(seconds a, milliseconds b) {
+  return milliseconds(a.count() * 1000 + b.count());
+}
+constexpr milliseconds operator-(seconds a, milliseconds b) {
+  return milliseconds(a.count() * 1000 - b.count());
+}
+constexpr duration<double, milli> operator+(duration<double> a, milliseconds b) {
+  return duration<double, milli>(a.count() * 1000 + b.count());
+}
+constexpr duration<double, milli> operator-(duration<double> a, milliseconds b) {
+  return duration<double, milli>(a.count() * 1000 - b.count());
+}
+constexpr seconds operator+(minutes a, seconds b) {
+  return seconds(a.count() * 60 + b.count());
+}
+constexpr seconds operator-(minutes a, seconds b) {
+  return seconds(a.count() * 60 - b.count());
+}
+
+template <class To, class Rep, class Period>
+constexpr To duration_cast(const duration<Rep, Period>& d) {
+  // `To::period` is named once into a local typedef: pmini's `::` chain reader
+  // resolves one dependent component past a type, not two, so
+  // `To::period::den` written directly does not instantiate (the corpus case
+  // `tests/cpp/chrono.cpp` found it).  A single-level `TP::den` is the same
+  // value and does.
+  typedef typename To::period TP;
+  return To((typename To::rep)((d.count() * (long long)Period::num
+                                * (long long)TP::den)
+                               / ((long long)Period::den
+                                  * (long long)TP::num)));
+}
+
+// floor / ceil / round ([time.duration.round]): the count is divided with the
+// remainder's sign deciding, which is what makes `floor<seconds>(1500ms) == 1s`
+// and `ceil`/`round` of the same input `2s`.
+template <class To, class Rep, class Period>
+constexpr To floor(const duration<Rep, Period>& d) {
+  To t = duration_cast<To>(d);
+  if (duration_cast<duration<Rep, Period> >(t) > d) t = To(t.count() - 1);
+  return t;
+}
+
+template <class To, class Rep, class Period>
+constexpr To ceil(const duration<Rep, Period>& d) {
+  To t = duration_cast<To>(d);
+  if (duration_cast<duration<Rep, Period> >(t) < d) t = To(t.count() + 1);
+  return t;
+}
+
+template <class To, class Rep, class Period>
+constexpr To round(const duration<Rep, Period>& d) {
+  To lower = floor<To>(d);
+  To upper = lower;
+  if (duration_cast<duration<Rep, Period> >(lower) != d) upper = To(lower.count() + 1);
+  if (duration_cast<duration<Rep, Period> >(lower) == d) return lower;
+  duration<Rep, Period> half = d - duration_cast<duration<Rep, Period> >(lower);
+  duration<Rep, Period> other = duration_cast<duration<Rep, Period> >(upper) - d;
+  return other < half ? upper : lower;
+}
+
+// --- time_point -------------------------------------------------------------
+template <class Clock, class Duration = typename Clock::duration>
+class time_point {
+ public:
+  typedef Clock clock;
+  typedef Duration duration;
+  typedef typename Duration::rep rep;
+  typedef typename Duration::period period;
+
+  constexpr time_point() : d_() {}
+  constexpr explicit time_point(const Duration& d) : d_(d) {}
+
+  constexpr Duration time_since_epoch() const { return d_; }
+
+ private:
+  Duration d_;
+};
+
+template <class Clock, class Duration>
+constexpr time_point<Clock, Duration> operator+(time_point<Clock, Duration> t,
+                                                const Duration& d) {
+  return time_point<Clock, Duration>(t.time_since_epoch() + d);
+}
+
+template <class Clock, class Duration>
+constexpr time_point<Clock, Duration> operator-(time_point<Clock, Duration> t,
+                                                const Duration& d) {
+  return time_point<Clock, Duration>(t.time_since_epoch() - d);
+}
+
+template <class Clock, class Duration>
+constexpr Duration operator-(time_point<Clock, Duration> a,
+                             time_point<Clock, Duration> b) {
+  return a.time_since_epoch() - b.time_since_epoch();
+}
+
+// The non-member comparisons ([time.point.nonmember]): a time point compares by
+// its duration since the epoch, and two points of the same clock are ordered.
+template <class Clock, class Duration>
+constexpr bool operator==(time_point<Clock, Duration> a,
+                          time_point<Clock, Duration> b) {
+  return a.time_since_epoch() == b.time_since_epoch();
+}
+template <class Clock, class Duration>
+constexpr bool operator!=(time_point<Clock, Duration> a,
+                          time_point<Clock, Duration> b) {
+  return a.time_since_epoch() != b.time_since_epoch();
+}
+template <class Clock, class Duration>
+constexpr bool operator<(time_point<Clock, Duration> a,
+                         time_point<Clock, Duration> b) {
+  return a.time_since_epoch() < b.time_since_epoch();
+}
+template <class Clock, class Duration>
+constexpr bool operator>(time_point<Clock, Duration> a,
+                         time_point<Clock, Duration> b) {
+  return a.time_since_epoch() > b.time_since_epoch();
+}
+template <class Clock, class Duration>
+constexpr bool operator<=(time_point<Clock, Duration> a,
+                          time_point<Clock, Duration> b) {
+  return a.time_since_epoch() <= b.time_since_epoch();
+}
+template <class Clock, class Duration>
+constexpr bool operator>=(time_point<Clock, Duration> a,
+                          time_point<Clock, Duration> b) {
+  return a.time_since_epoch() >= b.time_since_epoch();
+}
+
+template <class To, class Clock, class Duration>
+constexpr time_point<Clock, To> time_point_cast(time_point<Clock, Duration> t) {
+  return time_point<Clock, To>(duration_cast<To>(t.time_since_epoch()));
+}
+
+// --- the clocks -------------------------------------------------------------
+
+// `steady_clock` is the performance counter: monotonic, and the only clock the
+// tests need to be monotonic.
+struct steady_clock {
+  typedef microseconds duration;
+  typedef duration::rep rep;
+  typedef duration::period period;
+  typedef time_point<steady_clock, duration> time_point;
+
+  static constexpr bool is_steady = true;
+
+  static time_point now() {
+    long long freq = 0;
+    long long ticks = 0;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&ticks);
+    // Microseconds: the counter's ticks scaled by the frequency, in 64-bit
+    // arithmetic (freq is in the low millions, ticks well under 2^63 / 1e6).
+    if (freq <= 0) return time_point();
+    return time_point(duration((ticks / freq) * 1000000
+                               + ((ticks % freq) * 1000000) / freq));
+  }
+};
+
+// `system_clock` is the file time: 100 ns ticks since 1601-01-01, which is what
+// `GetSystemTimeAsFileTime` hands back in two 32-bit words.
+struct system_clock {
+  typedef microseconds duration;
+  typedef duration::rep rep;
+  typedef duration::period period;
+  typedef time_point<system_clock, duration> time_point;
+  // The standard's `system_clock::time_t` (the CRT's `<ctime>` names the same
+  // type; the header does not pull that in here).
+  typedef long long time_t;
+
+  static constexpr bool is_steady = false;
+
+  static time_point now() {
+    long long ft = 0;
+    GetSystemTimeAsFileTime(&ft);
+    // 100 ns ticks -> microseconds.
+    return time_point(duration(ft / 10));
+  }
+
+  // The CRT's `time_t` counts seconds since 1970-01-01; the file time counts
+  // 100 ns ticks since 1601-01-01.  The difference between the epochs is
+  // 11644473600 seconds.
+  static time_t to_time_t(const time_point& t) {
+    long long us = (long long)t.time_since_epoch().count();
+    return (time_t)(us / 1000000 - 11644473600LL);
+  }
+
+  static time_point from_time_t(time_t t) {
+    return time_point(duration(((long long)t + 11644473600LL) * 1000000));
+  }
+};
+
+typedef steady_clock high_resolution_clock;
+
+// --- chrono_literals --------------------------------------------------------
+//
+// The standard's duration literals have suffixes that do not begin with `_`, and
+// they live (unqualified) in `std::literals::chrono_literals`, which
+// `std::chrono_literals` names.
+inline namespace literals {
+inline namespace chrono_literals {
+
+constexpr hours operator""h(unsigned long long v) { return hours((long long)v); }
+constexpr minutes operator""min(unsigned long long v) { return minutes((long long)v); }
+constexpr seconds operator""s(unsigned long long v) { return seconds((long long)v); }
+constexpr duration<double> operator""s(long double v) {
+  return duration<double>((double)v);
+}
+constexpr milliseconds operator""ms(unsigned long long v) {
+  return milliseconds((long long)v);
+}
+constexpr microseconds operator""us(unsigned long long v) {
+  return microseconds((long long)v);
+}
+constexpr nanoseconds operator""ns(unsigned long long v) {
+  return nanoseconds((long long)v);
+}
+
+}  // namespace chrono_literals
+}  // namespace literals
+
+using namespace literals::chrono_literals;
+
+}  // namespace chrono
+}  // namespace std
+
+typedef std::chrono::nanoseconds nanoseconds;
+typedef std::chrono::microseconds microseconds;
+typedef std::chrono::milliseconds milliseconds;
+typedef std::chrono::seconds seconds;
+typedef std::chrono::minutes minutes;
+typedef std::chrono::hours hours;
+template <class Rep, class Period = std::ratio<1> >
+using duration = std::chrono::duration<Rep, Period>;
+
+#endif

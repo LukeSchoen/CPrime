@@ -1,0 +1,32 @@
+// <cwctype> - the wide-character classifications the C library publishes.  The
+// answers are the ASCII ranges, which is what the corpus exercises and what a
+// `wchar_t` code point below 128 means on this target.
+#ifndef PMINI_CWCTYPE
+#define PMINI_CWCTYPE
+
+namespace std {
+typedef unsigned int wint_t;
+typedef unsigned int wctrans_t;
+typedef unsigned int wctype_t;
+
+inline int iswalpha(wint_t c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+inline int iswdigit(wint_t c) { return c >= '0' && c <= '9'; }
+inline int iswalnum(wint_t c) { return iswalpha(c) || iswdigit(c); }
+inline int iswupper(wint_t c) { return c >= 'A' && c <= 'Z'; }
+inline int iswlower(wint_t c) { return c >= 'a' && c <= 'z'; }
+inline int iswspace(wint_t c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+inline int iswblank(wint_t c) { return c == ' ' || c == '\t'; }
+inline int iswpunct(wint_t c) {
+  return c > 32 && c < 127 && !iswalnum(c);
+}
+inline int iswprint(wint_t c) { return c >= 32 && c < 127; }
+inline int iswgraph(wint_t c) { return c > 32 && c < 127; }
+inline int iswcntrl(wint_t c) { return c < 32 || c == 127; }
+inline int iswxdigit(wint_t c) { return iswdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+inline wint_t towlower(wint_t c) { return iswupper(c) ? (wint_t)(c - 'A' + 'a') : c; }
+inline wint_t towupper(wint_t c) { return iswlower(c) ? (wint_t)(c - 'a' + 'A') : c; }
+}  // namespace std
+
+#endif

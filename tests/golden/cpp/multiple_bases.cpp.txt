@@ -1,0 +1,15 @@
+exit: 0
+--- output ---
+sizes 4 4 4 16
+fields 1 2 3 4
+offsets 4 8 12
+convert 1 1 2 3
+through bases 20 21 4
+mixed 24 9 7 12
+mixed offsets 8 16 20
+mixed convert 1 1 7 9
+vptr first 16 11 12
+two polys 40 16 1 203
+own call 1 203
+heap 41 9
+live 6

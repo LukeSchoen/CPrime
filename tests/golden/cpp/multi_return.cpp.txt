@@ -1,0 +1,4 @@
+exit: 0
+--- output ---
+7 1 1
+copies=4 live=1

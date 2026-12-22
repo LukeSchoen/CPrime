@@ -1,0 +1,755 @@
+// pmini's <regex>: a backtracking ECMAScript-pattern engine over a compact
+// arena of pattern nodes.  It covers literals, escapes, classes, groups,
+// alternation, greedy quantifiers and the match/search flags the runtime uses.
+#ifndef PMINI_REGEX
+#define PMINI_REGEX
+
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+
+namespace std {
+
+namespace regex_constants {
+enum syntax_option_type {
+  icase = 1, nosubs = 2, optimize = 4, collate = 8,
+  ECMAScript = 16, basic = 32, extended = 64, awk = 128, grep = 256,
+  egrep = 512
+};
+enum match_flag_type {
+  match_default = 0, match_not_bol = 1, match_not_eol = 2,
+  match_not_bow = 4, match_not_eow = 8, match_any = 16,
+  match_not_null = 32, match_continuous = 64, match_prev_avail = 128
+};
+}
+
+class regex_error : public runtime_error {
+ public:
+  explicit regex_error(regex_constants::syntax_option_type code)
+      : runtime_error("regex error"), code_(code) {}
+  regex_constants::syntax_option_type code() const { return code_; }
+ private:
+  regex_constants::syntax_option_type code_;
+};
+
+namespace __pm_regex {
+
+enum {
+  RX_EMPTY = 0, RX_CHAR, RX_ANY, RX_CLASS, RX_BOL, RX_EOL,
+  RX_SEQ, RX_ALT, RX_GROUP, RX_REPEAT
+};
+
+struct Range {
+  unsigned lo, hi;
+};
+
+struct Node {
+  int type;
+  int next;
+  int child;
+  int branch[8];
+  int nbranch;
+  int group;
+  int min;
+  int max;
+  int negate;
+  int nranges;
+  Range ranges[24];
+  unsigned ch;
+};
+
+struct Caps {
+  int start[8];
+  int end[8];
+  Caps() {
+    for (int i = 0; i < 8; ++i) { start[i] = -1; end[i] = -1; }
+  }
+  Caps(const Caps& other) {
+    for (int i = 0; i < 8; ++i) { start[i] = other.start[i]; end[i] = other.end[i]; }
+  }
+  Caps& operator=(const Caps& other) {
+    for (int i = 0; i < 8; ++i) { start[i] = other.start[i]; end[i] = other.end[i]; }
+    return *this;
+  }
+};
+
+inline void copy_caps(Caps& to, const Caps& from) {
+  for (int i = 0; i < 8; ++i) {
+    to.start[i] = from.start[i];
+    to.end[i] = from.end[i];
+  }
+}
+
+struct State {
+  int pos;
+  Caps caps;
+  State() : pos(0), caps() {}
+  State(const State& other) : pos(other.pos), caps(other.caps) {}
+  State& operator=(const State& other) {
+    pos = other.pos;
+    caps = other.caps;
+    return *this;
+  }
+};
+
+struct Outcomes {
+  int n;
+  State value[24];
+};
+
+template <class CharT>
+class Compiler {
+ public:
+  Compiler(const CharT* pattern, size_t length, bool insensitive)
+      : p_(pattern), n_(length), at_(0), regex_flags_(0), insensitive_(insensitive),
+        node_count_(0), group_count_(1), bad_(0) {
+    for (int i = 0; i < 512; ++i) nodes_[i].type = RX_EMPTY;
+  }
+
+  int compile() {
+    int root = parse_alt(true);
+    if (at_ != n_) bad_ = 1;
+    return bad_ ? -1 : root;
+  }
+  const Node* nodes() const { return nodes_; }
+  int groups() const { return group_count_; }
+
+ private:
+  int peek() const { return at_ < n_ ? (int)p_[at_] : -1; }
+  unsigned code(int i) const { return i < 0 ? 0 : (unsigned)p_[i]; }
+  int alloc() {
+    if (node_count_ >= 512) { bad_ = 1; return -1; }
+    int index = node_count_++;
+    Node& node = nodes_[index];
+    node.type = RX_EMPTY;
+    node.next = -1;
+    node.child = -1;
+    node.nbranch = 0;
+    node.group = 0;
+    node.min = node.max = 1;
+    node.negate = 0;
+    node.nranges = 0;
+    node.ch = 0;
+    return index;
+  }
+  int literal(unsigned c) {
+    int index = alloc();
+    nodes_[index].type = RX_CHAR;
+    nodes_[index].ch = c;
+    return index;
+  }
+  int parse_alt(bool top) {
+    int alt = alloc();
+    nodes_[alt].type = RX_ALT;
+    int branch = parse_seq(top);
+    nodes_[alt].branch[nodes_[alt].nbranch++] = branch;
+    while (peek() == '|') {
+      ++at_;
+      int next = parse_seq(top);
+      if (nodes_[alt].nbranch < 8) nodes_[alt].branch[nodes_[alt].nbranch++] = next;
+      else bad_ = 1;
+    }
+    return alt;
+  }
+  int parse_seq(bool top) {
+    int head = -1, tail = -1;
+    while (at_ < n_) {
+      int c = peek();
+      if (c == '|' || (c == ')' && !top)) break;
+      int atom = parse_atom();
+      if (atom < 0) break;
+      int quant = quantifier();
+      if (quant >= 0) {
+        nodes_[quant].child = atom;
+        atom = quant;
+      }
+      if (head < 0) head = atom;
+      else nodes_[tail].next = atom;
+      tail = atom;
+      while (nodes_[tail].next >= 0) tail = nodes_[tail].next;
+    }
+    return head;
+  }
+  int parse_atom() {
+    if (at_ >= n_) return -1;
+    unsigned c = code(at_++);
+    if (c == '.') { int k = alloc(); nodes_[k].type = RX_ANY; return k; }
+    if (c == '^') { int k = alloc(); nodes_[k].type = RX_BOL; return k; }
+    if (c == '$') { int k = alloc(); nodes_[k].type = RX_EOL; return k; }
+    if (c == '\\') {
+      unsigned e = at_ < n_ ? code(at_++) : 0;
+      return escaped(e);
+    }
+    if (c == '[') return char_class();
+    if (c == '(') {
+      int group = 0;
+      if (peek() == '?') {
+        ++at_;
+        if (peek() == ':') ++at_;
+        else bad_ = 1;
+      } else {
+        if (group_count_ < 7) {
+          group = group_count_++;
+        } else {
+          group = 0;
+        }
+      }
+      int child = parse_alt(false);
+      if (peek() != ')') bad_ = 1;
+      else ++at_;
+      int node = alloc();
+      nodes_[node].type = RX_GROUP;
+      nodes_[node].child = child;
+      nodes_[node].group = group;
+      return node;
+    }
+    return literal(c);
+  }
+  int escaped(unsigned e) {
+    if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
+      int node = alloc();
+      nodes_[node].type = RX_CLASS;
+      nodes_[node].negate = (e == 'D' || e == 'W' || e == 'S');
+      unsigned base = (e == 'w' || e == 'W') ? 'w' : (e == 's' || e == 'S') ? 's' : 'd';
+      add_escape_class(nodes_[node], base);
+      return node;
+    }
+    if (e == 'n') return literal('\n');
+    if (e == 'r') return literal('\r');
+    if (e == 't') return literal('\t');
+    return literal(e);
+  }
+  void add_range(Node& node, unsigned lo, unsigned hi) {
+    if (node.nranges < 24) { node.ranges[node.nranges].lo = lo; node.ranges[node.nranges].hi = hi; node.nranges++; }
+  }
+  void add_escape_class(Node& node, unsigned kind) {
+    if (kind == 'd') add_range(node, '0', '9');
+    else if (kind == 'w') {
+      add_range(node, '0', '9'); add_range(node, 'A', 'Z');
+      add_range(node, 'a', 'z'); add_range(node, '_', '_');
+    } else {
+      add_range(node, ' ', ' '); add_range(node, '\t', '\t');
+      add_range(node, '\n', '\n'); add_range(node, '\r', '\r');
+      add_range(node, '\v', '\v'); add_range(node, '\f', '\f');
+    }
+  }
+  int char_class() {
+    int node = alloc();
+    nodes_[node].type = RX_CLASS;
+    if (peek() == '^') { nodes_[node].negate = 1; ++at_; }
+    if (at_ < n_ && code(at_) == ']') { add_range(nodes_[node], ']', ']'); ++at_; }
+    while (at_ < n_) {
+      if (code(at_) == ']') { ++at_; return node; }
+      unsigned lo = code(at_++);
+      if (lo == '\\' && at_ < n_) {
+        unsigned e = code(at_++);
+        if (e == 'd' || e == 'w' || e == 's') add_escape_class(nodes_[node], e);
+        else add_range(nodes_[node], e, e);
+        continue;
+      }
+      unsigned hi = lo;
+      if (peek() == '-' && at_ + 1 < n_ && code(at_ + 1) != ']') {
+        ++at_; hi = code(at_++);
+      }
+      add_range(nodes_[node], lo, hi);
+    }
+    bad_ = 1;
+    return node;
+  }
+  int quantifier() {
+    int mn = 1, mx = 1;
+    if (peek() == '*') { mn = 0; mx = 1000000; ++at_; }
+    else if (peek() == '+') { mn = 1; mx = 1000000; ++at_; }
+    else if (peek() == '?') { mn = 0; mx = 1; ++at_; }
+    else if (peek() == '{') {
+      size_t save = at_++;
+      int a = 0, b = 0; bool have = false;
+      while (at_ < n_ && code(at_) >= '0' && code(at_) <= '9') { have = true; a = a * 10 + (int)(code(at_++) - '0'); }
+      if (!have) { at_ = save; return -1; }
+      b = a;
+      if (peek() == ',') {
+        ++at_;
+        if (peek() >= '0' && peek() <= '9') { b = 0; while (peek() >= '0' && peek() <= '9') b = b * 10 + (int)(code(at_++) - '0'); }
+        else b = 1000000;
+      }
+      if (peek() != '}') { at_ = save; return -1; }
+      ++at_; mn = a; mx = b;
+    } else return -1;
+    if (peek() == '?') ++at_;          // non-greedy: this engine enumerates both
+    int node = alloc();
+    nodes_[node].type = RX_REPEAT;
+    nodes_[node].min = mn;
+    nodes_[node].max = mx;
+    return node;
+  }
+
+  Node nodes_[512];
+  const CharT* p_;
+  size_t n_;
+  size_t at_;
+  int regex_flags_;
+  bool insensitive_;
+  int node_count_;
+  int group_count_;
+  int bad_;
+};
+
+template <class CharT>
+inline bool equal_char(CharT a, CharT b, bool icase) {
+  if (!icase) return a == b;
+  if (a >= 'A' && a <= 'Z') a = (CharT)(a - 'A' + 'a');
+  if (b >= 'A' && b <= 'Z') b = (CharT)(b - 'A' + 'a');
+  return a == b;
+}
+
+template <class CharT>
+class Matcher {
+ public:
+  Matcher(const Node* nodes, const CharT* text, int length, bool icase)
+      : nodes_(nodes), text_(text), n_(length), icase_(icase) {}
+
+  int find(int root, int start, Caps& caps, bool continuous) {
+    for (int pos = start; pos <= n_; ++pos) {
+      Caps trial; copy_caps(trial, caps);
+      trial.start[0] = pos;
+      trial.end[0] = pos;
+      Outcomes outcomes;
+      outcomes.n = 0;
+      expand(root, pos, trial, outcomes, 0);
+      int best = -1;
+      for (int i = 0; i < outcomes.n; ++i) {
+        if (outcomes.value[i].pos > best) {
+          best = outcomes.value[i].pos;
+          copy_caps(caps, outcomes.value[i].caps);
+          caps.start[0] = pos;
+          caps.end[0] = best;
+        }
+      }
+      if (best >= 0) return best;
+      if (continuous) break;
+    }
+    return -1;
+  }
+
+ private:
+  void add(Outcomes& out, const State& state) {
+    if (out.n < 128) out.value[out.n++] = state;
+  }
+  void expand(int start, int pos, const Caps& caps, Outcomes& out, int depth) {
+    if (depth > 256) return;
+    if (start < 0) { State s; s.pos = pos; copy_caps(s.caps, caps); add(out, s); return; }
+    const Node& node = nodes_[start];
+    if (node.type == RX_CHAR) {
+      if (pos < n_ && equal_char(text_[pos], (CharT)node.ch, icase_)) {
+        Caps c; copy_caps(c, caps); expand(node.next, pos + 1, c, out, depth + 1);
+      }
+      return;
+    }
+    if (node.type == RX_ANY) {
+      if (pos < n_) { Caps c; copy_caps(c, caps); expand(node.next, pos + 1, c, out, depth + 1); }
+      return;
+    }
+    if (node.type == RX_CLASS) {
+      if (pos < n_ && class_match(node, text_[pos])) {
+        Caps c; copy_caps(c, caps); expand(node.next, pos + 1, c, out, depth + 1);
+      }
+      return;
+    }
+    if (node.type == RX_BOL) {
+      if (pos == 0) { Caps c; copy_caps(c, caps); expand(node.next, pos, c, out, depth + 1); }
+      return;
+    }
+    if (node.type == RX_EOL) {
+      if (pos == n_) { Caps c; copy_caps(c, caps); expand(node.next, pos, c, out, depth + 1); }
+      return;
+    }
+    if (node.type == RX_ALT) {
+      for (int i = 0; i < node.nbranch; ++i) {
+        Outcomes branch;
+        branch.n = 0;
+        expand(node.branch[i], pos, caps, branch, depth + 1);
+        for (int j = 0; j < branch.n; ++j) expand(node.next, branch.value[j].pos, branch.value[j].caps, out, depth + 1);
+      }
+      return;
+    }
+    if (node.type == RX_GROUP) {
+      Outcomes group;
+      group.n = 0;
+      expand(node.child, pos, caps, group, depth + 1);
+      for (int i = 0; i < group.n; ++i) {
+        Caps c; copy_caps(c, group.value[i].caps);
+        if (node.group > 0 && node.group < 8) {
+          c.start[node.group] = pos;
+          c.end[node.group] = group.value[i].pos;
+        }
+        expand(node.next, group.value[i].pos, c, out, depth + 1);
+      }
+      return;
+    }
+    if (node.type == RX_REPEAT) {
+      Outcomes current;
+      current.n = 1;
+      current.value[0].pos = pos;
+      copy_caps(current.value[0].caps, caps);
+      for (int count = 0; count <= node.max && count < 256; ++count) {
+        if (count >= node.min) {
+          for (int i = 0; i < current.n; ++i)
+            expand(node.next, current.value[i].pos, current.value[i].caps, out, depth + 1);
+        }
+        if (count == node.max) break;
+        Outcomes next;
+        next.n = 0;
+        for (int i = 0; i < current.n; ++i) {
+          Outcomes once;
+          once.n = 0;
+          expand(node.child, current.value[i].pos, current.value[i].caps, once, depth + 1);
+          for (int j = 0; j < once.n; ++j) {
+            if (once.value[j].pos == current.value[i].pos) continue;
+            add(next, once.value[j]);
+          }
+        }
+        if (!next.n) break;
+        current = next;
+      }
+      return;
+    }
+    if (node.type == RX_EMPTY) {
+      Caps c; copy_caps(c, caps); expand(node.next, pos, c, out, depth + 1);
+    }
+  }
+  bool class_match(const Node& node, CharT value) const {
+    unsigned v = (unsigned)value;
+    if (icase_ && v >= 'A' && v <= 'Z') v = v - 'A' + 'a';
+    bool hit = false;
+    for (int i = 0; i < node.nranges; ++i) {
+      unsigned lo = node.ranges[i].lo, hi = node.ranges[i].hi;
+      if (icase_ && lo >= 'A' && lo <= 'Z') lo = lo - 'A' + 'a';
+      if (icase_ && hi >= 'A' && hi <= 'Z') hi = hi - 'A' + 'a';
+      if (v >= lo && v <= hi) { hit = true; break; }
+    }
+    return node.negate ? !hit : hit;
+  }
+
+  const Node* nodes_;
+  const CharT* text_;
+  int n_;
+  bool icase_;
+};
+
+}  // namespace __pm_regex
+
+template <class CharT>
+class basic_regex {
+ public:
+  typedef CharT value_type;
+  enum { icase = 1, nosubs = 2, optimize = 4 };
+
+  basic_regex() : pattern_(0), length_(0), flags_(regex_constants::ECMAScript), root_(-1), groups_(1), valid_(1) {}
+  explicit basic_regex(const CharT* pattern,
+                       regex_constants::syntax_option_type flags =
+                           regex_constants::ECMAScript)
+      : pattern_(pattern), length_(pattern ? char_traits<CharT>::length(pattern) : 0),
+        flags_(flags), root_(-1), groups_(1), valid_(0) {
+    pattern_ = pattern;
+    length_ = pattern ? char_traits<CharT>::length(pattern) : 0;
+    compile();
+  }
+  explicit basic_regex(const CharT* pattern, int flags)
+      : pattern_(pattern), length_(pattern ? char_traits<CharT>::length(pattern) : 0),
+        flags_((regex_constants::syntax_option_type)flags),
+        root_(-1), groups_(1), valid_(0) {
+    pattern_ = pattern;
+    length_ = pattern ? char_traits<CharT>::length(pattern) : 0;
+    compile();
+  }
+  explicit basic_regex(const basic_string<CharT>& pattern,
+                       regex_constants::syntax_option_type flags =
+                           regex_constants::ECMAScript)
+      : pattern_(0), length_(pattern.size()), flags_(flags), root_(-1),
+        groups_(1), valid_(0) {
+    CharT* copy = new CharT[length_ + 1];
+    for (size_t i = 0; i < length_; ++i) copy[i] = pattern[i];
+    copy[length_] = 0;
+    pattern_ = copy;
+    compile();
+  }
+  basic_regex(const basic_regex& other)
+      : pattern_(other.pattern_), length_(other.length_), flags_(other.flags_),
+        root_(other.root_), groups_(other.groups_), valid_(other.valid_) {}
+  basic_regex(basic_regex&& other)
+      : pattern_(other.pattern_), length_(other.length_), flags_(other.flags_),
+        root_(other.root_), groups_(other.groups_), valid_(other.valid_) {}
+  bool operator==(const basic_regex& other) const {
+    if (length_ != other.length_ || flags_ != other.flags_) return false;
+    for (size_t i = 0; i < length_; ++i) if (pattern_[i] != other.pattern_[i]) return false;
+    return true;
+  }
+  bool operator!=(const basic_regex& other) const { return !(*this == other); }
+  unsigned mark_count() const { return groups_ - 1; }
+  regex_constants::syntax_option_type flags() const { return flags_; }
+
+  public:
+  void compile() {
+    __pm_regex::Compiler<CharT> compiler(pattern_, length_,
+                                          (flags_ & regex_constants::icase) != 0);
+    root_ = compiler.compile();
+    groups_ = 16;
+    valid_ = root_ >= 0;
+    if (!valid_) throw regex_error(regex_constants::ECMAScript);
+  }
+  const CharT* pattern_;
+  size_t length_;
+  regex_constants::syntax_option_type flags_;
+  int root_;
+  int groups_;
+  int valid_;
+};
+
+typedef basic_regex<char> regex;
+typedef basic_regex<wchar_t> wregex;
+
+template <class CharT>
+class sub_match {
+ public:
+  typedef basic_string<CharT> string_type;
+  const CharT* first;
+  const CharT* second;
+  bool matched;
+  sub_match() : first(0), second(0), matched(false) {}
+  string_type str() const {
+    string_type result;
+    if (matched) result.assign(first, (size_t)(second - first));
+    return result;
+  }
+  operator string_type() const { return str(); }
+  size_t length() const { return matched ? (size_t)(second - first) : 0; }
+};
+
+template <class CharT>
+class match_results {
+ public:
+  match_results() : base_(0), size_(0), position_(0), matched_(false) {
+    for (int i = 0; i < 16; ++i) { starts_[i] = ends_[i] = -1; }
+  }
+  size_t size() const { return matched_ ? size_ : 0; }
+  bool empty() const { return !matched_ || starts_[0] == ends_[0]; }
+  size_t position(size_t i = 0) const { return starts_[i] < 0 ? (size_t)-1 : (size_t)starts_[i]; }
+  size_t length(size_t i = 0) const { return starts_[i] < 0 ? 0 : (size_t)(ends_[i] - starts_[i]); }
+  sub_match<CharT> operator[](size_t i) const {
+    sub_match<CharT> result;
+    if (i < size_ && starts_[i] >= 0) { result.first = base_ + starts_[i]; result.second = base_ + ends_[i]; result.matched = true; }
+    return result;
+  }
+  basic_string<CharT> str(size_t i = 0) const { return (*this)[i].str(); }
+  const CharT* prefix() const { return base_; }
+ public:
+  const CharT* base_;
+  int size_;
+  int starts_[16], ends_[16];
+  const CharT* position_;
+  bool matched_;
+};
+
+typedef match_results<char> cmatch;
+typedef match_results<wchar_t> wcmatch;
+typedef match_results<char> smatch;
+typedef match_results<wchar_t> wsmatch;
+
+template <class CharT>
+class __pm_regex_access {
+ public:
+  static bool run(const basic_regex<CharT>& re, const CharT* text, int length,
+                  match_results<CharT>& result, bool full,
+                  regex_constants::match_flag_type flags) {
+    if (!re.valid_) return false;
+    // Recompile into a local arena: regex objects keep only their pattern so
+    // they remain trivially copyable, and matching is deterministic.
+    int pattern_length = (int)char_traits<CharT>::length(re.pattern_);
+    __pm_regex::Compiler<CharT> compiler(re.pattern_, pattern_length,
+                                          (re.flags_ & regex_constants::icase) != 0);
+    int root = compiler.compile();
+    if (root < 0) return false;
+    __pm_regex::Matcher<CharT> matcher(
+        compiler.nodes(), text, length,
+        (re.flags_ & regex_constants::icase) != 0);
+    __pm_regex::Caps caps;
+    for (int i = 0; i < 8; ++i) { caps.start[i] = -1; caps.end[i] = -1; }
+    int end = matcher.find(root, 0, caps,
+                           (flags & regex_constants::match_continuous) != 0);
+    if (end < 0 || (full && end != length)) return false;
+    result.base_ = text;
+    result.position_ = text;
+    result.size_ = compiler.groups();
+    result.matched_ = true;
+    for (int i = 0; i < 8; ++i) {
+      result.starts_[i] = caps.start[i];
+      result.ends_[i] = caps.end[i];
+    }
+    for (int i = 8; i < 16; ++i) {
+      result.starts_[i] = -1;
+      result.ends_[i] = -1;
+    }
+    return true;
+  }
+};
+
+template <class CharT>
+inline bool regex_match(const CharT* text, const basic_regex<CharT>& re,
+                        regex_constants::match_flag_type flags) {
+  match_results<CharT> result;
+  return __pm_regex_access<CharT>::run(re, text, (int)char_traits<CharT>::length(text),
+                                       result, true, flags);
+}
+template <class CharT>
+inline bool regex_search(const CharT* text, const basic_regex<CharT>& re,
+                         regex_constants::match_flag_type flags) {
+  match_results<CharT> result;
+  return __pm_regex_access<CharT>::run(re, text, (int)char_traits<CharT>::length(text),
+                                       result, false, flags);
+}
+
+template <class CharT>
+inline bool regex_match(const CharT* text, match_results<CharT>& result,
+                        const basic_regex<CharT>& re,
+                        regex_constants::match_flag_type flags) {
+  return __pm_regex_access<CharT>::run(re, text,
+                                       (int)char_traits<CharT>::length(text),
+                                       result, true, flags);
+}
+template <class CharT>
+inline bool regex_search(const CharT* text, match_results<CharT>& result,
+                         const basic_regex<CharT>& re,
+                         regex_constants::match_flag_type flags) {
+  return __pm_regex_access<CharT>::run(re, text,
+                                       (int)char_traits<CharT>::length(text),
+                                       result, false, flags);
+}
+template <class CharT>
+inline bool regex_search(const CharT* first, const CharT* last,
+                         match_results<CharT>& result,
+                         const basic_regex<CharT>& re,
+                         regex_constants::match_flag_type flags) {
+  return __pm_regex_access<CharT>::run(re, first, (int)(last - first),
+                                       result, false, flags);
+}
+template <class CharT>
+inline bool regex_match(const basic_string<CharT>& text, match_results<CharT>& result,
+                        const basic_regex<CharT>& re,
+                        regex_constants::match_flag_type flags) {
+  return __pm_regex_access<CharT>::run(re, text.c_str(), (int)text.size(),
+                                       result, true, flags);
+}
+template <class CharT>
+inline bool regex_search(const basic_string<CharT>& text, match_results<CharT>& result,
+                         const basic_regex<CharT>& re,
+                         regex_constants::match_flag_type flags) {
+  return __pm_regex_access<CharT>::run(re, text.c_str(), (int)text.size(),
+                                       result, false, flags);
+}
+template <class CharT>
+inline bool regex_match(const basic_string<CharT>& text,
+                        const basic_regex<CharT>& re,
+                        regex_constants::match_flag_type flags) {
+  match_results<CharT> result;
+  return regex_match(text, result, re, flags);
+}
+template <class CharT>
+inline bool regex_search(const basic_string<CharT>& text,
+                         const basic_regex<CharT>& re,
+                         regex_constants::match_flag_type flags) {
+  match_results<CharT> result;
+  return regex_search(text, result, re, flags);
+}
+
+inline bool regex_search(const char* text, match_results<char>& result,
+                         const basic_regex<char>& re,
+                         regex_constants::match_flag_type flags) {
+  return regex_search<char>(text, result, re, flags);
+}
+inline bool regex_match(const char* text, match_results<char>& result,
+                        const basic_regex<char>& re,
+                        regex_constants::match_flag_type flags) {
+  return regex_match<char>(text, result, re, flags);
+}
+inline bool regex_search(const wchar_t* text, match_results<wchar_t>& result,
+                         const basic_regex<wchar_t>& re,
+                         regex_constants::match_flag_type flags) {
+  return regex_search<wchar_t>(text, result, re, flags);
+}
+inline bool regex_match(const wchar_t* text, match_results<wchar_t>& result,
+                        const basic_regex<wchar_t>& re,
+                        regex_constants::match_flag_type flags) {
+  return regex_match<wchar_t>(text, result, re, flags);
+}
+inline bool regex_search(const basic_string<char>& text,
+                         match_results<char>& result,
+                         const basic_regex<char>& re,
+                         regex_constants::match_flag_type flags) {
+  return regex_search<char>(text, result, re, flags);
+}
+inline bool regex_match(const basic_string<char>& text,
+                        match_results<char>& result,
+                        const basic_regex<char>& re,
+                        regex_constants::match_flag_type flags) {
+  return regex_match<char>(text, result, re, flags);
+}
+inline bool regex_search(const char* text, match_results<char>& result,
+                         const basic_regex<char>& re) {
+  return regex_search(text, result, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_match(const char* text, match_results<char>& result,
+                        const basic_regex<char>& re) {
+  return regex_match(text, result, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_search(const wchar_t* text, match_results<wchar_t>& result,
+                         const basic_regex<wchar_t>& re) {
+  return regex_search(text, result, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_match(const wchar_t* text, match_results<wchar_t>& result,
+                        const basic_regex<wchar_t>& re) {
+  return regex_match(text, result, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_search(const basic_string<char>& text,
+                         match_results<char>& result,
+                         const basic_regex<char>& re) {
+  return regex_search(text, result, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_match(const basic_string<char>& text,
+                        match_results<char>& result,
+                        const basic_regex<char>& re) {
+  return regex_match(text, result, re, (regex_constants::match_flag_type)0);
+}
+template <class CharT>
+inline bool regex_match(const CharT* text, const basic_regex<CharT>& re) {
+  return regex_match(text, re, (regex_constants::match_flag_type)0);
+}
+template <class CharT>
+inline bool regex_search(const CharT* text, const basic_regex<CharT>& re) {
+  return regex_search(text, re, (regex_constants::match_flag_type)0);
+}
+template <class CharT>
+inline bool regex_match(const basic_string<CharT>& text,
+                        const basic_regex<CharT>& re) {
+  return regex_match(text, re, (regex_constants::match_flag_type)0);
+}
+template <class CharT>
+inline bool regex_search(const basic_string<CharT>& text,
+                         const basic_regex<CharT>& re) {
+  return regex_search(text, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_match(const char* text, const regex& re) {
+  return regex_match<char>(text, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_search(const char* text, const regex& re) {
+  return regex_search<char>(text, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_match(const wchar_t* text, const wregex& re) {
+  return regex_match<wchar_t>(text, re, (regex_constants::match_flag_type)0);
+}
+inline bool regex_search(const wchar_t* text, const wregex& re) {
+  return regex_search<wchar_t>(text, re, (regex_constants::match_flag_type)0);
+}
+
+}  // namespace std
+
+#endif

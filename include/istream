@@ -1,0 +1,354 @@
+// pmini's shipped <istream> - `basic_istream`, written from scratch.  The
+// unformatted operations (`read`, `get`, `getline`, `ignore`, `peek`) go
+// through the buffer, `gcount()` is what the last one extracted, and the
+// formatted `operator>>` overloads skip leading whitespace (unless `skipws` is
+// cleared) and then parse the fundamental types.
+#include <ios>
+#include <streambuf>
+#include <string>
+
+#ifndef PM_ISTREAM
+#define PM_ISTREAM
+
+namespace std {
+
+template <class charT, class traits = char_traits<charT> >
+class basic_istream : public basic_ios<charT, traits> {
+ public:
+  typedef charT                     char_type;
+  typedef traits                    traits_type;
+  typedef typename traits::int_type int_type;
+  typedef basic_ios<charT, traits>  base_ios;
+  typedef basic_streambuf<charT, traits> streambuf_type;
+  typedef typename traits::pos_type pos_type;
+  typedef typename traits::off_type off_type;
+
+  basic_istream() : basic_ios<charT, traits>() {
+    this->init_fill();
+    owned_ = 0;
+    count_ = 0;
+  }
+  explicit basic_istream(streambuf_type* sb) : basic_ios<charT, traits>() {
+    this->init_fill();
+    owned_ = 0;
+    count_ = 0;
+    this->set_buf(sb);
+  }
+  explicit basic_istream(void* handle) : basic_ios<charT, traits>() {
+    this->init_fill();
+    owned_ = 0;
+    count_ = 0;
+    owned_ = new __pm_stdiobuf<charT, traits>(handle);
+    this->set_buf(owned_);
+  }
+  ~basic_istream() {
+    if (owned_) { delete owned_; owned_ = 0; }
+  }
+
+  streamsize gcount() const { return count_; }
+
+  // The buffer slot lives on `basic_ios`, and a class with *two* stream bases
+  // (`basic_stringstream`) cannot name `set_buf` without qualifying it - and a
+  // qualified call through a typedef of a template-id is not resolved by the
+  // shipped parser (`sstream:237:34 expected a type name`).  One distinctly
+  // named entry point per side is what lets the diamond-free string streams
+  // install one buffer into both halves.
+  void set_input_buf(streambuf_type* sb) { this->set_buf(sb); }
+
+  // The state the input side owns, under names that are unique to this class.
+  // A class with *two* stream bases (`basic_stringstream`) cannot name `good`/
+  // `eof`/`fail`/`clear` unqualified - they are ambiguous between the two - and
+  // a qualified call through a typedef of a template-id (`in_type::clear(s)`)
+  // is accepted but does nothing, which is how a cleared string stream stayed
+  // failed and `std::getline` returned false after reading the line (probe
+  // `build/gl2.cpp`).
+  bool input_good() const { return this->good(); }
+  bool input_eof() const { return this->eof(); }
+  bool input_fail() const { return this->fail(); }
+  bool input_bad() const { return this->bad(); }
+  int  input_state() const { return (int)this->rdstate(); }
+  void input_clear(ios_base::iostate s) { this->clear(s); }
+
+  basic_istream& read(char_type* s, streamsize n) {
+    count_ = 0;
+    if (!this->rdbuf()) { this->setstate(ios_base::badbit); return *this; }
+    count_ = this->rdbuf()->sgetn(s, n);
+    if (count_ != n) this->setstate((ios_base::iostate)(ios_base::eofbit | ios_base::failbit));
+    return *this;
+  }
+
+  basic_istream& get(char_type& c) {
+    count_ = 0;
+    if (!this->rdbuf()) { this->setstate(ios_base::badbit); return *this; }
+    int_type v = this->rdbuf()->sbumpc();
+    if (traits_type::eq_int_type(v, traits_type::eof())) {
+      this->setstate((ios_base::iostate)(ios_base::eofbit | ios_base::failbit));
+      return *this;
+    }
+    c = traits_type::to_char_type(v);
+    count_ = 1;
+    return *this;
+  }
+
+  // `get(char*, n, delim)`: up to n-1 characters, the delimiter left in the
+  // stream, and failbit when the extraction is empty.
+  basic_istream& get(char_type* s, streamsize n, char_type delim) {
+    count_ = 0;
+    if (!this->rdbuf() || n <= 0) { this->setstate(ios_base::failbit); return *this; }
+    streamsize i = 0;
+    while (i + 1 < n) {
+      int_type v = this->rdbuf()->sgetc();
+      if (traits_type::eq_int_type(v, traits_type::eof())) { this->setstate(ios_base::eofbit); break; }
+      if (traits_type::eq(traits_type::to_char_type(v), delim)) break;
+      this->rdbuf()->sbumpc();
+      s[i++] = traits_type::to_char_type(v);
+      count_++;
+    }
+    s[i] = (char_type)0;
+    if (!i) this->setstate(ios_base::failbit);
+    return *this;
+  }
+
+  int peek() {
+    if (!this->rdbuf()) return traits_type::eof();
+    int_type v = this->rdbuf()->sgetc();
+    if (traits_type::eq_int_type(v, traits_type::eof())) {
+      this->setstate(ios_base::eofbit);
+      return traits_type::eof();
+    }
+    return traits_type::to_int_type(traits_type::to_char_type(v));
+  }
+
+  basic_istream& ignore(streamsize n = 1, int_type delim = traits_type::eof()) {
+    for (streamsize i = 0; n < 0 || i < n; i++) {
+      int_type v = this->rdbuf() ? this->rdbuf()->sbumpc() : traits_type::eof();
+      if (traits_type::eq_int_type(v, traits_type::eof())) { this->setstate(ios_base::eofbit); break; }
+      if (traits_type::eq_int_type(v, delim)) break;
+    }
+    return *this;
+  }
+
+  pos_type tellg() {
+    if (!this->rdbuf()) return pos_type(-1);
+    return this->rdbuf()->pubseekoff(0, ios_base::cur, ios_base::in);
+  }
+  basic_istream& seekg(pos_type pos) {
+    if (this->rdbuf()) this->rdbuf()->pubseekpos(pos, ios_base::in);
+    return *this;
+  }
+  basic_istream& seekg(off_type off, ios_base::seekdir dir) {
+    if (this->rdbuf()) this->rdbuf()->pubseekoff(off, dir, ios_base::in);
+    return *this;
+  }
+  int sync() { return this->rdbuf() ? this->rdbuf()->sync() : -1; }
+
+  // --- formatted extraction ---------------------------------------------------
+  basic_istream& operator>>(char_type& c) {
+    count_ = 0;
+    skip_space();
+    if (this->fail()) return *this;
+    return get(c);
+  }
+  // `operator>>(char)` is `operator>>(char_type)` on a `char` stream, so it is
+  // declared once (the same reason `<ostream>` has no `operator<<(char)`).
+  basic_istream& operator>>(bool& v) {
+    long long n = 0;
+    if (*this >> n) v = (n != 0);
+    return *this;
+  }
+  basic_istream& operator>>(float& v) { double d = 0; *this >> d; v = (float)d; return *this; }
+  basic_istream& operator>>(double& v);
+  basic_istream& operator>>(long double& v) { double d = 0; *this >> d; v = (long double)d; return *this; }
+  basic_istream& operator>>(short& v) { long long n = 0; if (*this >> n) v = (short)n; return *this; }
+  basic_istream& operator>>(unsigned short& v) { unsigned long long n = 0; if (*this >> n) v = (unsigned short)n; return *this; }
+  basic_istream& operator>>(int& v) { long long n = 0; if (*this >> n) v = (int)n; return *this; }
+  basic_istream& operator>>(unsigned int& v) { unsigned long long n = 0; if (*this >> n) v = (unsigned int)n; return *this; }
+  basic_istream& operator>>(long& v) { long long n = 0; if (*this >> n) v = (long)n; return *this; }
+  basic_istream& operator>>(unsigned long& v) { unsigned long long n = 0; if (*this >> n) v = (unsigned long)n; return *this; }
+  basic_istream& operator>>(long long& v);
+  basic_istream& operator>>(unsigned long long& v);
+  basic_istream& operator>>(char_type* s) {
+    skip_space();
+    count_ = 0;
+    streamsize i = 0;
+    for (;;) {
+      int_type t = this->rdbuf() ? this->rdbuf()->sgetc() : traits_type::eof();
+      if (traits_type::eq_int_type(t, traits_type::eof())) { this->setstate(ios_base::eofbit); break; }
+      char_type c = traits_type::to_char_type(t);
+      if (is_space(c)) break;
+      this->rdbuf()->sbumpc();
+      s[i++] = c;
+      count_++;
+    }
+    s[i] = (char_type)0;
+    if (!i) this->setstate(ios_base::failbit);
+    return *this;
+  }
+  basic_istream& operator>>(basic_string<charT, traits>& s) {
+    char_type tmp[512];
+    *this >> tmp;
+    if (!this->fail()) s.assign(tmp);
+    return *this;
+  }
+
+ private:
+  int is_space(char_type c) const {
+    return c == (char_type)' ' || c == (char_type)'\t' || c == (char_type)'\n'
+           || c == (char_type)'\r' || c == (char_type)'\v' || c == (char_type)'\f';
+  }
+  void skip_space() {
+    if (!(this->flags() & ios_base::skipws)) return;
+    for (;;) {
+      int_type t = this->rdbuf() ? this->rdbuf()->sgetc() : traits_type::eof();
+      if (traits_type::eq_int_type(t, traits_type::eof())) { this->setstate(ios_base::eofbit); return; }
+      if (!is_space(traits_type::to_char_type(t))) return;
+      this->rdbuf()->sbumpc();
+    }
+  }
+
+  streambuf_type* owned_;
+  streamsize      count_;
+};
+
+template <class charT, class traits = char_traits<charT> >
+basic_istream<charT, traits>& basic_istream<charT, traits>::operator>>(
+    long long& v) {
+  skip_space();
+  count_ = 0;
+  if (this->fail() || !this->rdbuf()) return *this;
+  int base = 10;
+  if (this->flags() & 0x0800 /* ios_base::hex */) base = 16;
+  else if (this->flags() & 0x1000 /* ios_base::oct */) base = 8;
+  int neg = 0;
+  int_type t = this->rdbuf()->sgetc();
+  if (!traits_type::eq_int_type(t, traits_type::eof())) {
+    charT c = traits_type::to_char_type(t);
+    if (c == (charT)'-' || c == (charT)'+') {
+      neg = (c == (charT)'-');
+      this->rdbuf()->sbumpc();
+      count_++;
+    }
+  }
+  long long acc = 0;
+  int digits = 0;
+  for (;;) {
+    t = this->rdbuf()->sgetc();
+    if (traits_type::eq_int_type(t, traits_type::eof())) { this->setstate(0x1 /* eofbit */); break; }
+    charT c = traits_type::to_char_type(t);
+    int d = -1;
+    if (c >= (charT)'0' && c <= (charT)'9') d = (int)(c - (charT)'0');
+    else if (c >= (charT)'a' && c <= (charT)'f') d = 10 + (int)(c - (charT)'a');
+    else if (c >= (charT)'A' && c <= (charT)'F') d = 10 + (int)(c - (charT)'A');
+    if (d < 0 || d >= base) break;
+    acc = acc * base + d;
+    digits++;
+    count_++;
+    this->rdbuf()->sbumpc();
+  }
+  if (!digits) {
+    this->setstate(0x2 /* failbit */);
+    return *this;
+  }
+  v = neg ? -acc : acc;
+  return *this;
+}
+
+template <class charT, class traits = char_traits<charT> >
+basic_istream<charT, traits>& basic_istream<charT, traits>::operator>>(
+    unsigned long long& v) {
+  long long s = 0;
+  *this >> s;
+  if (!this->fail()) v = (unsigned long long)s;
+  return *this;
+}
+
+template <class charT, class traits = char_traits<charT> >
+basic_istream<charT, traits>& basic_istream<charT, traits>::operator>>(
+    double& v) {
+  skip_space();
+  count_ = 0;
+  if (this->fail() || !this->rdbuf()) return *this;
+  char text[128];
+  int n = 0;
+  int neg = 0;
+  int_type t = this->rdbuf()->sgetc();
+  if (!traits_type::eq_int_type(t, traits_type::eof())) {
+    charT c = traits_type::to_char_type(t);
+    if (c == (charT)'-' || c == (charT)'+') {
+      neg = (c == (charT)'-');
+      this->rdbuf()->sbumpc();
+      count_++;
+    }
+  }
+  int seen_digit = 0, seen_point = 0;
+  for (;;) {
+    t = this->rdbuf()->sgetc();
+    if (traits_type::eq_int_type(t, traits_type::eof())) { this->setstate(0x1 /* eofbit */); break; }
+    charT c = traits_type::to_char_type(t);
+    if (c >= (charT)'0' && c <= (charT)'9') { seen_digit = 1; }
+    else if (c == (charT)'.' && !seen_point) { seen_point = 1; }
+    else break;
+    if (n < 120) text[n++] = (char)c;
+    count_++;
+    this->rdbuf()->sbumpc();
+  }
+  if (!seen_digit) {
+    this->setstate(0x2 /* failbit */);
+    return *this;
+  }
+  text[n] = 0;
+  double acc = 0;
+  int i = 0;
+  while (i < n && text[i] != '.') acc = acc * 10.0 + (text[i++] - '0');
+  if (i < n && text[i] == '.') {
+    i++;
+    double scale = 0.1;
+    while (i < n) { acc += (text[i++] - '0') * scale; scale *= 0.1; }
+  }
+  v = neg ? -acc : acc;
+  return *this;
+}
+
+// `std::getline`: the characters up to `delim`, which is extracted and dropped;
+// the string is emptied first, and an extraction that reaches end of file with
+// nothing read sets failbit ([string.io]).
+//
+// The first parameter is its own template parameter rather than the standard's
+// `basic_istream<charT, traits>&`, because the shipped parser does not deduce a
+// class template's arguments through a derived class: `std::getline(s, line)`
+// with an `istringstream` reported "no function template or overload matches
+// this call" (probe `build/g3.cpp`).  A stream that derives from `basic_istream`
+// binds here, and the body only uses the stream interface.
+template <class Stream, class charT, class traits, class Alloc>
+basic_istream<charT, traits>& getline(Stream& in,
+                                      basic_string<charT, traits, Alloc>& s,
+                                      charT delim) {
+  s.clear();
+  for (;;) {
+    typename traits::int_type t = in.rdbuf() ? in.rdbuf()->sbumpc()
+                                             : traits::eof();
+    if (traits::eq_int_type(t, traits::eof())) {
+      in.setstate(ios_base::eofbit);
+      if (s.empty()) in.setstate(ios_base::failbit);
+      return in;
+    }
+    charT c = traits::to_char_type(t);
+    if (c == delim) return in;
+    s.push_back(c);
+  }
+}
+
+template <class Stream, class charT, class traits, class Alloc>
+basic_istream<charT, traits>& getline(Stream& in,
+                                      basic_string<charT, traits, Alloc>& s) {
+  return getline(in, s, (charT)'\n');
+}
+
+}  // namespace std
+
+namespace std {
+typedef basic_istream<char>    istream;
+typedef basic_istream<wchar_t> wistream;
+}  // namespace std
+
+#endif

@@ -1,0 +1,37 @@
+// pmini's shipped <ctime> - the C time declarations the C++ spelling names in
+// `namespace std` and the C spelling at global scope.  The functions are the
+// CRT's imports, so nothing is added to the link set.
+#ifndef PMINI_CTIME
+#define PMINI_CTIME
+
+#include <cstddef>
+
+typedef long long time_t;
+typedef long long clock_t;
+#define CLOCKS_PER_SEC 1000
+
+struct tm {
+  int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday,
+      tm_isdst;
+};
+
+extern "C" time_t time(time_t*);
+extern "C" clock_t clock(void);
+extern "C" double difftime(time_t, time_t);
+extern "C" struct tm* localtime(const time_t*);
+extern "C" int localtime_s(struct tm*, const time_t*);
+extern "C" struct tm* gmtime(const time_t*);
+
+namespace std {
+using ::time_t;
+using ::clock_t;
+using ::tm;
+extern "C" time_t time(time_t*);
+extern "C" clock_t clock(void);
+extern "C" double difftime(time_t, time_t);
+extern "C" struct tm* localtime(const time_t*);
+extern "C" int localtime_s(struct tm*, const time_t*);
+extern "C" struct tm* gmtime(const time_t*);
+}
+
+#endif

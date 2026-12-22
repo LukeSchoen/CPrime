@@ -1,0 +1,7 @@
+exit: 0
+--- output ---
+0: Range
+1: Parse
+2: std::exception
+3: int 12
+live=0

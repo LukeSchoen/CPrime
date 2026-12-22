@@ -1,0 +1,101 @@
+// pmini's shipped <charconv> - the integer half of the header: `to_chars` and
+// `from_chars` over the built-in integer types with a base.  The *floating*
+// overloads are owed and named in the queue: they are a real algorithm (the
+// shortest round-tripping spelling and its inverse), not a declaration, so the
+// header ships what is usable rather than something that cannot be called.
+#ifndef PMINI_CHARCONV
+#define PMINI_CHARCONV
+
+#include <system_error>
+#include <type_traits>
+
+namespace std {
+
+struct to_chars_result {
+  char* ptr;
+  errc ec;
+};
+struct from_chars_result {
+  const char* ptr;
+  errc ec;
+};
+
+namespace pm_charconv_detail {
+inline char to_digit(int v) { return (char)(v < 10 ? ('0' + v) : ('a' + (v - 10))); }
+inline int from_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'z') return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'Z') return 10 + (c - 'A');
+  return -1;
+}
+}  // namespace pm_charconv_detail
+
+// `to_chars` writes at most `last - first` characters and never a terminator
+// ([charconv.to.chars]): the result's `ptr` is one past the last character, and
+// a buffer too small is `errc::value_too_large` (34) with `ptr == last`.
+template <class T>
+inline to_chars_result to_chars(char* first, char* last, T value, int base = 10) {
+  // A *refusal*, not a wrong answer: the floating overloads are owed, and
+  // without this guard the integer template is instantiated for a double and
+  // answers with integer arithmetic (	est_charconv_float.cpp compiled, linked
+  // and returned 2 before this guard existed).
+  static_assert(!is_floating_point<T>::value,
+                "the floating overloads of to_chars are not built yet");
+  to_chars_result r;
+  r.ptr = first;
+  r.ec = errc(0);
+  if (base < 2 || base > 36) { r.ec = errc(22); return r; }
+  unsigned long long magnitude;
+  int negative = 0;
+  if (value < 0) {
+    negative = 1;
+    magnitude = (unsigned long long)(-(value + 1)) + 1ull;   // the most negative value
+  } else {
+    magnitude = (unsigned long long)value;
+  }
+  char buf[72];
+  int n = 0;
+  do {
+    buf[n++] = pm_charconv_detail::to_digit((int)(magnitude % (unsigned long long)base));
+    magnitude /= (unsigned long long)base;
+  } while (magnitude);
+  if (negative) buf[n++] = '-';
+  if (last - first < n) { r.ptr = last; r.ec = errc(34); return r; }
+  for (int i = n - 1; i >= 0; i--) *first++ = buf[i];
+  r.ptr = first;
+  return r;
+}
+
+// `from_chars` reads the longest prefix that is a number in `base` and stops at
+// the first character that is not one; no prefix at all is
+// `errc::invalid_argument` (22) with the *original* `ptr` ([charconv.from.chars]).
+template <class T>
+inline from_chars_result from_chars(const char* first, const char* last, T& value,
+                                   int base = 10) {
+  static_assert(!is_floating_point<T>::value,
+                "the floating overloads of from_chars are not built yet");
+  from_chars_result r;
+  r.ptr = first;
+  r.ec = errc(0);
+  if (base < 2 || base > 36) { r.ec = errc(22); return r; }
+  const char* p = first;
+  int negative = 0;
+  if (p != last && *p == '-') { negative = 1; p++; }
+  unsigned long long acc = 0;
+  int any = 0;
+  while (p != last) {
+    int d = pm_charconv_detail::from_digit(*p);
+    if (d < 0 || d >= base) break;
+    acc = acc * (unsigned long long)base + (unsigned long long)d;
+    p++;
+    any = 1;
+  }
+  if (!any) { r.ec = errc(22); return r; }
+  value = negative ? (T)(0ull - acc) : (T)acc;
+  r.ptr = p;
+  return r;
+}
+
+}  // namespace std
+
+#endif

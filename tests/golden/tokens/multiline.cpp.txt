@@ -1,0 +1,98 @@
+# 11 "tests/pp/multiline.cpp"
+int one = ((1) + (2))
+;
+# 14 "tests/pp/multiline.cpp"
+int two = ((1) + (2) + (3))
+;
+# 17 "tests/pp/multiline.cpp"
+int three = ((((1) + (2))) + (3))
+# 19 "tests/pp/multiline.cpp"
+;
+# 21 "tests/pp/multiline.cpp"
+int four = ((((1) + (2))) + (((3) + (4))) + (5))
+# 24 "tests/pp/multiline.cpp"
+;
+KEYWORD 11:1 int
+IDENT 11:5 one
+PUNCT 11:9 assign =
+PUNCT 11:19 lparen (
+PUNCT 11:20 lparen (
+NUMBER 11:15 1
+PUNCT 11:22 rparen )
+PUNCT 11:24 plus +
+PUNCT 11:26 lparen (
+NUMBER 11:15 2
+PUNCT 11:28 rparen )
+PUNCT 11:29 rparen )
+PUNCT 12:17 semi ;
+KEYWORD 14:1 int
+IDENT 14:5 two
+PUNCT 14:9 assign =
+PUNCT 14:23 lparen (
+PUNCT 14:24 lparen (
+NUMBER 14:16 1
+PUNCT 14:26 rparen )
+PUNCT 14:28 plus +
+PUNCT 14:30 lparen (
+NUMBER 14:19 2
+PUNCT 14:32 rparen )
+PUNCT 14:34 plus +
+PUNCT 14:36 lparen (
+NUMBER 14:16 3
+PUNCT 14:38 rparen )
+PUNCT 14:39 rparen )
+PUNCT 15:18 semi ;
+KEYWORD 17:1 int
+IDENT 17:5 three
+PUNCT 17:11 assign =
+PUNCT 17:19 lparen (
+PUNCT 17:20 lparen (
+PUNCT 17:19 lparen (
+PUNCT 17:20 lparen (
+NUMBER 17:21 1
+PUNCT 17:22 rparen )
+PUNCT 17:24 plus +
+PUNCT 17:26 lparen (
+NUMBER 17:21 2
+PUNCT 17:28 rparen )
+PUNCT 17:29 rparen )
+PUNCT 17:22 rparen )
+PUNCT 17:24 plus +
+PUNCT 17:26 lparen (
+NUMBER 17:17 3
+PUNCT 17:28 rparen )
+PUNCT 17:29 rparen )
+PUNCT 19:19 semi ;
+KEYWORD 21:1 int
+IDENT 21:5 four
+PUNCT 21:10 assign =
+PUNCT 21:23 lparen (
+PUNCT 21:24 lparen (
+PUNCT 21:19 lparen (
+PUNCT 21:20 lparen (
+NUMBER 21:21 1
+PUNCT 21:22 rparen )
+PUNCT 21:24 plus +
+PUNCT 21:26 lparen (
+NUMBER 21:24 2
+PUNCT 21:28 rparen )
+PUNCT 21:29 rparen )
+PUNCT 21:26 rparen )
+PUNCT 21:28 plus +
+PUNCT 21:30 lparen (
+PUNCT 21:19 lparen (
+PUNCT 21:20 lparen (
+NUMBER 21:21 3
+PUNCT 21:22 rparen )
+PUNCT 21:24 plus +
+PUNCT 21:26 lparen (
+NUMBER 21:21 4
+PUNCT 21:28 rparen )
+PUNCT 21:29 rparen )
+PUNCT 21:32 rparen )
+PUNCT 21:34 plus +
+PUNCT 21:36 lparen (
+NUMBER 21:17 5
+PUNCT 21:38 rparen )
+PUNCT 21:39 rparen )
+PUNCT 24:19 semi ;

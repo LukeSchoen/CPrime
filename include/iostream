@@ -1,0 +1,113 @@
+// pmini's <iostream>: the standard stream objects over kernel32 console handles.
+// The formatting and state machinery live in <ostream>/<istream>; this header
+// supplies the one buffer class that binds those objects to the process handles.
+#ifndef PMINI_IOSTREAM
+#define PMINI_IOSTREAM
+
+#include <ios>
+#include <istream>
+#include <ostream>
+#include <streambuf>
+
+extern "C" void* GetStdHandle(unsigned long);
+extern "C" int WriteFile(void*, const void*, unsigned long, unsigned long*, void*);
+extern "C" int ReadFile(void*, void*, unsigned long, unsigned long*, void*);
+
+namespace std {
+
+template <class charT, class traits = char_traits<charT> >
+class basic_iostream : public basic_istream<charT, traits>,
+                       public basic_ostream<charT, traits> {
+ public:
+  typedef basic_istream<charT, traits> input_type;
+  typedef basic_ostream<charT, traits> output_type;
+  typedef basic_streambuf<charT, traits> streambuf_type;
+
+  explicit basic_iostream(streambuf_type* buffer)
+      : input_type(buffer), output_type(buffer) {}
+
+  bool good() const { return output_type::good(); }
+  bool eof() const { return output_type::eof(); }
+  bool fail() const { return output_type::fail(); }
+  bool bad() const { return output_type::bad(); }
+  void clear(ios_base::iostate state = ios_base::goodbit) {
+    input_type::input_clear(state);
+    output_type::output_clear(state);
+  }
+  ios_base::iostate rdstate() const { return output_type::rdstate(); }
+  void setstate(ios_base::iostate state) {
+    input_type::setstate(state);
+    output_type::setstate(state);
+  }
+  explicit operator bool() const { return !fail(); }
+  bool operator!() const { return fail(); }
+};
+
+typedef basic_iostream<char>    iostream;
+typedef basic_iostream<wchar_t> wiostream;
+
+template <class charT, class traits = char_traits<charT> >
+class __pm_consolebuf : public basic_streambuf<charT, traits> {
+ public:
+  typedef typename traits::int_type int_type;
+  typedef traits traits_type;
+
+  explicit __pm_consolebuf(unsigned long which) : handle_(GetStdHandle(which)) {}
+
+  streamsize xsputn(const charT* text, streamsize n) {
+    if (!handle_ || n <= 0) return 0;
+    unsigned long wrote = 0;
+    if (!WriteFile(handle_, text, (unsigned long)n, &wrote, 0)) return 0;
+    return (streamsize)wrote;
+  }
+  streamsize xsgetn(charT* text, streamsize n) {
+    if (!handle_ || n <= 0) return 0;
+    unsigned long got = 0;
+    if (!ReadFile(handle_, text, (unsigned long)n, &got, 0)) return 0;
+    return (streamsize)got;
+  }
+  int_type overflow(int_type c) {
+    if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::eof();
+    charT value = traits_type::to_char_type(c);
+    if (sizeof(charT) == 1 && (char)value == '\n') {
+      char crlf[2] = { '\r', '\n' };
+      unsigned long wrote = 0;
+      if (!WriteFile(handle_, crlf, 2, &wrote, 0) || wrote != 2) {
+        return traits_type::eof();
+      }
+      return c;
+    }
+    return xsputn(&value, 1) == 1 ? c : traits_type::eof();
+  }
+  int_type underflow() {
+    charT value;
+    return xsgetn(&value, 1) == 1
+               ? traits_type::to_int_type(value) : traits_type::eof();
+  }
+  int_type uflow() { return underflow(); }
+  int sync() { return 0; }
+
+ private:
+  void* handle_;
+};
+
+// `STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE`, `STD_ERROR_HANDLE`.
+static __pm_consolebuf<char> __pm_cin_buf(0xFFFFFFF6u);
+static __pm_consolebuf<char> __pm_cout_buf(0xFFFFFFF5u);
+static __pm_consolebuf<char> __pm_cerr_buf(0xFFFFFFF4u);
+
+static ostream cout(&__pm_cout_buf);
+static ostream cerr(&__pm_cerr_buf);
+static ostream clog(&__pm_cerr_buf);
+static istream cin(&__pm_cin_buf);
+
+class __pm_iostream_init {
+ public:
+  __pm_iostream_init() {}
+  ~__pm_iostream_init() {}
+};
+static __pm_iostream_init __pm_ioinit;
+
+}  // namespace std
+
+#endif

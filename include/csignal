@@ -1,0 +1,19 @@
+#ifndef _CPRIME_CSIGNAL
+#define _CPRIME_CSIGNAL
+
+#include <signal.h>
+
+/* [csignal.syn] puts the signal number type and the two handlers in
+   namespace std as well as in the global namespace.  This SDK's <signal.h>
+   declares the functions as ordinary C++ functions, so a using-declaration
+   imports each one directly, the way <cctype>, <cstdio> and <cstdlib>
+   publish their names; the SIG_* numbers and action values come from
+   <signal.h> itself, as the synopsis requires. */
+namespace std
+{
+  using ::sig_atomic_t;
+  using ::signal;
+  using ::raise;
+}
+
+#endif

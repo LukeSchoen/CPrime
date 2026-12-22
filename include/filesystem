@@ -1,0 +1,164 @@
+// pmini's shipped <filesystem>.  The path surface follows CPrime's C++17
+// runtime: lexical decomposition is independent of the host, separators are
+// both '/' and '\\', and existence is the one filesystem query the CPrime
+// compatibility corpus currently requires.
+#ifndef PMINI_FILESYSTEM
+#define PMINI_FILESYSTEM
+
+#include <string>
+
+extern "C" unsigned long GetFileAttributesA(const char*);
+
+namespace std {
+namespace filesystem {
+
+class path {
+ public:
+  typedef string::size_type size_type;
+
+  path() {}
+  path(const char* text) : text_(text) {}
+  path(const string& text) : text_(text) {}
+  path(const path& other) : text_(other.text_) {}
+
+  path& operator=(const path& other) {
+    text_ = other.text_;
+    return *this;
+  }
+
+  bool empty() const { return text_.empty(); }
+  const char* c_str() const { return text_.c_str(); }
+  const string& string_value() const { return text_; }
+  string& string_value() { return text_; }
+  void clear() { text_.clear(); }
+  size_type size() const { return text_.size(); }
+
+  bool has_filename() const { return !filename().empty(); }
+  bool has_parent_path() const { return !parent_path().empty(); }
+  bool has_extension() const { return !extension().empty(); }
+
+  path filename() const {
+    size_type slash = last_separator(text_);
+    if (slash == string::npos) return *this;
+    return path(text_.substr(slash + 1));
+  }
+
+  path extension() const {
+    string name = filename().text_;
+    if (name == "." || name == "..") return path();
+    size_type dot = last_period(name);
+    if (dot == string::npos) return path();
+    path result;
+    result.text_ = name.substr(dot);
+    return result;
+  }
+
+  path stem() const {
+    string name = filename().text_;
+    if (name == "." || name == "..") {
+      path special;
+      special.text_ = name;
+      return special;
+    }
+    size_type dot = last_period(name);
+    if (dot == string::npos) {
+      path result;
+      result.text_ = name;
+      return result;
+    }
+    path result;
+    result.text_ = name.substr(0, dot);
+    return result;
+  }
+
+  path parent_path() const {
+    size_type slash = last_separator(text_);
+    if (slash == string::npos) return path();
+    if (slash == 0) return path(text_.substr(0, 1));
+    path result;
+    result.text_ = text_.substr(0, slash);
+    return result;
+  }
+
+  path& replace_extension(const path& replacement = path()) {
+    path prefix = parent_path();
+    string name = stem().text_;
+    string suffix = replacement.text_;
+    if (!suffix.empty() && suffix[0] != '.') suffix = "." + suffix;
+    text_ = prefix.text_;
+    if (!text_.empty() && text_[text_.size() - 1] != '/'
+        && text_[text_.size() - 1] != '\\') {
+      text_ += "/";
+    }
+    text_ += name;
+    text_ += suffix;
+    return *this;
+  }
+
+  bool is_absolute() const {
+    if (text_.empty()) return false;
+    if (text_[0] == '/' || text_[0] == '\\') return true;
+    return text_.size() > 1 && text_[1] == ':';
+  }
+
+  path& operator/=(const path& other) {
+    if (other.text_.empty()) return *this;
+    if (text_.empty() || other.is_absolute()) {
+      text_ = other.text_;
+      return *this;
+    }
+    if (text_[text_.size() - 1] != '/' && text_[text_.size() - 1] != '\\')
+      text_ += "/";
+    text_ += other.text_;
+    return *this;
+  }
+
+  path& operator+=(const path& other) {
+    text_ += other.text_;
+    return *this;
+  }
+
+  int compare(const path& other) const { return text_.compare(other.text_); }
+  bool operator==(const path& other) const { return compare(other) == 0; }
+  bool operator!=(const path& other) const { return compare(other) != 0; }
+  bool operator<(const path& other) const { return compare(other) < 0; }
+  bool operator>(const path& other) const { return compare(other) > 0; }
+  bool operator<=(const path& other) const { return compare(other) <= 0; }
+  bool operator>=(const path& other) const { return compare(other) >= 0; }
+
+ private:
+  static size_type last_separator(const string& text) {
+    size_type index = text.size();
+    while (index > 0) {
+      --index;
+      if (text[index] == '/' || text[index] == '\\') return index;
+    }
+    return string::npos;
+  }
+
+  static size_type last_period(const string& text) {
+    size_type index = text.size();
+    while (index > 0) {
+      --index;
+      if (text[index] == '.') return index;
+    }
+    return string::npos;
+  }
+
+  string text_;
+};
+
+inline path operator/(const path& left, const path& right) {
+  path result(left);
+  result /= right;
+  return result;
+}
+
+inline bool exists(const path& value) {
+  return GetFileAttributesA(value.c_str()) != 0xFFFFFFFFu;
+}
+
+}  // namespace filesystem
+}  // namespace std
+
+#endif

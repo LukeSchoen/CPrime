@@ -1,0 +1,9 @@
+// <multiset> - the standard keeps the sorted associative container next to its
+// unique-key sibling, so this header is the one `<set>` already defines
+// `std::multiset` in (equal keys kept in insertion order).
+#ifndef PMINI_MULTISET
+#define PMINI_MULTISET
+
+#include <set>
+
+#endif

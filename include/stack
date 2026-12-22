@@ -1,0 +1,27 @@
+// <stack> - a container adaptor over the shipped dynamic array.
+#ifndef PMINI_STACK
+#define PMINI_STACK
+
+#include <cstddef>
+#include <vector>
+
+namespace std {
+
+template <class T, class Container = vector<T> >
+class stack {
+ public:
+  typedef size_t size_type;
+  stack() {}
+  void push(const T& value) { c_.push_back(value); }
+  void pop() { c_.pop_back(); }
+  T& top() { return c_[c_.size() - 1]; }
+  const T& top() const { return c_[c_.size() - 1]; }
+  bool empty() const { return c_.empty(); }
+  size_type size() const { return c_.size(); }
+ protected:
+  Container c_;
+};
+
+}  // namespace std
+
+#endif

@@ -1,0 +1,12 @@
+exit: 0
+--- output ---
+sink 1
+a=1
+rv=1 a=-1
+sink 2
+b=-1
+sink 4
+d=5
+e=3 c=-1
+f=7
+copies=1 moves=5 live=6

@@ -1,0 +1,2 @@
+# 6 "tests/pp/include.cpp"
+int from_header = 1;

@@ -1,0 +1,17 @@
+#ifndef _CPRIME_CSETJMP
+#define _CPRIME_CSETJMP
+
+#include <setjmp.h>
+
+/* [csetjmp.syn] puts the buffer type and longjmp in namespace std; setjmp
+   stays a macro.  The SDK's <setjmp.h> is the only declaration of both: the
+   always-injected cprimedefs.h used to declare `void longjmp()` for C++, and
+   an empty parameter list means "no arguments" there, so this header could
+   not be included at all. */
+namespace std
+{
+  using ::jmp_buf;
+  using ::longjmp;
+}
+
+#endif

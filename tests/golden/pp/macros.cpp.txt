@@ -1,0 +1,7 @@
+# 12 "tests/pp/macros.cpp"
+int a = 1;
+int b = ((1) + (2));
+const char* s = "ONE";
+int c = FOO;
+int d = report("x", 1, 2);
+int e = SELF;

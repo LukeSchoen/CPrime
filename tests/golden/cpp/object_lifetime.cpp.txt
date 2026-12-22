@@ -1,0 +1,40 @@
+exit: 0
+--- output ---
+make 1
+make 2
+take 2
+kill 2
+after temp live=1
+kill 1
+after scope live=0
+make 10
+take 10
+kill 10
+make 11
+take 11
+kill 11
+after loop live=0
+make 20
+make 30
+elided 20 30 live=2
+make 40
+copy 140
+copied 40 140 live=4
+make 50
+50
+kill 50
+make 60
+copy 160
+kill 60
+through=160 live=5
+make 141
+shifted 140 141 live=6
+make 70
+paren 70 live=7
+kill 70
+kill 141
+kill 160
+kill 140
+kill 40
+kill 30
+kill 20

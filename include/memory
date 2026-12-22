@@ -1,0 +1,368 @@
+// pmini's shipped <memory> - the smart-pointer part of it: `unique_ptr`,
+// `shared_ptr` and `addressof`.  A smart pointer is built from mechanisms the
+// compiler has: a class template whose member types are dependent,
+// `operator->`/`operator*`, a conversion operator for `if (p)`, copy and move
+// constructors, and destructors that delete.
+//
+// `shared_ptr` counts its owners in a control block it allocates with `new`.
+// The count is a plain integer, not an atomic: the header is the single-threaded
+// cut, which the class's *behaviour* (one object, one destructor, the count a
+// program observes) does not show a difference for.
+//
+// `make_unique` forwards an arbitrary argument list, which is the parameter-pack
+// machinery: the pack becomes the constructor call's argument list.
+#ifndef PMINI_MEMORY
+#define PMINI_MEMORY
+
+#include <cstddef>
+#include <new>
+#include <utility>
+
+namespace std {
+
+template <class T>
+T* addressof(T& obj) {
+  return (T*)&obj;
+}
+
+// `allocator<T>`: the type `std::basic_string` and the containers name in their
+// default template argument.  It is deliberately inert storage - `allocate`
+// hands back a `new T[n]` block and `deallocate` releases it - because that is
+// the allocation the shipped containers already use: no placement construction,
+// no rebinding, no state.  Writing it this way keeps the *type* the standard
+// gives a container without pretending to a memory-resource protocol the rest
+// of the subset does not have.  A program that passes its own allocator gets an
+// object that is ignored, which the header says rather than hides.
+template <class T>
+class allocator {
+ public:
+  typedef T              value_type;
+  typedef T*             pointer;
+  typedef const T*       const_pointer;
+  typedef T&             reference;
+  typedef const T&       const_reference;
+  typedef size_t         size_type;
+  typedef ptrdiff_t      difference_type;
+
+  allocator() {}
+
+  pointer allocate(size_type n) { return new T[n]; }
+  void deallocate(pointer p, size_type) { delete[] p; }
+  pointer address(reference r) const { return &r; }
+  const_pointer address(const_reference r) const { return &r; }
+  size_type max_size() const { return (size_type)-1 / sizeof(T); }
+  void construct(pointer p, const value_type& value) { *p = value; }
+  void destroy(pointer p) { p->~T(); }
+};
+
+template <class T, class U>
+bool operator==(const allocator<T>&, const allocator<U>&) { return true; }
+template <class T, class U>
+bool operator!=(const allocator<T>&, const allocator<U>&) { return false; }
+
+template <class Alloc>
+struct allocator_traits {
+  typedef Alloc allocator_type;
+  typedef typename Alloc::value_type value_type;
+  typedef typename Alloc::pointer pointer;
+  typedef typename Alloc::const_pointer const_pointer;
+  typedef typename Alloc::reference reference;
+  typedef typename Alloc::const_reference const_reference;
+  typedef typename Alloc::size_type size_type;
+  typedef typename Alloc::difference_type difference_type;
+
+  template <class U>
+  struct rebind_alloc {
+    typedef allocator<U> other;
+  };
+  template <class U>
+  struct rebind_traits {
+    typedef allocator_traits<allocator<U>> other;
+  };
+
+  static pointer allocate(Alloc& alloc, size_type n) {
+    return alloc.allocate(n);
+  }
+  static void deallocate(Alloc& alloc, pointer p, size_type n) {
+    alloc.deallocate(p, n);
+  }
+  template <class T, class... Args>
+  static void construct(Alloc& alloc, T* p, Args&&... args) {
+    alloc.construct(p, static_cast<Args&&>(args)...);
+  }
+  template <class T>
+  static void destroy(Alloc& alloc, T* p) { alloc.destroy(p); }
+  static size_type max_size(const Alloc& alloc) { return alloc.max_size(); }
+  static Alloc select_on_container_copy_construction(const Alloc& alloc) {
+    return alloc;
+  }
+};
+
+template <class T>
+struct default_delete {
+  void operator()(T* p) const { delete p; }
+};
+
+// The owning pointer: only one `unique_ptr` owns the object, which is why the
+// copy constructor is deleted and only the move constructor is provided.
+template <class T>
+class unique_ptr {
+ public:
+  unique_ptr() : ptr_(0) {}
+  unique_ptr(T* p) : ptr_(p) {}
+  unique_ptr(unique_ptr&& o) : ptr_(o.ptr_) { o.ptr_ = 0; }
+  ~unique_ptr() { delete ptr_; }
+
+  unique_ptr(const unique_ptr&) = delete;
+  unique_ptr& operator=(const unique_ptr&) = delete;
+
+  unique_ptr& operator=(unique_ptr&& o) {
+    if (this != &o) {
+      delete ptr_;
+      ptr_ = o.ptr_;
+      o.ptr_ = 0;
+    }
+    return *this;
+  }
+
+  T* get() const { return ptr_; }
+  T& operator*() const { return *ptr_; }
+  T* operator->() const { return ptr_; }
+  explicit operator bool() const { return ptr_ != 0; }
+
+  T* release() {
+    T* q = ptr_;
+    ptr_ = 0;
+    return q;
+  }
+
+  void reset(T* q) {
+    delete ptr_;
+    ptr_ = q;
+  }
+
+  void swap(unique_ptr& o) {
+    T* q = ptr_;
+    ptr_ = o.ptr_;
+    o.ptr_ = q;
+  }
+
+ private:
+  T* ptr_;
+};
+
+template <class T, class... Args>
+unique_ptr<T> make_unique(Args&&... args) {
+  return unique_ptr<T>(new T(std::forward<Args>(args)...));
+}
+
+// The control block: the object and the number of `shared_ptr`s that own it.
+// The last owner deletes the block, and the block's destructor deletes the
+// object - which is what keeps "one object, one destructor" true however many
+// copies exist.
+template <class T>
+class shared_ctrl {
+ public:
+  shared_ctrl(T* p) : obj_(p), refs_(1), weak_(0) {}
+  ~shared_ctrl() { delete obj_; }
+  T* object() const { return obj_; }
+  int strong_count() const { return refs_; }
+  int use_count() const { return refs_; }
+  void add() { refs_ = refs_ + 1; }
+  void add_weak() { weak_ = weak_ + 1; }
+  void release_strong() {
+    refs_ = refs_ - 1;
+    if (refs_ == 0) {
+      delete obj_;
+      obj_ = 0;
+      if (weak_ == 0) delete this;
+    }
+  }
+  void release_weak() {
+    weak_ = weak_ - 1;
+    if (weak_ == 0 && refs_ == 0) delete this;
+  }
+
+ private:
+  T* obj_;
+  int refs_;
+  int weak_;
+};
+
+template <class T> class weak_ptr;
+
+// The shared owner: copying one adds an owner, moving one moves the ownership,
+// and destroying the last one destroys the object.
+template <class T>
+class shared_ptr {
+ public:
+  shared_ptr() : ptr_(0), ctrl_(0) {}
+  explicit shared_ptr(T* p) : ptr_(p), ctrl_(p ? new shared_ctrl<T>(p) : 0) {}
+  explicit shared_ptr(shared_ctrl<T>* ctrl, int)
+      : ptr_(ctrl ? ctrl->object() : 0), ctrl_(ctrl) {
+    if (ctrl_) ctrl_->add();
+  }
+  shared_ptr(const shared_ptr& o) : ptr_(o.ptr_), ctrl_(o.ctrl_) {
+    if (ctrl_) ctrl_->add();
+  }
+  shared_ptr(shared_ptr&& o) : ptr_(o.ptr_), ctrl_(o.ctrl_) {
+    o.ptr_ = 0;
+    o.ctrl_ = 0;
+  }
+  ~shared_ptr() { release(); }
+
+  shared_ptr& operator=(const shared_ptr& o) {
+    if (this != &o) {
+      release();
+      ptr_ = o.ptr_;
+      ctrl_ = o.ctrl_;
+      if (ctrl_) ctrl_->add();
+    }
+    return *this;
+  }
+
+  shared_ptr& operator=(shared_ptr&& o) {
+    if (this != &o) {
+      release();
+      ptr_ = o.ptr_;
+      ctrl_ = o.ctrl_;
+      o.ptr_ = 0;
+      o.ctrl_ = 0;
+    }
+    return *this;
+  }
+
+  void swap(shared_ptr& o) {
+    T* p = ptr_;
+    ptr_ = o.ptr_;
+    o.ptr_ = p;
+    shared_ctrl<T>* c = ctrl_;
+    ctrl_ = o.ctrl_;
+    o.ctrl_ = c;
+  }
+
+  T* get() const { return ptr_; }
+  T& operator*() const { return *ptr_; }
+  T* operator->() const { return ptr_; }
+  explicit operator bool() const { return ptr_ != 0; }
+  int use_count() const { return ctrl_ ? ctrl_->use_count() : 0; }
+  bool unique() const { return use_count() == 1; }
+  shared_ctrl<T>* control() const { return ctrl_; }
+
+  void reset() {
+    release();
+  }
+
+  void reset(T* p) {
+    release();
+    ptr_ = p;
+    ctrl_ = p ? new shared_ctrl<T>(p) : 0;
+  }
+
+ private:
+  void release() {
+    if (ctrl_) ctrl_->release_strong();
+    ptr_ = 0;
+    ctrl_ = 0;
+  }
+
+  T* ptr_;
+  shared_ctrl<T>* ctrl_;
+};
+
+template <class T>
+class weak_ptr {
+ public:
+  weak_ptr() : ctrl_(0) {}
+  weak_ptr(const weak_ptr& other) : ctrl_(other.ctrl_) {
+    if (ctrl_) ctrl_->add_weak();
+  }
+  weak_ptr(const shared_ptr<T>& owner) : ctrl_(owner.control()) {
+    if (ctrl_) ctrl_->add_weak();
+  }
+  weak_ptr(weak_ptr&& other) : ctrl_(other.ctrl_) { other.ctrl_ = 0; }
+  ~weak_ptr() { if (ctrl_) ctrl_->release_weak(); }
+
+  weak_ptr& operator=(const weak_ptr& other) {
+    if (this != &other) {
+      reset();
+      ctrl_ = other.ctrl_;
+      if (ctrl_) ctrl_->add_weak();
+    }
+    return *this;
+  }
+  weak_ptr& operator=(const shared_ptr<T>& owner) {
+    reset();
+    ctrl_ = owner.control();
+    if (ctrl_) ctrl_->add_weak();
+    return *this;
+  }
+
+  shared_ptr<T> lock() const {
+    if (!ctrl_ || ctrl_->use_count() == 0) return shared_ptr<T>();
+    return shared_ptr<T>(ctrl_, 1);
+  }
+  bool expired() const { return !ctrl_ || ctrl_->use_count() == 0; }
+  int use_count() const { return ctrl_ ? ctrl_->use_count() : 0; }
+  void reset() {
+    if (ctrl_) ctrl_->release_weak();
+    ctrl_ = 0;
+  }
+
+ private:
+  shared_ctrl<T>* ctrl_;
+};
+
+template <class T, class... Args>
+shared_ptr<T> make_shared(Args&&... args) {
+  return shared_ptr<T>(new T(static_cast<Args&&>(args)...));
+}
+
+// The removed C++17 spelling is retained as a compatibility extension because
+// CPrime's standard library exposes it and pre-C++17 dependency headers still
+// name it.  Copying transfers ownership; the converting path gives the same
+// pointer an explicit new owner.
+class auto_ptr_base {
+ public:
+  auto_ptr_base(void* p = 0) : ptr_(p) {}
+  void* release_void() {
+    void* out = ptr_;
+    ptr_ = 0;
+    return out;
+  }
+  void* get_void() const { return ptr_; }
+ protected:
+  void* ptr_;
+};
+
+template <class T>
+class auto_ptr : public auto_ptr_base {
+ public:
+  auto_ptr(T* p = 0) : auto_ptr_base(p) {}
+  auto_ptr(auto_ptr& other) : auto_ptr_base(other.release()) {}
+  auto_ptr(auto_ptr&& other) : auto_ptr_base(other.release()) {}
+  auto_ptr(auto_ptr_base& other) : auto_ptr_base(other.release_void()) {}
+  auto_ptr& operator=(auto_ptr& other) {
+    if (this != &other) reset(other.release());
+    return *this;
+  }
+  ~auto_ptr() { delete (T*)ptr_; }
+
+  T* get() const { return (T*)ptr_; }
+  T& operator*() const { return *(T*)ptr_; }
+  T* operator->() const { return (T*)ptr_; }
+  operator T*() { return release(); }
+  T* release() {
+    return (T*)release_void();
+  }
+  void reset(T* p = 0) {
+    if (p != (T*)ptr_) {
+      delete (T*)ptr_;
+      ptr_ = p;
+    }
+  }
+};
+
+}  // namespace std
+
+#endif

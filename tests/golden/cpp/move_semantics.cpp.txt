@@ -1,0 +1,22 @@
+exit: 0
+--- output ---
+make 1
+move 1
+a=1 b=1 live=2
+make 3
+move 3
+c=3 d=3 live=4
+copy 1
+b=1 e=1 live=5
+make 7
+f=7 live=6
+copy 5 6 7 copies=3 moves=0
+move 5 6 7 copied=3 moved=3
+ctor copy 11 12 13 ctors=3
+ctor move 11 12 13 from 0 ctors=6
+kill 7
+kill 1
+kill 3
+kill 3
+kill 1
+kill 1

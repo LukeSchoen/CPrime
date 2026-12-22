@@ -1,0 +1,12 @@
+exit: 0
+--- output ---
+ctor 5
+ctor 7
+ctor 9
+observed
+5 7 9
+21
+11 8 4 9
+dtor 9
+dtor 7
+dtor 5

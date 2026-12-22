@@ -1,0 +1,5 @@
+exit: 0
+--- output ---
+ctor
+ctor
+42 7 2 3

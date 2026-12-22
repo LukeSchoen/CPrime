@@ -1,0 +1,712 @@
+// pmini's shipped <string> - an owning sequence of characters, written from
+// scratch.  It is deliberately the subset the rest of C++ is written with:
+// `basic_string` over a `char_traits` and an (inert) allocator, with the four
+// standard typedefs (`string`, `wstring`, `u16string`, `u32string`), the
+// constructor set the standard gives it - including the *iterator pair* and the
+// (pointer, count) and (count, character) forms - the size and element access
+// (`size`/`length`/`empty`, `data`/`c_str`, `operator[]`, `at`), the mutations
+// a consumer uses (`append`/`operator+=`/`push_back`/`resize`/`clear`/
+// `reserve`), `compare`/`substr`/`find`, and the free comparison and `operator+`
+// overloads - including `charT + basic_string`, which a formatter writes and
+// which is found by ADL on the right operand.
+//
+// Storage is one `new CharT[cap]` block, exactly as `<vector>`'s is: the live
+// prefix is `size_` characters and `cap_ + 1` bytes of storage hold them and a
+// terminator, so `c_str()`/`data()` return a pointer into the block.  `new T[n]`
+// is storage-only in pmini, so the block is written through the element loops
+// here rather than by an element constructor.
+//
+// `at()` throws the standard `out_of_range`.  Reverse iterators remain a named
+// gap; `rbegin()` is a located no-member diagnostic rather than a silently
+// substituted forward iterator.
+#ifndef PMINI_STRING
+#define PMINI_STRING
+
+#include <cstddef>
+#include <exception>
+#include <functional>
+#include <initializer_list>
+#include <memory>
+
+namespace std {
+
+// `<string>` and `<stdexcept>` include each other in the standard library's
+// public headers.  `out_of_range` is defined here with fixed message storage so
+// `basic_string::at` can throw it regardless of include order; `<stdexcept>`
+// skips this definition when it is reached through `<string>`.
+#ifndef PMINI_STDEXCEPT_OUT_OF_RANGE
+#define PMINI_STDEXCEPT_OUT_OF_RANGE
+class out_of_range;
+#endif
+
+// `char_traits<CharT>`: the character operations `basic_string` is written
+// against.  The standard's `<ios>`-flavoured typedefs (`int_type` is `int` for
+// `char` and `wint_t` for `wchar_t`, `pos_type` is `streampos`) are not needed
+// by the members below, so the ones here are the plain wide-enough types - the
+// same trade `<string_view>` records for its own surface.
+#ifndef PMINI_CHAR_TRAITS_DEFINED
+#define PMINI_CHAR_TRAITS_DEFINED
+template <class CharT>
+struct char_traits {
+  typedef CharT              char_type;
+  typedef int                int_type;
+  typedef long long          off_type;
+  typedef unsigned long long pos_type;
+  typedef char               state_type;
+
+  static size_t length(const CharT* s) {
+    size_t n = 0;
+    while (s[n] != (CharT)0) n++;
+    return n;
+  }
+
+  static int compare(const CharT* a, const CharT* b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+      if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+  }
+
+  static const CharT* find(const CharT* s, size_t n, const CharT& c) {
+    for (size_t i = 0; i < n; i++) {
+      if (s[i] == c) return s + i;
+    }
+    return 0;
+  }
+
+  static CharT* copy(CharT* d, const CharT* s, size_t n) {
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return d;
+  }
+
+  // `move` is `copy` here: the loops below only ever copy from storage that is
+  // not being written, which the standard's own `char_traits<char>` relies on
+  // too - it is `memmove`, and the members that shift a string do so in the
+  // direction that keeps the ranges disjoint (see `insert`).
+  static CharT* move(CharT* d, const CharT* s, size_t n) {
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return d;
+  }
+
+  static CharT* assign(CharT* d, size_t n, CharT c) {
+    for (size_t i = 0; i < n; i++) d[i] = c;
+    return d;
+  }
+
+  static bool eq(CharT a, CharT b) { return a == b; }
+  static bool lt(CharT a, CharT b) { return a < b; }
+  static int_type eof() { return -1; }
+  static int_type to_int_type(CharT c) { return (int_type)c; }
+  static CharT to_char_type(int_type c) { return (CharT)c; }
+  static bool eq_int_type(int_type a, int_type b) { return a == b; }
+  static int_type not_eof(int_type c) { return c == eof() ? 0 : c; }
+};
+#endif
+
+template <class CharT, class Traits = char_traits<CharT>,
+          class Allocator = allocator<CharT> >
+class basic_string {
+ public:
+  typedef CharT                      value_type;
+  typedef Traits                     traits_type;
+  typedef Allocator                  allocator_type;
+  typedef size_t                     size_type;
+  typedef ptrdiff_t                  difference_type;
+  typedef CharT&                     reference;
+  typedef const CharT&               const_reference;
+  typedef CharT*                     pointer;
+  typedef const CharT*               const_pointer;
+  typedef CharT*                     iterator;
+  typedef const CharT*               const_iterator;
+
+  // The standard's "not found" answer: the largest size_type there is.
+  static const size_type npos = (size_type)-1;
+
+  basic_string() : data_(0), size_(0), cap_(0) {}
+
+  // The converting constructor a literal reaches: `std::string s = "abc"` and a
+  // `const std::string&` parameter both arrive here.
+  basic_string(const CharT* text) : data_(0), size_(0), cap_(0) {
+    size_type n = text ? Traits::length(text) : 0;
+    assign_block(text, n);
+  }
+
+  basic_string(const CharT* text, size_type count) : data_(0), size_(0), cap_(0) {
+    assign_block(text, count);
+  }
+
+  basic_string(size_type count, CharT c) : data_(0), size_(0), cap_(0) {
+    reserve_block(count);
+    for (size_type i = 0; i < count; i++) data_[i] = c;
+    size_ = count;
+    data_[size_] = (CharT)0;
+  }
+
+  basic_string(const basic_string& other) : data_(0), size_(0), cap_(0) {
+    assign_block(other.data_, other.size_);
+  }
+
+  basic_string(basic_string&& other)
+      : data_(other.data_), size_(other.size_), cap_(other.cap_) {
+    other.data_ = 0;
+    other.size_ = 0;
+    other.cap_ = 0;
+  }
+
+  basic_string(std::initializer_list<CharT> init) : data_(0), size_(0), cap_(0) {
+    assign_block(init.begin(), init.size());
+  }
+
+  // The iterator-pair constructor ([string.cons]/6), which is also the shape a
+  // function that returns `basic_string(begin, end)` writes.  A *pointer* pair
+  // reaches this one rather than the (pointer, count) overload above, because
+  // the second argument is a pointer and not a size_type.
+  template <class It>
+  basic_string(It first, It last) : data_(0), size_(0), cap_(0) {
+    size_type n = 0;
+    for (It i = first; i != last; ++i) n++;
+    reserve_block(n);
+    size_type k = 0;
+    for (It i = first; i != last; ++i) data_[k++] = *i;
+    size_ = k;
+    data_[size_] = (CharT)0;
+  }
+
+  ~basic_string() { free_block(); }
+
+  basic_string& operator=(const basic_string& other) {
+    if (this != &other) assign_block(other.data_, other.size_);
+    return *this;
+  }
+
+  basic_string& operator=(const CharT* text) {
+    assign_block(text, text ? Traits::length(text) : 0);
+    return *this;
+  }
+
+  basic_string& operator=(CharT c) { return assign(1, c); }
+
+  basic_string& operator=(basic_string&& other) {
+    if (this != &other) {
+      free_block();
+      data_ = other.data_;
+      size_ = other.size_;
+      cap_ = other.cap_;
+      other.data_ = 0;
+      other.size_ = 0;
+      other.cap_ = 0;
+    }
+    return *this;
+  }
+
+  iterator begin() { return data_; }
+  iterator end() { return data_ + size_; }
+  const_iterator begin() const { return data_; }
+  const_iterator end() const { return data_ + size_; }
+  const_iterator cbegin() const { return data_; }
+  const_iterator cend() const { return data_ + size_; }
+
+  size_type size() const { return size_; }
+  size_type length() const { return size_; }
+  bool empty() const { return size_ == 0; }
+  size_type capacity() const { return cap_; }
+
+  pointer data() { return data_; }
+  const_pointer data() const { return data_; }
+  const_pointer c_str() const { return data_; }
+
+  reference operator[](size_type i) { return data_[i]; }
+  const_reference operator[](size_type i) const { return data_[i]; }
+
+  reference at(size_type i) {
+    if (i >= size_) throw out_of_range("basic_string::at");
+    return data_[i];
+  }
+  const_reference at(size_type i) const {
+    if (i >= size_) throw out_of_range("basic_string::at");
+    return data_[i];
+  }
+
+  reference front() { return data_[0]; }
+  const_reference front() const { return data_[0]; }
+  reference back() { return data_[size_ - 1]; }
+  const_reference back() const { return data_[size_ - 1]; }
+
+  // The one place the block is replaced, so `size_`/`cap_` stay consistent with
+  // `data_` everywhere else.  `cap_` counts the characters the block can hold
+  // *without* the terminator: the block is always `cap_ + 1` wide.
+  void reserve(size_type n) {
+    if (n <= cap_) return;
+    reserve_block(n);
+  }
+
+  void resize(size_type n) { resize(n, (CharT)0); }
+
+  void resize(size_type n, CharT c) {
+    reserve(n);
+    while (size_ < n) data_[size_++] = c;
+    size_ = n;
+    data_[size_] = (CharT)0;
+  }
+
+  void clear() {
+    size_ = 0;
+    if (data_) data_[0] = (CharT)0;
+  }
+
+  // `shrink_to_fit` is a request, and this one answers "no": the block is only
+  // ever grown, which keeps `data()` stable across a mutation the standard
+  // does not promise stability for either.
+  void shrink_to_fit() {}
+
+  void push_back(CharT c) {
+    if (size_ == cap_) reserve_block(cap_ ? cap_ * 2 : 8);
+    data_[size_++] = c;
+    data_[size_] = (CharT)0;
+  }
+
+  void pop_back() {
+    if (size_) {
+      size_--;
+      data_[size_] = (CharT)0;
+    }
+  }
+
+  basic_string& append(const basic_string& other) {
+    return append(other.data_, other.size_);
+  }
+
+  basic_string& append(const CharT* text) {
+    return append(text, text ? Traits::length(text) : 0);
+  }
+
+  basic_string& append(const CharT* text, size_type count) {
+    if (count == 0) return *this;
+    reserve(size_ + count);
+    for (size_type i = 0; i < count; i++) data_[size_ + i] = text[i];
+    size_ += count;
+    data_[size_] = (CharT)0;
+    return *this;
+  }
+
+  basic_string& append(size_type count, CharT c) {
+    if (count == 0) return *this;
+    reserve(size_ + count);
+    for (size_type i = 0; i < count; i++) data_[size_ + i] = c;
+    size_ += count;
+    data_[size_] = (CharT)0;
+    return *this;
+  }
+
+  template <class It>
+  basic_string& append(It first, It last) {
+    for (It i = first; i != last; ++i) push_back(*i);
+    return *this;
+  }
+
+  basic_string& operator+=(const basic_string& other) { return append(other); }
+  basic_string& operator+=(const CharT* text) { return append(text); }
+  basic_string& operator+=(CharT c) {
+    push_back(c);
+    return *this;
+  }
+
+  basic_string& assign(const basic_string& other) {
+    return assign(other.data_, other.size_);
+  }
+
+  basic_string& assign(const CharT* text, size_type count) {
+    // The source may be this string's own block (`s.assign(s.data() + 1)`,
+    // `s = s`), so the count is taken before the block can be replaced.
+    assign_block(text, count);
+    return *this;
+  }
+
+  basic_string& assign(const CharT* text) {
+    return assign(text, text ? Traits::length(text) : 0);
+  }
+
+  basic_string& assign(size_type count, CharT c) {
+    reserve(count + 1);
+    for (size_type i = 0; i < count; i++) data_[i] = c;
+    size_ = count;
+    data_[size_] = (CharT)0;
+    return *this;
+  }
+
+  template <class It>
+  basic_string& assign(It first, It last) {
+    clear();
+    return append(first, last);
+  }
+
+  // [string.insert]: the characters that follow `pos` move right *from the end
+  // backwards*, so the source and destination never overlap in the direction the
+  // copy walks.  Nothing here takes the block's address before it is grown.
+  basic_string& insert(size_type pos, const basic_string& other) {
+    return insert(pos, other.data_, other.size_);
+  }
+
+  basic_string& insert(size_type pos, const CharT* text, size_type count) {
+    if (count == 0) return *this;
+    reserve(size_ + count);
+    for (size_type i = size_ + count; i > pos + count; i--) {
+      data_[i - 1] = data_[i - count - 1];
+    }
+    for (size_type i = 0; i < count; i++) data_[pos + i] = text[i];
+    size_ += count;
+    data_[size_] = (CharT)0;
+    return *this;
+  }
+
+  basic_string& insert(size_type pos, const CharT* text) {
+    return insert(pos, text, text ? Traits::length(text) : 0);
+  }
+
+  iterator erase(iterator first, iterator last) {
+    size_type index = (size_type)(first - data_);
+    size_type count = (size_type)(last - first);
+    for (size_type i = index; i + count < size_; i++) data_[i] = data_[i + count];
+    size_ -= count;
+    data_[size_] = (CharT)0;
+    return data_ + index;
+  }
+
+  iterator erase(iterator pos) { return erase(pos, pos + 1); }
+
+  int compare(const basic_string& other) const {
+    return compare(0, size_, other.data_, other.size_);
+  }
+
+  int compare(const CharT* text) const {
+    return compare(0, size_, text, text ? Traits::length(text) : 0);
+  }
+
+  int compare(size_type pos, size_type count, const CharT* text,
+              size_type n) const {
+    size_type mine = size_ - pos < count ? size_ - pos : count;
+    size_type theirs = n;
+    size_type common = mine < theirs ? mine : theirs;
+    int c = Traits::compare(data_ + pos, text, common);
+    if (c != 0) return c;
+    if (mine == theirs) return 0;
+    return mine < theirs ? -1 : 1;
+  }
+
+  basic_string substr(size_type pos = 0, size_type count = npos) const {
+    if (pos > size_) pos = size_;
+    size_type n = size_ - pos;
+    if (count < n) n = count;
+    return basic_string(data_ + pos, n);
+  }
+
+  size_type find(const basic_string& needle, size_type pos = 0) const {
+    return find(needle.data_, pos, needle.size_);
+  }
+
+  size_type find(CharT c, size_type pos = 0) const {
+    for (size_type i = pos; i < size_; i++) {
+      if (data_[i] == c) return i;
+    }
+    return npos;
+  }
+
+  size_type find(const CharT* needle, size_type pos = 0) const {
+    return find(needle, pos, needle ? Traits::length(needle) : 0);
+  }
+
+  size_type find(const CharT* needle, size_type pos, size_type count) const {
+    if (count == 0) return pos <= size_ ? pos : npos;
+    if (count > size_) return npos;
+    for (size_type i = pos; i + count <= size_; i++) {
+      size_type j = 0;
+      while (j < count && data_[i + j] == needle[j]) j++;
+      if (j == count) return i;
+    }
+    return npos;
+  }
+
+  size_type rfind(CharT c, size_type pos = npos) const {
+    size_type i = size_ ? size_ - 1 : 0;
+    if (pos < i) i = pos;
+    for (;;) {
+      if (data_[i] == c) return i;
+      if (i == 0) break;
+      i--;
+    }
+    return npos;
+  }
+
+  void swap(basic_string& other) {
+    CharT* d = data_;
+    data_ = other.data_;
+    other.data_ = d;
+    size_type s = size_;
+    size_ = other.size_;
+    other.size_ = s;
+    size_type c = cap_;
+    cap_ = other.cap_;
+    other.cap_ = c;
+  }
+
+ private:
+  // The block is `n + 1` characters wide: `n` live ones and a terminator.
+  void reserve_block(size_type n) {
+    CharT* fresh = new CharT[n + 1];
+    for (size_type i = 0; i < size_; i++) fresh[i] = data_[i];
+    if (data_) delete[] data_;
+    data_ = fresh;
+    cap_ = n;
+    data_[size_] = (CharT)0;
+  }
+
+  void free_block() {
+    delete[] data_;
+    data_ = 0;
+    size_ = 0;
+    cap_ = 0;
+  }
+
+  // Copy `n` characters in from `text` and terminator them.  The count is read
+  // by the caller *before* anything can replace the block, so `assign_block`
+  // copying out of this string's own block (`s = s.data() + 1`) is safe: the old
+  // block is only released after the copy the `reserve_block` above performed.
+  void assign_block(const CharT* text, size_type n) {
+    reserve_block(n);
+    for (size_type i = 0; i < n; i++) data_[i] = text[i];
+    size_ = n;
+    data_[size_] = (CharT)0;
+  }
+
+  CharT*    data_;
+  size_type size_;
+  size_type cap_;
+};
+
+typedef basic_string<char>     string;
+typedef basic_string<wchar_t>  wstring;
+typedef basic_string<char16_t> u16string;
+typedef basic_string<char32_t> u32string;
+
+// The free comparison operators ([string.nonmembers]/1), the standard's
+// spellings: three overloads each, so `s == "lit"` and `"lit" == s` both work
+// without a conversion through the constructor.
+template <class C, class T, class A>
+bool operator==(const basic_string<C, T, A>& a, const basic_string<C, T, A>& b) {
+  return a.size() == b.size() && T::compare(a.data(), b.data(), a.size()) == 0;
+}
+template <class C, class T, class A>
+bool operator==(const basic_string<C, T, A>& a, const C* b) {
+  return a.compare(b) == 0;
+}
+template <class C, class T, class A>
+bool operator==(const C* a, const basic_string<C, T, A>& b) {
+  return b.compare(a) == 0;
+}
+
+template <class C, class T, class A>
+bool operator!=(const basic_string<C, T, A>& a, const basic_string<C, T, A>& b) {
+  return !(a == b);
+}
+template <class C, class T, class A>
+bool operator!=(const basic_string<C, T, A>& a, const C* b) {
+  return a.compare(b) != 0;
+}
+template <class C, class T, class A>
+bool operator!=(const C* a, const basic_string<C, T, A>& b) {
+  return b.compare(a) != 0;
+}
+
+template <class C, class T, class A>
+bool operator<(const basic_string<C, T, A>& a, const basic_string<C, T, A>& b) {
+  return a.compare(b) < 0;
+}
+template <class C, class T, class A>
+bool operator<(const basic_string<C, T, A>& a, const C* b) {
+  return a.compare(b) < 0;
+}
+template <class C, class T, class A>
+bool operator<(const C* a, const basic_string<C, T, A>& b) {
+  return b.compare(a) > 0;
+}
+
+template <class C, class T, class A>
+bool operator>(const basic_string<C, T, A>& a, const basic_string<C, T, A>& b) {
+  return a.compare(b) > 0;
+}
+template <class C, class T, class A>
+bool operator>(const basic_string<C, T, A>& a, const C* b) {
+  return a.compare(b) > 0;
+}
+template <class C, class T, class A>
+bool operator>(const C* a, const basic_string<C, T, A>& b) {
+  return b.compare(a) < 0;
+}
+
+template <class C, class T, class A>
+bool operator<=(const basic_string<C, T, A>& a, const basic_string<C, T, A>& b) {
+  return a.compare(b) <= 0;
+}
+template <class C, class T, class A>
+bool operator<=(const basic_string<C, T, A>& a, const C* b) {
+  return a.compare(b) <= 0;
+}
+template <class C, class T, class A>
+bool operator<=(const C* a, const basic_string<C, T, A>& b) {
+  return b.compare(a) >= 0;
+}
+
+template <class C, class T, class A>
+bool operator>=(const basic_string<C, T, A>& a, const basic_string<C, T, A>& b) {
+  return a.compare(b) >= 0;
+}
+template <class C, class T, class A>
+bool operator>=(const basic_string<C, T, A>& a, const C* b) {
+  return a.compare(b) >= 0;
+}
+template <class C, class T, class A>
+bool operator>=(const C* a, const basic_string<C, T, A>& b) {
+  return b.compare(a) <= 0;
+}
+
+// The free concatenations ([string.op+]).  The four overloads that take a
+// single character or a `const CharT*` are what a formatter writes
+// (`charT + string + charT`), and the last two are found on the *right* operand
+// by ADL, which is the finding rule `tests/cpp/operator_adl.cpp` records.
+template <class C, class T, class A>
+basic_string<C, T, A> operator+(const basic_string<C, T, A>& a,
+                                const basic_string<C, T, A>& b) {
+  basic_string<C, T, A> out(a);
+  out.append(b);
+  return out;
+}
+template <class C, class T, class A>
+basic_string<C, T, A> operator+(const basic_string<C, T, A>& a, const C* b) {
+  basic_string<C, T, A> out(a);
+  out.append(b);
+  return out;
+}
+template <class C, class T, class A>
+basic_string<C, T, A> operator+(const C* a, const basic_string<C, T, A>& b) {
+  basic_string<C, T, A> out(a);
+  out.append(b);
+  return out;
+}
+template <class C, class T, class A>
+basic_string<C, T, A> operator+(const basic_string<C, T, A>& a, C b) {
+  basic_string<C, T, A> out(a);
+  out.push_back(b);
+  return out;
+}
+template <class C, class T, class A>
+basic_string<C, T, A> operator+(C a, const basic_string<C, T, A>& b) {
+  basic_string<C, T, A> out;
+  out.push_back(a);
+  out.append(b);
+  return out;
+}
+
+template <class C, class T, class A>
+void swap(basic_string<C, T, A>& a, basic_string<C, T, A>& b) {
+  a.swap(b);
+}
+
+// `hash<basic_string>` ([unord.hash]): the standard puts it in <string>, and
+// every `unordered_set<std::string>` reaches for it.  FNV-1a over the
+// characters; the container only needs a hash that spreads.
+//
+// One *partial* over the three template parameters, the way the standard writes
+// it: its pattern names a dependent template-id (`basic_string<C, T, A>`) and
+// deduction matches it for all four typedefs at once.
+template <class C, class T, class A>
+struct hash<basic_string<C, T, A> > {
+  size_t operator()(const basic_string<C, T, A>& s) const {
+    size_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < s.size(); i++) { h ^= (size_t)s[i]; h *= 1099511628211ull; }
+    return h;
+  }
+};
+
+}  // namespace std
+
+namespace std {
+
+class out_of_range : public exception {
+ public:
+  explicit out_of_range(const string& what) : message_(what) {}
+  explicit out_of_range(const char* what) : message_(what) {}
+  virtual ~out_of_range() {}
+  virtual const char* what() const { return message_.c_str(); }
+ private:
+  string message_;
+};
+
+}  // namespace std
+
+// `std::to_string`: the decimal spelling of a number.  The integer forms are
+// the ones the corpus writes (`std::to_string(127u)`); the floating forms print
+// six digits after the point, which is what the standard asks of them, and they
+// share `<ios>`'s digit loop's shape rather than a locale facet this tree has
+// not shipped.
+namespace std {
+
+inline basic_string<char> to_string(long long v) {
+  char buf[24];
+  int n = 0;
+  unsigned long long mag = v < 0 ? (unsigned long long)(-(v + 1)) + 1ull
+                                 : (unsigned long long)v;
+  char tmp[24];
+  int k = 0;
+  if (!mag) tmp[k++] = '0';
+  while (mag) { tmp[k++] = (char)('0' + (int)(mag % 10)); mag /= 10; }
+  if (v < 0) buf[n++] = '-';
+  while (k) buf[n++] = tmp[--k];
+  buf[n] = 0;
+  return basic_string<char>(buf, (unsigned long long)n);
+}
+
+inline basic_string<char> to_string(unsigned long long v) {
+  char buf[24];
+  int n = 0;
+  char tmp[24];
+  int k = 0;
+  if (!v) tmp[k++] = '0';
+  while (v) { tmp[k++] = (char)('0' + (int)(v % 10)); v /= 10; }
+  while (k) buf[n++] = tmp[--k];
+  buf[n] = 0;
+  return basic_string<char>(buf, (unsigned long long)n);
+}
+
+inline basic_string<char> to_string(int v) { return to_string((long long)v); }
+inline basic_string<char> to_string(long v) { return to_string((long long)v); }
+inline basic_string<char> to_string(unsigned int v) { return to_string((unsigned long long)v); }
+inline basic_string<char> to_string(unsigned long v) { return to_string((unsigned long long)v); }
+
+inline basic_string<char> to_string(double v) {
+  char buf[64];
+  int n = 0;
+  if (v < 0) { buf[n++] = '-'; v = -v; }
+  unsigned long long ip = (unsigned long long)v;
+  char tmp[24];
+  int k = 0;
+  if (!ip) tmp[k++] = '0';
+  while (ip) { tmp[k++] = (char)('0' + (int)(ip % 10)); ip /= 10; }
+  while (k) buf[n++] = tmp[--k];
+  buf[n++] = '.';
+  double f = v - (double)(unsigned long long)v;
+  for (int i = 0; i < 6; i++) {
+    f *= 10.0;
+    int d = (int)f;
+    if (d > 9) d = 9;
+    buf[n++] = (char)('0' + d);
+    f -= (double)d;
+  }
+  buf[n] = 0;
+  return basic_string<char>(buf, (unsigned long long)n);
+}
+
+inline basic_string<char> to_string(float v) { return to_string((double)v); }
+
+}  // namespace std
+
+#endif

@@ -1,0 +1,78 @@
+// <bitset> - a fixed-width bit array.  `test`/`set`/`reset`/`count`/`size`, and
+// `operator[]` returning a proxy so `b[3] = 1` writes a bit.
+#ifndef PMINI_BITSET
+#define PMINI_BITSET
+
+#include <cstddef>
+
+namespace std {
+
+template <size_t N>
+class bitset {
+ public:
+  class reference {
+   public:
+    reference(bitset<N>* owner, size_t index) : owner_(owner), index_(index) {}
+    operator bool() const { return owner_->test(index_); }
+    reference& operator=(bool value) {
+      if (value) owner_->set(index_);
+      else owner_->reset(index_);
+      return *this;
+    }
+    reference& operator=(const reference& other) {
+      return operator=((bool)other);
+    }
+   private:
+    bitset<N>* owner_;
+    size_t     index_;
+  };
+
+  bitset() { reset(); }
+  bitset(unsigned long long value) {
+    reset();
+    words_[0] = value;
+    mask_last();
+  }
+
+  size_t size() const { return N; }
+  bool test(size_t i) const { return (words_[i / 64] >> (i % 64)) & 1ull; }
+  bool operator[](size_t i) const { return test(i); }
+  reference operator[](size_t i) { return reference(this, i); }
+
+  bitset& set() {
+    for (size_t i = 0; i < words(); i++) words_[i] = ~0ull;
+    mask_last();
+    return *this;
+  }
+  bitset& set(size_t i) { words_[i / 64] |= (1ull << (i % 64)); return *this; }
+  bitset& reset() {
+    for (size_t i = 0; i < words(); i++) words_[i] = 0;
+    return *this;
+  }
+  bitset& reset(size_t i) { words_[i / 64] &= ~(1ull << (i % 64)); return *this; }
+  bitset& flip() {
+    for (size_t i = 0; i < words(); i++) words_[i] = ~words_[i];
+    mask_last();
+    return *this;
+  }
+
+  size_t count() const {
+    size_t n = 0;
+    for (size_t i = 0; i < N; i++) if (test(i)) n++;
+    return n;
+  }
+  bool none() const { return count() == 0; }
+  bool any() const { return count() != 0; }
+  bool all() const { return count() == N; }
+
+ private:
+  static size_t words() { return (N + 63) / 64; }
+  void mask_last() {
+    if (N % 64) words_[words() - 1] &= ((1ull << (N % 64)) - 1ull);
+  }
+  unsigned long long words_[(N + 63) / 64];
+};
+
+}  // namespace std
+
+#endif

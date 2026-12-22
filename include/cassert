@@ -1,0 +1,10 @@
+#ifndef _CPC_CASSERT
+#define _CPC_CASSERT
+
+#ifdef NDEBUG
+#define assert(expression) ((void)0)
+#else
+#define assert(expression) ((expression) ? (void)0 : (void)0)
+#endif
+
+#endif

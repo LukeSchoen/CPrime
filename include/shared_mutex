@@ -1,0 +1,94 @@
+// pmini's shipped <shared_mutex> - kernel32's slim reader/writer lock in its
+// shared and exclusive modes, so the link set stays `-nostdlib -lkernel32`.  The
+// lock itself is the same single pointer `<mutex>` uses; only the acquire and
+// release calls differ.
+#ifndef PMINI_SHARED_MUTEX
+#define PMINI_SHARED_MUTEX
+
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+
+extern "C" void InitializeSRWLock(void*);
+extern "C" void AcquireSRWLockExclusive(void*);
+extern "C" void ReleaseSRWLockExclusive(void*);
+extern "C" unsigned char TryAcquireSRWLockExclusive(void*);
+extern "C" void AcquireSRWLockShared(void*);
+extern "C" void ReleaseSRWLockShared(void*);
+extern "C" unsigned char TryAcquireSRWLockShared(void*);
+
+namespace std {
+
+class shared_mutex {
+ public:
+  shared_mutex() {
+    lock_ = 0;
+    InitializeSRWLock(&lock_);
+  }
+  ~shared_mutex() {}
+  shared_mutex(const shared_mutex&) = delete;
+  shared_mutex& operator=(const shared_mutex&) = delete;
+
+  // Exclusive (writer).
+  void lock() { AcquireSRWLockExclusive(&lock_); }
+  void unlock() { ReleaseSRWLockExclusive(&lock_); }
+  bool try_lock() { return TryAcquireSRWLockExclusive(&lock_) ? true : false; }
+
+  // Shared (reader).
+  void lock_shared() { AcquireSRWLockShared(&lock_); }
+  void unlock_shared() { ReleaseSRWLockShared(&lock_); }
+  bool try_lock_shared() { return TryAcquireSRWLockShared(&lock_) ? true : false; }
+
+ private:
+  void* lock_;
+};
+
+// `shared_lock<M>`: the reader-side guard, which is what `lock_guard` is for the
+// exclusive side.
+template <class M>
+class shared_lock {
+ public:
+  explicit shared_lock(M& m) : m_(&m), owns_(true) { m_->lock_shared(); }
+  // A guard is *movable* and not copyable ([thread.lock.shared.cons]): moving
+  // transfers the ownership, and the moved-from guard owns nothing.
+  shared_lock(shared_lock&& other) : m_(other.m_), owns_(other.owns_) {
+    other.m_ = 0;
+    other.owns_ = false;
+  }
+  shared_lock& operator=(shared_lock&& other) {
+    if (this != &other) {
+      if (owns_) m_->unlock_shared();
+      m_ = other.m_;
+      owns_ = other.owns_;
+      other.m_ = 0;
+      other.owns_ = false;
+    }
+    return *this;
+  }
+  ~shared_lock() { if (owns_) m_->unlock_shared(); }
+  shared_lock(const shared_lock&) = delete;
+  shared_lock& operator=(const shared_lock&) = delete;
+
+  // The ownership the *constructor* took: `owns_lock()` answers whether this
+  // guard still holds the shared lock, and `unlock` gives it up once.  The
+  // destructor then has nothing left to release.
+  bool owns_lock() const { return owns_; }
+  // `try_lock` is the standard's *upgrade*: a guard that already owns the lock
+  // answers false, and a released one tries for shared ownership ([thread.lock.shared]/8).
+  bool try_lock() {
+    if (owns_ || !m_) return false;
+    owns_ = m_->try_lock_shared();
+    return owns_;
+  }
+  void unlock() {
+    if (owns_) { m_->unlock_shared(); owns_ = false; }
+  }
+
+ private:
+  M* m_;
+  bool owns_;
+};
+
+}  // namespace std
+
+#endif

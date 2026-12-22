@@ -1,0 +1,7 @@
+exit: 0
+--- output ---
+1 0 0 -1 default
+2 3 4 70 pair
+2
+green red blue
+0 7

@@ -1,0 +1,183 @@
+// pmini's shipped <string_view> - a non-owning view of a character array, written
+// from scratch.  It is deliberately the subset the rest of C++ is written with:
+// construction from a `const char*` or a (pointer, count) pair, `size`/`data`,
+// `substr`, the trimming mutations, `compare`/`find`, and the comparison
+// operators - all backed by the plain loops a view over characters needs.
+//
+// The members are not `constexpr` here: a view used in a constant expression is a
+// later decision, and a non-constexpr member is callable at run time either way.
+#ifndef PMINI_STRING_VIEW
+#define PMINI_STRING_VIEW
+
+#include <cstddef>
+#include <cstring>
+
+namespace std {
+
+#ifndef PMINI_CHAR_TRAITS_DEFINED
+#define PMINI_CHAR_TRAITS_DEFINED
+template <class CharT>
+struct char_traits {
+  typedef CharT char_type;
+  typedef int int_type;
+  typedef long long off_type;
+  typedef unsigned long long pos_type;
+  typedef char state_type;
+  static size_t length(const CharT* s) {
+    size_t n = 0;
+    while (s[n] != (CharT)0) n++;
+    return n;
+  }
+  static int compare(const CharT* a, const CharT* b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+      if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+  }
+  static const CharT* find(const CharT* s, size_t n, const CharT& c) {
+    for (size_t i = 0; i < n; i++) if (s[i] == c) return s + i;
+    return 0;
+  }
+  static CharT* copy(CharT* d, const CharT* s, size_t n) {
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return d;
+  }
+  static CharT* move(CharT* d, const CharT* s, size_t n) {
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return d;
+  }
+  static CharT* assign(CharT* d, size_t n, CharT c) {
+    for (size_t i = 0; i < n; i++) d[i] = c;
+    return d;
+  }
+  static bool eq(CharT a, CharT b) { return a == b; }
+  static bool lt(CharT a, CharT b) { return a < b; }
+  static int_type eof() { return -1; }
+  static int_type to_int_type(CharT c) { return (int_type)c; }
+  static CharT to_char_type(int_type c) { return (CharT)c; }
+  static bool eq_int_type(int_type a, int_type b) { return a == b; }
+  static int_type not_eof(int_type c) { return c == eof() ? 0 : c; }
+};
+#endif
+
+template <class CharT, class Traits = char_traits<CharT> >
+class basic_string_view {
+ public:
+  typedef Traits            traits_type;
+  typedef CharT             value_type;
+  typedef size_t            size_type;
+  typedef const CharT*      const_iterator;
+  typedef const_iterator    iterator;
+
+  // `npos` is the "not found" answer: the largest size_type there is.
+  static const size_type npos = (size_type)-1;
+
+  basic_string_view() : data_(0), size_(0) {}
+  basic_string_view(const CharT* text, size_type count) : data_(text), size_(count) {}
+  basic_string_view(const CharT* text)
+      : data_(text), size_(0) {
+    while (data_ && data_[size_] != (CharT)0) ++size_;
+  }
+
+  const_iterator begin() const { return data_; }
+  const_iterator end() const { return data_ + size_; }
+  const CharT* data() const { return data_; }
+  size_type size() const { return size_; }
+  size_type length() const { return size_; }
+  bool empty() const { return size_ == 0; }
+
+  CharT operator[](size_type index) const { return data_[index]; }
+  CharT front() const { return data_[0]; }
+  CharT back() const { return data_[size_ - 1]; }
+
+  basic_string_view substr(size_type pos = 0, size_type count = npos) const {
+    if (pos > size_) pos = size_;
+    size_type n = size_ - pos;
+    if (count < n) n = count;
+    return basic_string_view(data_ + pos, n);
+  }
+
+  // The two trims are what a parser uses instead of an index variable.
+  void remove_prefix(size_type n) {
+    data_ += n;
+    size_ -= n;
+  }
+  void remove_suffix(size_type n) { size_ -= n; }
+
+  int compare(basic_string_view other) const {
+    size_type n = size_ < other.size_ ? size_ : other.size_;
+    for (size_type i = 0; i < n; i++) {
+      if (data_[i] != other.data_[i]) return data_[i] < other.data_[i] ? -1 : 1;
+    }
+    if (size_ == other.size_) return 0;
+    return size_ < other.size_ ? -1 : 1;
+  }
+
+  size_type find(basic_string_view needle, size_type pos = 0) const {
+    if (needle.size_ == 0) return pos <= size_ ? pos : npos;
+    if (needle.size_ > size_) return npos;
+    for (size_type i = pos; i + needle.size_ <= size_; i++) {
+      size_type j = 0;
+      while (j < needle.size_ && data_[i + j] == needle.data_[j]) j++;
+      if (j == needle.size_) return i;
+    }
+    return npos;
+  }
+
+  size_type find(CharT c, size_type pos = 0) const {
+    for (size_type i = pos; i < size_; i++) {
+      if (data_[i] == c) return i;
+    }
+    return npos;
+  }
+
+  // `rfind`: the *last* occurrence at or before `pos` ([string.view.find]/4).
+  // `pos` is the whole-view maximum when it is `npos`, and an empty needle
+  // matches at `min(pos, size())`.
+  size_type rfind(basic_string_view needle, size_type pos = npos) const {
+    if (needle.size_ == 0) return pos < size_ ? pos : size_;
+    if (needle.size_ > size_) return npos;
+    size_type last = size_ - needle.size_;     // the highest start position
+    if (pos < last) last = pos;                // `npos` is the maximum
+    for (size_type i = last + 1; i > 0; i--) {
+      size_type at = i - 1;
+      size_type j = 0;
+      while (j < needle.size_ && data_[at + j] == needle.data_[j]) j++;
+      if (j == needle.size_) return at;
+    }
+    return npos;
+  }
+
+  size_type rfind(CharT c, size_type pos = npos) const {
+    if (size_ == 0) return npos;
+    size_type last = size_ - 1;
+    if (pos < last) last = pos;
+    for (size_type i = last + 1; i > 0; i--) {
+      if (data_[i - 1] == c) return i - 1;
+    }
+    return npos;
+  }
+
+  // The standard writes these six as non-members; here they are *members*,
+  // because ADL for these spellings remains incomplete.  A member is found by
+  // both compilers,
+  // and the `const char*` forms still arrive through the converting constructor,
+  // so `v == "literal"` and `v < other` behave the same either way.  The one
+  // spelling this rules out is `"literal" == v`.
+  bool operator==(basic_string_view o) const { return size_ == o.size_ && compare(o) == 0; }
+  bool operator!=(basic_string_view o) const { return !(*this == o); }
+  bool operator<(basic_string_view o) const { return compare(o) < 0; }
+  bool operator>(basic_string_view o) const { return compare(o) > 0; }
+  bool operator<=(basic_string_view o) const { return compare(o) <= 0; }
+  bool operator>=(basic_string_view o) const { return compare(o) >= 0; }
+
+ private:
+  const CharT* data_;
+  size_type   size_;
+};
+
+typedef basic_string_view<char, char_traits<char> > string_view;
+
+}  // namespace std
+
+#endif

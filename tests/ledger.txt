@@ -1,0 +1,29 @@
+# The clause ledger (G5.1).  Each line is `<clause area> <test> [test ...]`: the
+# areas are the ones compatibility.md's accepted table names, and the tests are
+# corpus cases (`<name>` resolves to tests/cpp/<name>.cpp, tests/c/<name>.c,
+# tests/pp/<name>.cpp, or tests/negative/<name>.cpp).  `-Gate ledger` fails if a
+# listed area has no test or a corpus test belongs to no area.  The last row is
+# the shipped library subset, which compatibility.md lists as its own section.
+preprocessing      conditionals macros corners include lexer
+lexical            lexer string_literals raw_strings interned_types alternative_tokens float_literal_suffix wide_characters
+declarations       basics globals objects attributes gnu_packed alignas static_members nested_template_declarator sizeof_dependent_member auto_const_reference_copy auto_prvalue_elision
+types              pointers structs functions const_types const_qual refs decltype_member ctad function_types dependent_function_pointer function_pointer_enum_tag function_typedef_parameter
+expressions        numbers compare logic operators conversions float_bits float_math float_negative simd_intrinsics paren_comma placement_new array_new conditional_lvalue member_pointers member_const_pointer receiver
+statements         mixed ranged_for node_range logic ternary_loops big_function multi_return conditions 
+classes            classes objects member_types member_calls member_lookup_order member_name_hiding lazy_members nested_types multiple_bases virtual_inheritance member_class_templates static_member_definition
+special members    ctor_init object_lifetime short_circuit_lifetime by_value_params by_value_move move_semantics reference_params destructor_calls template_assignment_not_special
+overloads          overloads argument_conversion variadic_minmax operator_candidate_union braced_overload operator_template_cache
+conversions        conversions argument_conversion argument_convert explicit_args pointer_null pointer_from_integer converting_ctor_template converting_ctor_default member_conversion_argument class_conversion_assignment
+initialization     brace_init initializer_list ctor_init member_ctor_conversion direct_init_copy paren_direct_initializer default_member_init class_packs binding_shapes by_value_move implicit_move_argument implicit_memberwise_init init_lists global_init global_dynamic_init global_init_templates global_initializer_fallback static_object_construction static_initializer_list static_local_class_init subobject_address pack_placement_scalar pack_aggregate_placement
+namespaces         explicit_args headers unnamed_namespace_qualified anonymous_qualified_same_scope
+templates          templates class_templates class_template_static_call trait_dependent_identity instantiation_state member_templates static_member_templates ctor_templates variable_templates non_type_params value_pack specialization explicit_value_specialization partial_specialization dependent_tmplid_partial alias_templates packs forward_array_pack pack_25_initializer class_packs if_constexpr lazy_members out_of_line out_of_line_template nested_template_out_of_line injected_qualified_argument template_type_enum_value explicit_args dependent_member_type template_unnamed template_template pack_pointers member_pointer_patterns template_nondependent_conversion template_instance_reuse dependent_value_parameter class_template_forward_definition member_template_specialization template_static_alias
+two-phase lookup   dependent_names operator_adl two_phase_adl_overload_window
+SFINAE             type_traits traits_constructibility
+lambdas            lambdas lambda_capture_reference generic_lambdas object_copy_lifetime
+constexpr          constexpr constexpr_statements decltype_assert auto_return constexpr_memory constexpr_strings
+exceptions         exceptions catch_base function_try local_class_exception exception_spec exception_runtime retained_exception
+RTTI               rtti dynamic_cast
+virtual functions  virtual pure_virtual
+noexcept           noexcept_spec decltype_assert
+structured bindings  structured_bindings
+shipped library    memory shared_ptr atomic stdatomic.h atomic_widths sync_legacy atomic_thread_contention string_view string vector tuple algorithms any chrono thread mutex scoped_lock_ctad shared_mutex condition_variable future future_promise library_cpp17_edges c_library c_headers move_forward declval containers ordered_containers unordered_containers multimap_operations functional_function initializer_list headers io fstream iostream regex valarray codecvt placement_overloads std_headers stdexcept system_error charconv namespace_member_symbols random filesystem locale clocale variant variant_stage2 stdarg.h cstdarg crt_stat64_shape long_double_sqrt crt_compat_aliases

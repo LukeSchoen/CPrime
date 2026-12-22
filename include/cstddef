@@ -1,0 +1,51 @@
+// pmini's shipped <cstddef> - written from scratch, no borrowed code.
+#ifndef PM_CSTDDEF
+#define PM_CSTDDEF
+
+#ifdef __cplusplus
+namespace std {
+#ifdef __PMINI_HAS_BUILTIN_SIZE_T
+  using ::size_t;
+  using ::ptrdiff_t;
+#else
+  typedef unsigned long long size_t;
+  typedef long long          ptrdiff_t;
+#endif
+  typedef decltype(nullptr)  nullptr_t;
+
+  class byte {
+   public:
+    constexpr explicit byte(unsigned char value) : value_(value) {}
+    constexpr unsigned char raw() const { return value_; }
+    constexpr byte operator|(byte other) const { return byte(value_ | other.value_); }
+    constexpr byte operator&(byte other) const { return byte(value_ & other.value_); }
+    constexpr byte operator^(byte other) const { return byte(value_ ^ other.value_); }
+    constexpr byte operator~() const { return byte(~value_); }
+    byte& operator|=(byte other) { value_ |= other.value_; return *this; }
+    byte& operator&=(byte other) { value_ &= other.value_; return *this; }
+    byte& operator^=(byte other) { value_ ^= other.value_; return *this; }
+    constexpr bool operator==(byte other) const { return value_ == other.value_; }
+    constexpr bool operator!=(byte other) const { return value_ != other.value_; }
+   private:
+    unsigned char value_;
+  };
+
+  template <class IntegerType>
+  inline constexpr IntegerType to_integer(byte value) noexcept {
+    return static_cast<IntegerType>(value.raw());
+  }
+}
+#endif
+
+#if defined(__cplusplus) && !defined(__PMINI_HAS_BUILTIN_SIZE_T)
+typedef std::size_t    size_t;
+typedef std::ptrdiff_t ptrdiff_t;
+#elif !defined(__cplusplus)
+typedef unsigned long long size_t;
+typedef long long ptrdiff_t;
+#endif
+
+#define NULL 0
+#define offsetof(type, member) ((size_t)&(((type*)0)->member))
+
+#endif

@@ -1,0 +1,120 @@
+// <random> - the standard's Mersenne twister, written from the standard's own
+// parameters.  MT19937 of [rand.predef]: w=32, n=624, m=397, r=31,
+// a=0x9908B0DF, u=11, d=0xFFFFFFFF, s=7, b=0x9D2C5680, t=15, c=0xEFC60000,
+// l=18, seeding multiplier 1812433253.  A default-seeded mt19937 returns
+// 4123659995 on its 10000th call - the anchor tests/cpp/random.cpp asserts.
+// The *spelling* is the one this compiler parses (a literal array bound, the
+// index advanced without `%`, each mask in a named local, and no body calling
+// the class's own `operator()` by its spelled-out name - that call is what the
+// reader stops on, so `discard` and `operator()` both call a private `next()`).
+#ifndef PMINI_RANDOM_H
+#define PMINI_RANDOM_H
+
+extern "C" unsigned long long GetTickCount64();
+
+namespace std {
+
+class random_device {
+ public:
+  typedef unsigned int result_type;
+  random_device() : state_(GetTickCount64()) {}
+  unsigned int operator()() {
+    // xorshift64* over the kernel tick, sufficient in distribution for the
+    // non-cryptographic random_device surface and deterministic only on equal
+    // seeds.
+    state_ ^= state_ >> 12;
+    state_ ^= state_ << 25;
+    state_ ^= state_ >> 27;
+    unsigned long long x = state_ * 2685821657736338717ull;
+    return (unsigned int)(x >> 32);
+  }
+  double entropy() const { return 32.0; }
+  unsigned int min() const { return 0; }
+  unsigned int max() const { return 0xffffffffu; }
+ private:
+  unsigned long long state_;
+};
+
+class mt19937 {
+ public:
+  // A class-scope typedef *before* the bodies that use it: a nested typedef is
+  // resolved as a local's type when the body follows it (probe build/r1.cpp is
+  // green; build/r2.cpp, typedef after the body, is `expected ';' after a member
+  // declaration`).
+  typedef unsigned long ulong;
+
+  mt19937() { seed_state(5489ul); }              // [rand.predef]/1
+  explicit mt19937(ulong value) { seed_state(value); }
+
+  void seed(ulong value) { seed_state(value); }
+
+  ulong operator()() { return next(); }
+
+  void discard(ulong count) {
+    ulong i = 0;
+    while (i < count) { (void)next(); i = i + 1ul; }
+  }
+
+ private:
+  // The twist (once every 624 draws) and the tempering ([rand.eng.mers]/4-5).
+  // This is the only body that runs the engine forward, so no body names
+  // `operator()` - the construct that stopped the reader.
+  ulong next() {
+    if (index_ >= 624ul) twist();
+    ulong y = state_[index_];
+    index_ = index_ + 1ul;
+    ulong t = y >> 11;
+    y = y ^ t;
+    t = y << 7;
+    t = t & 0x9D2C5680ul;
+    y = y ^ t;
+    t = y << 15;
+    t = t & 0xEFC60000ul;
+    y = y ^ t;
+    t = y >> 18;
+    y = y ^ t;
+    return y & 0xFFFFFFFFul;
+  }
+
+  void seed_state(ulong value) {
+    state_[0] = value & 0xFFFFFFFFul;
+    ulong i = 1ul;
+    while (i < 624ul) {
+      ulong prev = state_[i - 1ul];
+      ulong x = prev >> 30;
+      x = prev ^ x;
+      ulong product = 1812433253ul * x;
+      state_[i] = (product + i) & 0xFFFFFFFFul;
+      i = i + 1ul;
+    }
+    index_ = 624ul;                              // the first draw twists
+  }
+
+  void twist() {
+    ulong i = 0ul;
+    while (i < 624ul) {
+      ulong j = i + 1ul;
+      if (j >= 624ul) j = 0ul;
+      ulong hi = state_[i] & 0x80000000ul;
+      ulong lo = state_[j] & 0x7FFFFFFFul;
+      ulong x = hi | lo;
+      ulong xA = x >> 1;
+      ulong bit = x & 1ul;
+      if (bit) xA = xA ^ 0x9908B0DFul;
+      ulong k = i + 397ul;
+      if (k >= 624ul) k = k - 624ul;
+      state_[i] = state_[k] ^ xA;
+      i = i + 1ul;
+    }
+    index_ = 0ul;
+  }
+
+  ulong state_[624];
+  ulong index_;
+};
+
+typedef mt19937 default_random_engine;
+
+}  // namespace std
+
+#endif

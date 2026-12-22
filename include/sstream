@@ -1,0 +1,380 @@
+// pmini's shipped <sstream> - `basic_stringbuf` and the three string streams,
+// written from scratch.  The buffer is a `std::string` and a cursor: the put
+// side writes at the cursor (appending when it is at the end, exactly what the
+// `app` open mode asks for) and the get side reads at it, so one object serves
+// both directions and `seekg`/`seekp` move the same cursor.
+//
+// The three stream classes derive from *both* `basic_istream` and
+// `basic_ostream` so that `std::istream& in = s; std::ostream& out = s;` works
+// the way the standard says.  pmini has no virtual base classes yet, so the two
+// `basic_ios` subobjects are two, and the string stream's own members - state,
+// `clear`, `rdbuf`, `str` - forward to the one shared buffer and to the *input*
+// side's state bits, which is where a read records what it saw.
+#include <ios>
+#include <istream>
+#include <ostream>
+#include <streambuf>
+#include <string>
+#include <locale>
+
+#ifndef PM_SSTREAM
+#define PM_SSTREAM
+
+namespace std {
+
+template <class charT, class traits = char_traits<charT> >
+class basic_stringbuf : public basic_streambuf<charT, traits> {
+ public:
+  typedef charT                          char_type;
+  typedef traits                         traits_type;
+  typedef typename traits::int_type      int_type;
+  typedef typename traits::pos_type      pos_type;
+  typedef typename traits::off_type      off_type;
+  typedef basic_string<charT, traits>    string_type;
+
+  basic_stringbuf() : buf_(), gpos_(0), ppos_(0) {}
+  explicit basic_stringbuf(ios_base::openmode which) : buf_(), gpos_(0), ppos_(0) {
+    if (which & (ios_base::app | ios_base::ate)) ppos_ = (long long)buf_.size();
+  }
+  explicit basic_stringbuf(const string_type& s,
+                           ios_base::openmode which = (ios_base::openmode)(ios_base::in | ios_base::out))
+      : buf_(s), gpos_(0), ppos_(0) {
+    if (which & (ios_base::app | ios_base::ate)) ppos_ = (long long)buf_.size();
+  }
+
+  string_type str() const { return buf_; }
+  void str(const string_type& s) { buf_ = s; gpos_ = 0; ppos_ = 0; }
+  // The cursor and the starting text are set through this call rather than
+  // through a member-initializer list: a constructor whose initializer list
+  // also names a template-id base drops its member initializers in the shipped
+  // parser (probe `build/p3.cpp` - `std::ostringstream o; o.put('X')` faulted
+  // because the buffer's cursor was never set).
+  void open_with(ios_base::openmode which, const string_type* s) {
+    if (s) { buf_ = *s; gpos_ = 0; ppos_ = 0; }
+    if (which & (ios_base::app | ios_base::ate)) ppos_ = (long long)buf_.size();
+  }
+
+  streamsize xsputn(const char_type* s, streamsize n) {
+    for (streamsize i = 0; i < n; i++) put1(s[i]);
+    return n;
+  }
+  int_type overflow(int_type c) {
+    if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::eof();
+    put1(traits_type::to_char_type(c));
+    return c;
+  }
+  streamsize xsgetn(char_type* s, streamsize n) {
+    streamsize got = 0;
+    for (streamsize i = 0; i < n; i++) {
+      if (gpos_ >= (long long)buf_.size()) break;
+      s[i] = buf_[(unsigned long long)gpos_];
+      gpos_++;
+      got++;
+    }
+    return got;
+  }
+  int_type underflow() {
+    if (gpos_ >= (long long)buf_.size()) return traits_type::eof();
+    return traits_type::to_int_type(buf_[(unsigned long long)gpos_]);
+  }
+  int_type uflow() {
+    if (gpos_ >= (long long)buf_.size()) return traits_type::eof();
+    char_type c = buf_[(unsigned long long)gpos_];
+    gpos_++;
+    return traits_type::to_int_type(c);
+  }
+  // The get and the put position are *two* cursors ([stringbuf]): a write does
+  // not move the read position, which is what makes the round trip
+  // `stream << 7; stream >> value;` read what the write just put there.
+  pos_type seekoff(off_type off, ios_base::seekdir dir, ios_base::openmode which) {
+    int in = (which & ios_base::in) ? 1 : 0;
+    int out = (which & ios_base::out) ? 1 : 0;
+    if (!in && !out) { in = 1; out = 1; }
+    if (in) {
+      long long base = 0;
+      if (dir == ios_base::cur) base = gpos_;
+      else if (dir == ios_base::end) base = (long long)buf_.size();
+      long long at = base + off;
+      if (at < 0) return pos_type(-1);
+      gpos_ = at;
+    }
+    if (out) {
+      long long base = 0;
+      if (dir == ios_base::cur) base = ppos_;
+      else if (dir == ios_base::end) base = (long long)buf_.size();
+      long long at = base + off;
+      if (at < 0) return pos_type(-1);
+      ppos_ = at;
+    }
+    return (pos_type)(in ? gpos_ : ppos_);
+  }
+  pos_type seekpos(pos_type p, ios_base::openmode which) {
+    if ((long long)p < 0) return pos_type(-1);
+    int in = (which & ios_base::in) ? 1 : 0;
+    int out = (which & ios_base::out) ? 1 : 0;
+    if (!in && !out) { in = 1; out = 1; }
+    if (in) gpos_ = (long long)p;
+    if (out) ppos_ = (long long)p;
+    return p;
+  }
+
+ private:
+  void put1(char_type c) {
+    if (ppos_ < (long long)buf_.size()) buf_[(unsigned long long)ppos_] = c;
+    else buf_.push_back(c);
+    ppos_++;
+  }
+  string_type buf_;
+  long long   gpos_;
+  long long   ppos_;
+};
+
+template <class charT, class traits = char_traits<charT> >
+class basic_istringstream : public basic_istream<charT, traits> {
+ public:
+  typedef charT                       char_type;
+  typedef traits                      traits_type;
+  typedef basic_string<charT, traits> string_type;
+  typedef basic_stringbuf<charT, traits> buf_type;
+
+  basic_istringstream() : basic_istream<charT, traits>() {
+    buf_.open_with((ios_base::openmode)ios_base::in, 0);
+    this->set_buf(&buf_);
+  }
+  explicit basic_istringstream(ios_base::openmode which) : basic_istream<charT, traits>() {
+    buf_.open_with(which, 0);
+    this->set_buf(&buf_);
+  }
+  explicit basic_istringstream(const string_type& s,
+                               ios_base::openmode which = (ios_base::openmode)ios_base::in)
+      : basic_istream<charT, traits>() {
+    buf_.open_with(which, &s);
+    this->set_buf(&buf_);
+  }
+  buf_type* rdbuf() const { return (buf_type*)&buf_; }
+  string_type str() const { return buf_.str(); }
+  void str(const string_type& s) { buf_.str(s); }
+
+ private:
+  buf_type buf_;
+};
+
+template <class charT, class traits = char_traits<charT> >
+class basic_ostringstream : public basic_ostream<charT, traits> {
+ public:
+  typedef charT                       char_type;
+  typedef traits                      traits_type;
+  typedef basic_string<charT, traits> string_type;
+  typedef basic_stringbuf<charT, traits> buf_type;
+
+  basic_ostringstream() : basic_ostream<charT, traits>() {
+    buf_.open_with((ios_base::openmode)ios_base::out, 0);
+    this->set_buf(&buf_);
+  }
+  explicit basic_ostringstream(ios_base::openmode which) : basic_ostream<charT, traits>() {
+    buf_.open_with(which, 0);
+    this->set_buf(&buf_);
+  }
+  explicit basic_ostringstream(const string_type& s,
+                               ios_base::openmode which = (ios_base::openmode)ios_base::out)
+      : basic_ostream<charT, traits>() {
+    buf_.open_with(which, &s);
+    this->set_buf(&buf_);
+  }
+  buf_type* rdbuf() const { return (buf_type*)&buf_; }
+  string_type str() const { return buf_.str(); }
+  void str(const string_type& s) { buf_.str(s); }
+
+ private:
+  buf_type buf_;
+};
+
+// `basic_stringstream` is the one class with both directions.  Every member the
+// two bases would make ambiguous (`fail`, `eof`, `clear`, ...) is declared here
+// and forwards to the input side, which is the side that records a read.
+template <class charT, class traits = char_traits<charT> >
+class basic_stringstream : public basic_istream<charT, traits>,
+                           public basic_ostream<charT, traits> {
+ public:
+  typedef charT                          char_type;
+  typedef traits                         traits_type;
+  typedef basic_string<charT, traits>    string_type;
+  typedef basic_stringbuf<charT, traits> buf_type;
+  typedef basic_istream<charT, traits>   in_type;
+  typedef basic_ostream<charT, traits>   out_type;
+
+  basic_stringstream() : in_type(), out_type() {
+    buf_.open_with((ios_base::openmode)(ios_base::in | ios_base::out), 0);
+    share();
+  }
+  explicit basic_stringstream(ios_base::openmode which) : in_type(), out_type() {
+    buf_.open_with(which, 0);
+    share();
+  }
+  explicit basic_stringstream(const string_type& s,
+                              ios_base::openmode which =
+                                  (ios_base::openmode)(ios_base::in | ios_base::out))
+      : in_type(), out_type() {
+    buf_.open_with(which, &s);
+    share();
+  }
+
+  buf_type* rdbuf() const { return (buf_type*)&buf_; }
+  string_type str() const { return buf_.str(); }
+  void str(const string_type& s) { buf_.str(s); }
+
+  // The input half owns the state a reader watches; both halves are cleared
+  // together.  (The names are the distinct ones `basic_istream` gives them -
+  // see `input_clear` there.)
+  bool good() const { return this->input_good(); }
+  bool eof() const { return this->input_eof(); }
+  bool fail() const { return this->input_fail(); }
+  bool bad() const { return this->input_bad(); }
+  bool operator!() const { return this->input_fail(); }
+  explicit operator bool() const { return !this->input_fail(); }
+  ios_base::iostate rdstate() const { return (ios_base::iostate)this->input_state(); }
+  void clear(ios_base::iostate s = ios_base::goodbit) {
+    this->input_clear(s);
+    this->output_clear(s);
+  }
+
+  using in_type::gcount;
+  using in_type::read;
+  using in_type::get;
+  using in_type::ignore;
+  using in_type::peek;
+  using in_type::seekg;
+  using in_type::tellg;
+  using in_type::operator>>;
+  using out_type::write;
+  using out_type::put;
+  using out_type::flush;
+  using out_type::seekp;
+  using out_type::tellp;
+  using out_type::operator<<;
+
+ private:
+  void share() {
+    this->set_input_buf(&buf_);
+    this->set_output_buf(&buf_);
+  }
+  buf_type buf_;
+};
+
+typedef basic_stringbuf<char>    stringbuf;
+typedef basic_istringstream<char> istringstream;
+typedef basic_ostringstream<char> ostringstream;
+typedef basic_stringstream<char>  stringstream;
+
+typedef basic_stringbuf<wchar_t>    wstringbuf;
+typedef basic_istringstream<wchar_t> wistringstream;
+typedef basic_ostringstream<wchar_t> wostringstream;
+typedef basic_stringstream<wchar_t>  wstringstream;
+
+// --- the stream iterators ----------------------------------------------------
+//
+// They belong to `<iterator>` in the standard.  In this tree they live here,
+// where both `basic_istream` and `basic_ostream` are *defined*: the shipped
+// parser wants a class template defined wherever a member declaration names a
+// specialization of it (`basic_istream<charT, traits>&` in a constructor is
+// `the class template is declared but not defined here`, `streambuf:207`), and
+// `<iterator>` cannot include the stream headers - pulling `<string>` into
+// `<iterator>` broke the parse outright (probe `build/it1.cpp`: `#include
+// <iterator>` alone reported "no entry point", because `main` was never
+// reached).  Every corpus consumer of these types includes `<sstream>`.
+template <class charT, class traits = char_traits<charT> >
+class istreambuf_iterator {
+ public:
+  typedef charT                          char_type;
+  typedef traits                         traits_type;
+  typedef typename traits::int_type      int_type;
+  typedef basic_streambuf<charT, traits> streambuf_type;
+  typedef basic_istream<charT, traits>   istream_type;
+  typedef input_iterator_tag             iterator_category;
+  typedef charT                          value_type;
+  typedef ptrdiff_t                      difference_type;
+  typedef const charT*                   pointer;
+  typedef charT                          reference;
+
+  istreambuf_iterator() : sbuf_(0), at_eof_(1), c_(0) {}
+  istreambuf_iterator(streambuf_type* sb) : sbuf_(sb), at_eof_(0), c_(0) {
+    peek();
+  }
+  // The stream form: `istreambuf_iterator<char> it(in)` for any input stream.
+  istreambuf_iterator(istream_type& in)
+      : sbuf_(in.rdbuf()), at_eof_(0), c_(0) {
+    peek();
+  }
+
+  char_type operator*() const { return c_; }
+
+  istreambuf_iterator& operator++() {
+    advance();
+    peek();
+    return *this;
+  }
+
+  // Two iterators compare equal when both are at end of file; otherwise they
+  // are equal when they read the same buffer (the end iterator has none).
+  bool equal(const istreambuf_iterator& o) const {
+    if (at_eof_ || o.at_eof_) return at_eof_ != 0 && o.at_eof_ != 0;
+    return sbuf_ == o.sbuf_;
+  }
+  bool operator==(const istreambuf_iterator& o) const { return equal(o); }
+  bool operator!=(const istreambuf_iterator& o) const { return !equal(o); }
+
+ private:
+  void peek() {
+    if (!sbuf_) { at_eof_ = 1; c_ = 0; return; }
+    int_type t = sbuf_->sgetc();
+    if (traits_type::eq_int_type(t, traits_type::eof())) { at_eof_ = 1; c_ = 0; }
+    else { at_eof_ = 0; c_ = traits_type::to_char_type(t); }
+  }
+  void advance() {
+    if (!sbuf_) return;
+    int_type t = sbuf_->sbumpc();
+    if (traits_type::eq_int_type(t, traits_type::eof())) at_eof_ = 1;
+  }
+  streambuf_type* sbuf_;
+  int             at_eof_;
+  char_type       c_;
+};
+
+template <class charT, class traits = char_traits<charT> >
+class ostreambuf_iterator {
+ public:
+  typedef charT                          char_type;
+  typedef traits                         traits_type;
+  typedef basic_streambuf<charT, traits> streambuf_type;
+  typedef basic_ostream<charT, traits>   ostream_type;
+  typedef output_iterator_tag            iterator_category;
+  typedef void                           value_type;
+  typedef void                           difference_type;
+  typedef void                           pointer;
+  typedef void                           reference;
+
+  ostreambuf_iterator() : sbuf_(0), failed_(0) {}
+  ostreambuf_iterator(streambuf_type* sb) : sbuf_(sb), failed_(0) {}
+  ostreambuf_iterator(ostream_type& out) : sbuf_(out.rdbuf()), failed_(0) {}
+
+  ostreambuf_iterator& operator*() { return *this; }
+  ostreambuf_iterator& operator++() { return *this; }
+  ostreambuf_iterator& operator++(int) { return *this; }
+
+  ostreambuf_iterator& operator=(char_type c) {
+    if (!sbuf_ || traits_type::eq_int_type(sbuf_->sputc(c), traits_type::eof())) {
+      failed_ = 1;
+    }
+    return *this;
+  }
+
+  bool failed() const { return failed_ != 0; }
+
+ private:
+  streambuf_type* sbuf_;
+  int             failed_;
+};
+
+}  // namespace std
+
+#endif

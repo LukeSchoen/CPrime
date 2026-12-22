@@ -1,0 +1,191 @@
+// pmini's shipped <iosfwd> - the forward declarations every stream header
+// needs, written from scratch.  A translation unit that only *names* a stream
+// type (`std::string` from `<string>`, a `std::ostream&` parameter) includes
+// this and nothing else, so nothing here may drag in an implementation.
+#ifndef PM_IOSFWD
+#define PM_IOSFWD
+
+#include <cstddef>
+#include <system_error>
+
+namespace std {
+
+enum class io_errc { stream = 1 };
+
+inline error_code make_error_code(io_errc value) {
+  return error_code((int)value, generic_category());
+}
+
+typedef long long          streamoff;
+typedef long long          streamsize;
+typedef unsigned long long streampos;
+typedef unsigned long long wstreampos;
+
+
+// `ios_base` is defined here, in the *forward* header, because
+// `basic_streambuf`'s `seekoff`/`seekpos` take an `ios_base::seekdir` and an
+// `ios_base::openmode` ([streambuf.virtuals]), so `<streambuf>` needs the class
+// complete, while `basic_ios` needs `basic_streambuf` complete - the two headers
+// would otherwise include each other.  Everything else in `<iosfwd>` is a
+// declaration.
+class ios_base {
+ public:
+  // The format flags.  A stream's whole formatting behaviour is these bits plus
+  // the precision and the width, which is why they are one word.
+  enum fmtflags {
+    skipws = 0x0001, unitbuf = 0x0002, uppercase = 0x0004,
+    showbase = 0x0008, showpoint = 0x0010, showpos = 0x0020,
+    boolalpha = 0x0040,
+    left = 0x0080, right = 0x0100, internal = 0x0200,
+    dec = 0x0400, hex = 0x0800, oct = 0x1000,
+    fixed = 0x2000, scientific = 0x4000,
+    basefield = dec | hex | oct,
+    adjustfield = left | right | internal,
+    floatfield = fixed | scientific
+  };
+
+  // The state bits.
+  enum iostate {
+    goodbit = 0x0, eofbit = 0x1, failbit = 0x2, badbit = 0x4
+  };
+
+  enum seekdir { beg, cur, end };
+
+  enum openmode {
+    in = 0x01, out = 0x02, ate = 0x04, app = 0x08,
+    trunc = 0x10, binary = 0x20
+  };
+
+  enum event { erase_event, imbue_event, copyfmt_event };
+  typedef void (*event_callback)(event, ios_base&, int);
+
+  // `ios_base::failure` is the exception type the exceptions mask throws; it is
+  // named through the stream classes (`basic_ostream<char>::failure`).
+  class failure : public system_error {
+   public:
+    failure() : system_error(make_error_code(io_errc::stream), "iostream error") {}
+    explicit failure(const char* what)
+        : system_error(make_error_code(io_errc::stream),
+                       what ? what : "iostream error") {}
+  };
+
+  // `ios_base::Init` exists so a translation unit can include <iostream> and be
+  // sure the standard streams are ready; pmini's streams are bound to the
+  // console handles at first use, so the constructor has nothing to do.
+  class Init {
+   public:
+    Init() {}
+    ~Init() {}
+  };
+
+  fmtflags flags() const { return flags_; }
+  fmtflags flags(fmtflags f) { fmtflags old = flags_; flags_ = f; return old; }
+  fmtflags setf(fmtflags f) { fmtflags old = flags_; flags_ = (fmtflags)(flags_ | f); return old; }
+  void unsetf(fmtflags f) { flags_ = (fmtflags)(flags_ & ~f); }
+
+  streamsize precision() const { return prec_; }
+  streamsize precision(streamsize p) { streamsize old = prec_; prec_ = p; return old; }
+  streamsize width() const { return width_; }
+  streamsize width(streamsize w) { streamsize old = width_; width_ = w; return old; }
+
+  bool good() const { return state_ == goodbit; }
+  bool eof() const { return (state_ & eofbit) != 0; }
+  bool fail() const { return (state_ & (failbit | badbit)) != 0; }
+  bool bad() const { return (state_ & badbit) != 0; }
+  bool operator!() const { return fail(); }
+  explicit operator bool() const { return !fail(); }
+  iostate rdstate() const { return (iostate)state_; }
+  iostate exceptions() const { return (iostate)except_; }
+  void exceptions(iostate mask) {
+    except_ = (int)mask;
+    if (state_ & except_) throw failure("iostream state");
+  }
+  static int xalloc() {
+    static int next_index = 0;
+    return next_index++;
+  }
+  int& iword(int index) {
+    if (index < 0 || index >= 16) return iword_[0];
+    return iword_[index];
+  }
+  void*& pword(int index) {
+    if (index < 0 || index >= 16) return pword_[0];
+    return pword_[index];
+  }
+
+  // The locale handle.  pmini's streams carry a `long` face id; the facets that
+  // matter (`ctype`) are named through <locale>.
+  long getloc() const { return loc_; }
+  long imbue(long loc) { long old = loc_; loc_ = loc; run_events(imbue_event); return old; }
+
+  void register_callback(event_callback fn, int index) {
+    if (ncb_ < 4) { cb_[ncb_] = fn; cbarg_[ncb_] = index; ncb_++; }
+  }
+
+  void clear_state(iostate s) { state_ = (int)s; }
+  void set_state(iostate s) {
+    state_ = state_ | (int)s;
+    if (state_ & except_) throw failure("iostream state");
+  }
+
+ protected:
+  ios_base()
+      : flags_((fmtflags)(skipws | dec)), prec_(6), width_(0), state_(0), loc_(0),
+        except_(0), ncb_(0) {
+    for (int i = 0; i < 4; i++) { cb_[i] = 0; cbarg_[i] = 0; }
+    for (int i = 0; i < 16; i++) { iword_[i] = 0; pword_[i] = 0; }
+  }
+  virtual ~ios_base() {}
+  void run_events(event e) {
+    for (int i = 0; i < ncb_; i++) if (cb_[i]) cb_[i](e, *this, cbarg_[i]);
+  }
+
+ private:
+  fmtflags flags_;
+  streamsize prec_;
+  streamsize width_;
+  int state_;
+  long loc_;
+  int except_;
+  int iword_[16];
+  void* pword_[16];
+  event_callback cb_[4];
+  int cbarg_[4];
+  int ncb_;
+};
+
+// The stream widths.  `streamsize` is the count a stream reads or writes,
+// `streamoff` a difference of positions and `streampos` an absolute one.
+
+class ios_base;
+
+// The declarations carry no default template argument: a default that names a
+// template must have that template *defined* where the default is written, and
+// `<iosfwd>` deliberately defines nothing.  The defaults live in the headers
+// that define each class template (`<streambuf>`, `<ios>`, ...), and the
+// typedefs below say the argument explicitly.
+template <class CharT, class Traits> class basic_streambuf;
+template <class CharT, class Traits> class basic_ios;
+template <class CharT, class Traits> class basic_istream;
+template <class CharT, class Traits> class basic_ostream;
+template <class CharT, class Traits> class basic_iostream;
+template <class CharT, class Traits> class basic_stringbuf;
+template <class CharT, class Traits> class basic_istringstream;
+template <class CharT, class Traits> class basic_ostringstream;
+template <class CharT, class Traits> class basic_stringstream;
+template <class CharT, class Traits> class basic_filebuf;
+template <class CharT, class Traits> class basic_ifstream;
+template <class CharT, class Traits> class basic_ofstream;
+template <class CharT, class Traits> class basic_fstream;
+
+template <class CharT> class ctype;
+
+// The `std::ios`, `std::ostream`, ... typedefs are *not* here: pmini wants the
+// class template a typedef names to be defined, so each header declares its own
+// once it has defined the class (`<ios>` has `ios`, `<ostream>` has `ostream`,
+// and so on).  A consumer that includes `<iosfwd>` alone gets the declarations,
+// which is what a forward pointer or reference needs.
+
+}  // namespace std
+
+#endif

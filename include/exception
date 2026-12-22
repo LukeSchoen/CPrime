@@ -1,0 +1,77 @@
+// pmini's shipped <exception> - the base class the standard's exceptions derive
+// from.  It is deliberately the class hierarchy and nothing else: the
+// `exception_ptr` machinery is not built, and the classes the language itself
+// throws live in the headers that declare them (`bad_cast`/`bad_typeid` in
+// <typeinfo>, `bad_alloc` in <new>), as the standard has them.
+//
+// `what()` is virtual, so a `catch (const std::exception& e)` that prints
+// `e.what()` is a real virtual dispatch through the caught object's vtable -
+// which is also why the thrown object is copied with its vptr intact.
+#ifndef PMINI_EXCEPTION
+#define PMINI_EXCEPTION
+
+namespace std {
+
+class exception {
+ public:
+  exception() {}
+  virtual ~exception() {}
+  virtual const char* what() const { return "std::exception"; }
+};
+
+class bad_exception : public exception {
+ public:
+  virtual const char* what() const { return "std::bad_exception"; }
+};
+
+// The handlers the runtime calls when an exception may not propagate.  The
+// definitions live in the compiler's runtime (`_pm_eh_*` globals), not in this
+// header: `set_terminate` stores the pointer and `terminate` calls it - or ends
+// the process if there is none, which is what C++ asks for ([except.terminate]).
+typedef void (*terminate_handler)();
+
+terminate_handler set_terminate(terminate_handler handler);
+terminate_handler get_terminate();
+void terminate();
+
+// The number of exceptions that have been thrown and not yet *caught*: one
+// while unwinding, zero inside a handler that caught the exception, two when a
+// destructor throws while another exception is already unwinding.  The
+// compiler's unwinder keeps the count, because only it knows those moments.
+int uncaught_exceptions();
+
+// A handle to a thrown object, as `std::current_exception` returns it: the
+// object and the tag list that says which `catch` clauses can match it, in one
+// block the runtime allocates.  `rethrow_exception` publishes the pair again and
+// unwinds, which is what makes a stored exception indistinguishable from one
+// just thrown.
+class exception_ptr {
+ public:
+  exception_ptr() : raw_(0) {}
+  explicit operator bool() const { return raw_ != 0; }
+  void* raw_;
+};
+
+inline bool operator==(exception_ptr left, exception_ptr right) {
+  return left.raw_ == right.raw_;
+}
+inline bool operator!=(exception_ptr left, exception_ptr right) {
+  return left.raw_ != right.raw_;
+}
+
+exception_ptr current_exception();
+void rethrow_exception(exception_ptr value);
+
+// The standard's own shape: throw a copy, and keep what the handler caught.
+template <class E>
+exception_ptr make_exception_ptr(E value) {
+  try {
+    throw value;
+  } catch (...) {
+    return current_exception();
+  }
+}
+
+}  // namespace std
+
+#endif

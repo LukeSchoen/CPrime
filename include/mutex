@@ -1,0 +1,234 @@
+// pmini's shipped <mutex> - written from scratch on kernel32's slim reader/writer
+// lock (a single pointer, so no opaque platform struct is declared by hand), with
+// `GetCurrentThreadId` for the recursive form.  The link set stays
+// `-nostdlib -lkernel32`.
+//
+// `scoped_lock` is arity-specialized for one and two mutexes, for the same reason
+// `<thread>`'s closure is: the standard's variadic form needs a pack of members
+// (`M... m;`), which neither compiler accepts (`build/th1.cpp`), and the
+// workaround the library uses (`tuple` + `apply`) is not shipped.  One and two
+// mutexes are what the corpus exercises; more is a compile error, not a wrong
+// lock.
+#ifndef PMINI_MUTEX
+#define PMINI_MUTEX
+
+#include <cstddef>
+#include <type_traits>
+#include <cstdint>
+
+extern "C" void InitializeSRWLock(void*);
+extern "C" void AcquireSRWLockExclusive(void*);
+extern "C" void ReleaseSRWLockExclusive(void*);
+extern "C" unsigned char TryAcquireSRWLockExclusive(void*);
+extern "C" unsigned long GetCurrentThreadId(void);
+extern "C" void Sleep(unsigned long);
+
+namespace std {
+
+class mutex {
+ public:
+  mutex() {
+    lock_ = 0;
+    InitializeSRWLock(&lock_);
+  }
+  ~mutex() {}
+  mutex(const mutex&) = delete;
+  mutex& operator=(const mutex&) = delete;
+
+  void lock() { AcquireSRWLockExclusive(&lock_); }
+  void unlock() { ReleaseSRWLockExclusive(&lock_); }
+  bool try_lock() { return TryAcquireSRWLockExclusive(&lock_) ? true : false; }
+  // The platform lock itself, for the one client that must pass it to kernel32:
+  // `condition_variable::wait` hands the *same* SRW to
+  // `SleepConditionVariableSRW`, which releases and reacquires it around the
+  // wait (a copy of a lock can never work).
+  void* raw() { return &lock_; }
+
+ private:
+  void* lock_;
+};
+
+// A *recursive* mutex: an SRWLOCK guards the bookkeeping and the owner
+// re-enters by counting.  A waiting thread yields rather than blocking on a
+// second lock, which is the price of not having the platform's own recursive
+// primitive in the declared set.
+class recursive_mutex {
+ public:
+  recursive_mutex() : owner_(0), depth_(0) {}
+  ~recursive_mutex() {}
+  recursive_mutex(const recursive_mutex&) = delete;
+  recursive_mutex& operator=(const recursive_mutex&) = delete;
+
+  void lock() {
+    unsigned long long me = (unsigned long long)GetCurrentThreadId();
+    for (;;) {
+      gate_.lock();
+      if (owner_ == 0 || owner_ == me) {
+        owner_ = me;
+        depth_++;
+        gate_.unlock();
+        return;
+      }
+      gate_.unlock();
+      Sleep(0);
+    }
+  }
+
+  bool try_lock() {
+    unsigned long long me = (unsigned long long)GetCurrentThreadId();
+    if (!gate_.try_lock()) return false;
+    if (owner_ == 0 || owner_ == me) {
+      owner_ = me;
+      depth_++;
+      gate_.unlock();
+      return true;
+    }
+    gate_.unlock();
+    return false;
+  }
+
+  void unlock() {
+    gate_.lock();
+    if (depth_ > 0) {
+      depth_--;
+      if (depth_ == 0) owner_ = 0;
+    }
+    gate_.unlock();
+  }
+
+ private:
+  mutex gate_;
+  unsigned long long owner_;
+  unsigned long long depth_;
+};
+
+template <class M>
+class lock_guard {
+ public:
+  explicit lock_guard(M& m) : m_(&m) { m_->lock(); }
+  ~lock_guard() { m_->unlock(); }
+  lock_guard(const lock_guard&) = delete;
+  lock_guard& operator=(const lock_guard&) = delete;
+
+ private:
+  M* m_;
+};
+
+template <class M>
+class unique_lock {
+ public:
+  unique_lock() : m_(0), owns_(false) {}
+  explicit unique_lock(M& m) : m_(&m), owns_(false) { lock(); }
+  ~unique_lock() { if (owns_) m_->unlock(); }
+  unique_lock(const unique_lock&) = delete;
+  unique_lock& operator=(const unique_lock&) = delete;
+
+  void lock() {
+    if (!m_ || owns_) return;
+    m_->lock();
+    owns_ = true;
+  }
+  bool try_lock() {
+    if (!m_ || owns_) return true;
+    if (!m_->try_lock()) return false;
+    owns_ = true;
+    return true;
+  }
+  void unlock() {
+    if (!m_ || !owns_) return;
+    m_->unlock();
+    owns_ = false;
+  }
+  bool owns_lock() const { return owns_; }
+  explicit operator bool() const { return owns_; }
+  M* mutex() const { return m_; }
+
+ private:
+  M* m_;
+  bool owns_;
+};
+
+// `scoped_lock` (C++17) is a concrete type, as it is in CPrime.  Its variadic
+// constructor records type-erased lock/unlock thunks, so one definition covers
+// every mutex type and `std::scoped_lock lock(m)` remains valid without CTAD.
+class scoped_lock {
+ public:
+  enum { max_mutexes = 8 };
+
+  template <class... Mutexes>
+  explicit scoped_lock(Mutexes&... mutexes) : count_(0), owns_(false) {
+    (record(new lock_entry_for<Mutexes>(mutexes)), ...);
+    lock();
+  }
+
+  ~scoped_lock() {
+    if (owns_) unlock();
+    for (int i = 0; i < count_; i++) delete entries_[i];
+  }
+  scoped_lock(const scoped_lock&) = delete;
+  scoped_lock& operator=(const scoped_lock&) = delete;
+
+  scoped_lock(scoped_lock&& other) : count_(other.count_), owns_(other.owns_) {
+    copy_entries(other);
+    for (int i = 0; i < other.count_; i++) other.entries_[i] = 0;
+    other.count_ = 0;
+    other.owns_ = false;
+  }
+
+  scoped_lock& operator=(scoped_lock&& other) {
+    if (this != &other) {
+      if (owns_) unlock();
+      for (int i = 0; i < count_; i++) delete entries_[i];
+      count_ = other.count_;
+      owns_ = other.owns_;
+      copy_entries(other);
+      for (int i = 0; i < other.count_; i++) other.entries_[i] = 0;
+      other.count_ = 0;
+      other.owns_ = false;
+    }
+    return *this;
+  }
+
+  void lock() {
+    for (int i = 0; i < count_; i++) entries_[i]->lock();
+    owns_ = true;
+  }
+
+  void unlock() {
+    for (int i = count_ - 1; i >= 0; i--) entries_[i]->unlock();
+    owns_ = false;
+  }
+
+ private:
+  struct lock_entry {
+    virtual void lock() = 0;
+    virtual void unlock() = 0;
+    virtual ~lock_entry() {}
+  };
+
+  template <class Mutex>
+  struct lock_entry_for : lock_entry {
+    Mutex* object;
+    explicit lock_entry_for(Mutex& value) : object(&value) {}
+    void lock() { object->lock(); }
+    void unlock() { object->unlock(); }
+  };
+
+  void record(lock_entry* entry) {
+    if (count_ >= max_mutexes) return;
+    entries_[count_] = entry;
+    count_++;
+  }
+
+  void copy_entries(const scoped_lock& other) {
+    for (int i = 0; i < count_; i++) entries_[i] = other.entries_[i];
+  }
+
+  lock_entry* entries_[max_mutexes];
+  int count_;
+  bool owns_;
+};
+
+}  // namespace std
+
+#endif

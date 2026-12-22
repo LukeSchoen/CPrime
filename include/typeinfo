@@ -1,0 +1,41 @@
+// pmini's shipped <typeinfo> - the `type_info` class `typeid` yields.
+//
+// The compiler owns the objects: each type that `typeid` names gets one static
+// `type_info` whose single member is the address of that type's name string, so
+// the layout below (one pointer) is the contract between this header and the
+// compiler.  Equality is identity: two `typeid`s are equal exactly when they are
+// the same object.
+#ifndef PMINI_TYPEINFO
+#define PMINI_TYPEINFO
+
+#include <exception>
+
+namespace std {
+
+class type_info {
+ public:
+  const char* name() const { return name_; }
+  bool operator==(const type_info& o) const { return name_ == o.name_; }
+  bool operator!=(const type_info& o) const { return name_ != o.name_; }
+  bool before(const type_info& o) const { return name_ < o.name_; }
+
+ private:
+  const char* name_;
+};
+
+// The two the language itself throws through a `type_info` operation:
+// `dynamic_cast<T&>` failing throws `bad_cast`, and `typeid(*p)` on a null
+// pointer throws `bad_typeid`.
+class bad_cast : public exception {
+ public:
+  virtual const char* what() const { return "std::bad_cast"; }
+};
+
+class bad_typeid : public exception {
+ public:
+  virtual const char* what() const { return "std::bad_typeid"; }
+};
+
+}  // namespace std
+
+#endif

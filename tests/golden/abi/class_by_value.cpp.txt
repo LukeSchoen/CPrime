@@ -1,0 +1,15 @@
+exit: 0
+--- output ---
+copy small 5
+takeSmall 5
+live 1
+takePod 6
+copy big 1
+takeBig 6
+made 33
+made small 11
+copy small 5
+take 5
+copy big 1
+take 6
+live 2

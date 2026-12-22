@@ -1,0 +1,5 @@
+exit: 0
+--- output ---
+pick 7 9
+guarded 11
+pair 5 5

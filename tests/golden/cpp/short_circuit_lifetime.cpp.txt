@@ -1,0 +1,15 @@
+exit: 0
+--- output ---
+skipped-and live=0 destroyed=0
+skipped-or  live=0 destroyed=0
++3
++4
+-4
+-3
+taken-and   live=0 destroyed=2
++6
+-6
+ternary     live=0 destroyed=3
++7
+-7
+nested      live=0 destroyed=4

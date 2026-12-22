@@ -1,0 +1,214 @@
+// <limits> - numeric_limits for the built-in types.  Every value is a
+// `static constexpr` member that folds to a constant, and the specializations
+// are explicit specializations of a class template - the shape the compiler
+// locked in for `<type_traits>`.
+#ifndef PMINI_LIMITS
+#define PMINI_LIMITS
+
+namespace std {
+
+enum float_round_style {
+  round_indeterminate = -1,
+  round_toward_zero = 0,
+  round_to_nearest = 1,
+  round_toward_infinity = 2,
+  round_toward_neg_infinity = 3
+};
+enum float_denorm_style {
+  denorm_indeterminate = -1,
+  denorm_absent = 0,
+  denorm_present = 1
+};
+
+struct numeric_limits_base {
+  static constexpr bool is_specialized = false;
+  static constexpr bool is_signed = false;
+  static constexpr bool is_integer = false;
+  static constexpr bool is_exact = false;
+  static constexpr bool is_modulo = false;
+  static constexpr bool is_iec559 = false;
+  static constexpr int digits = 0;
+  static constexpr int digits10 = 0;
+  static constexpr int max_digits10 = 0;
+  static constexpr int radix = 0;
+  static constexpr int min_exponent = 0;
+  static constexpr int max_exponent = 0;
+  static constexpr bool has_infinity = false;
+  static constexpr bool has_quiet_NaN = false;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr double round_error() { return 0; }
+  static constexpr double denorm_min() { return 0; }
+  static constexpr double lowest() { return 0; }
+};
+
+template <class T>
+struct numeric_limits : numeric_limits_base {
+  static constexpr T min() { return 0; }
+  static constexpr T max() { return 0; }
+};
+
+template <> struct numeric_limits<char> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr int digits = 7;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr char min() { return -128; }
+  static constexpr char max() { return 127; }
+};
+
+template <> struct numeric_limits<unsigned char> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = false;
+  static constexpr int digits = 8;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr unsigned char min() { return 0; }
+  static constexpr unsigned char max() { return 255; }
+};
+
+template <> struct numeric_limits<short> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr int digits = 15;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr short min() { return -32768; }
+  static constexpr short max() { return 32767; }
+};
+
+template <> struct numeric_limits<unsigned short> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = false;
+  static constexpr int digits = 16;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr unsigned short min() { return 0; }
+  static constexpr unsigned short max() { return 65535; }
+};
+
+template <> struct numeric_limits<int> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr bool is_integer = true;
+  static constexpr bool is_exact = true;
+  static constexpr int digits = 31;
+  static constexpr int digits10 = 9;
+  static constexpr int radix = 2;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr int min() { return -2147483647 - 1; }
+  static constexpr int max() { return 2147483647; }
+  static constexpr int lowest() { return -2147483647 - 1; }
+};
+
+template <> struct numeric_limits<unsigned int> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = false;
+  static constexpr bool is_integer = true;
+  static constexpr bool is_exact = true;
+  static constexpr bool is_modulo = true;
+  static constexpr int digits = 32;
+  static constexpr int digits10 = 9;
+  static constexpr int radix = 2;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr unsigned int min() { return 0; }
+  static constexpr unsigned int max() { return 4294967295u; }
+};
+
+template <> struct numeric_limits<long> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr bool is_integer = true;
+  static constexpr bool is_exact = true;
+  static constexpr int digits = 31;
+  static constexpr int digits10 = 9;
+  static constexpr int radix = 2;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr long min() { return -2147483647L - 1; }
+  static constexpr long max() { return 2147483647L; }
+};
+
+template <> struct numeric_limits<unsigned long> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = false;
+  static constexpr bool is_integer = true;
+  static constexpr bool is_exact = true;
+  static constexpr bool is_modulo = true;
+  static constexpr int digits = 32;
+  static constexpr int digits10 = 9;
+  static constexpr int radix = 2;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr unsigned long min() { return 0; }
+  static constexpr unsigned long max() { return 4294967295UL; }
+};
+
+template <> struct numeric_limits<long long> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr bool is_integer = true;
+  static constexpr bool is_exact = true;
+  static constexpr int digits = 63;
+  static constexpr int digits10 = 18;
+  static constexpr int radix = 2;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr long long min() { return -9223372036854775807LL - 1; }
+  static constexpr long long max() { return 9223372036854775807LL; }
+};
+
+template <> struct numeric_limits<float> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr bool is_iec559 = true;
+  static constexpr int digits = 24;
+  static constexpr int digits10 = 6;
+  static constexpr int max_digits10 = 9;
+  static constexpr int radix = 2;
+  static constexpr int min_exponent = -125;
+  static constexpr int max_exponent = 128;
+  static constexpr bool has_infinity = true;
+  static constexpr bool has_quiet_NaN = true;
+  static constexpr float_round_style round_style = round_to_nearest;
+  static constexpr float_denorm_style has_denorm = denorm_present;
+  static constexpr float min() { return 1.17549435e-38f; }
+  static constexpr float max() { return 3.40282347e+38f; }
+  static constexpr float round_error() { return 0.5f; }
+  static constexpr float denorm_min() { return 1.40129846e-45f; }
+  // +infinity is spelled the way the *host* spells it: the standard calls an
+  // overflowing literal ill-formed ([lex.fcon]/6), and cpc accepts it and folds
+  // it to +infinity (`build/inf2.cpp`: both compilers answer 1 1 1).  It is also
+  // the only spelling this compiler can put in a constant expression -
+  // `1.0f / 0.0f` is not one, and there is no floating bit-cast - so
+  // `infinity()` stays `constexpr` the way the standard declares it.
+  static constexpr float infinity() { return 1e39f; }
+};
+
+template <> struct numeric_limits<double> : numeric_limits_base {
+  static constexpr bool is_specialized = true;
+  static constexpr bool is_signed = true;
+  static constexpr bool is_iec559 = true;
+  static constexpr int digits = 53;
+  static constexpr int digits10 = 15;
+  static constexpr int max_digits10 = 17;
+  static constexpr int radix = 2;
+  static constexpr int min_exponent = -1021;
+  static constexpr int max_exponent = 1024;
+  static constexpr bool has_infinity = true;
+  static constexpr bool has_quiet_NaN = true;
+  static constexpr float_round_style round_style = round_to_nearest;
+  static constexpr float_denorm_style has_denorm = denorm_present;
+  static constexpr double min() { return 2.2250738585072014e-308; }
+  static constexpr double max() { return 1.7976931348623157e+308; }
+  static constexpr double round_error() { return 0.5; }
+  static constexpr double denorm_min() { return 4.9406564584124654e-324; }
+  static constexpr double infinity() { return 1e309; }
+};
+
+}  // namespace std
+
+#endif

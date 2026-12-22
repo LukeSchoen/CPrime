@@ -1,0 +1,157 @@
+// <optional> - `optional<T>`, `nullopt`, and the comparisons.  The contained
+// object lives in a byte buffer the size and alignment of `T`, built with
+// placement `new` and destroyed with an explicit destructor call, so an
+// `optional<NonDefaultConstructible>` works and the contained object's
+// constructor and destructor run exactly while the optional is engaged.
+#ifndef PMINI_OPTIONAL
+#define PMINI_OPTIONAL
+
+#include <exception>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+class bad_optional_access : public exception {
+ public:
+  bad_optional_access() {}
+  const char* what() const { return "bad optional access"; }
+};
+
+struct nullopt_t {
+  explicit constexpr nullopt_t(int) {}
+};
+
+constexpr nullopt_t nullopt = nullopt_t(0);
+
+template <class T>
+class optional {
+ public:
+  optional() : has_(false) {}
+  // The value constructors are written *before* the `nullopt_t` one: a braced
+  // `optional<int> a{1}` finds a one-argument constructor by arity, and the value
+  // one is the one a value should reach.
+  optional(const T& value) : has_(false) { emplace(value); }
+  optional(T&& value) : has_(false) { emplace(static_cast<T&&>(value)); }
+  optional(nullopt_t) : has_(false) {}
+  optional(const optional& other) : has_(false) {
+    if (other.has_) emplace(*other.ptr());
+  }
+  ~optional() { reset(); }
+
+  optional& operator=(nullopt_t) { reset(); return *this; }
+  optional& operator=(const optional& other) {
+    if (this == &other) return *this;
+    if (other.has_) {
+      if (has_) *ptr() = *other.ptr();
+      else emplace(*other.ptr());
+    } else {
+      reset();
+    }
+    return *this;
+  }
+  optional& operator=(const T& value) {
+    if (has_) *ptr() = value;
+    else emplace(value);
+    return *this;
+  }
+
+  explicit operator bool() const { return has_; }
+  bool has_value() const { return has_; }
+
+  T& value() {
+    if (!has_) throw bad_optional_access();
+    return *ptr();
+  }
+  const T& value() const {
+    if (!has_) throw bad_optional_access();
+    return *ptr();
+  }
+  T& operator*() { return *ptr(); }
+  const T& operator*() const { return *ptr(); }
+  T* operator->() { return ptr(); }
+  const T* operator->() const { return ptr(); }
+
+  const T& value_or(const T& fallback) const {
+    if (has_) return *ptr();
+    return fallback;
+  }
+
+  T& emplace() {
+    reset();
+    new (buf_) T();
+    has_ = true;
+    return *ptr();
+  }
+  template <class A1>
+  T& emplace(A1&& a1) {
+    reset();
+    new (buf_) T(static_cast<A1&&>(a1));
+    has_ = true;
+    return *ptr();
+  }
+  template <class A1, class A2>
+  T& emplace(A1&& a1, A2&& a2) {
+    reset();
+    new (buf_) T(static_cast<A1&&>(a1), static_cast<A2&&>(a2));
+    has_ = true;
+    return *ptr();
+  }
+
+  void reset() {
+    if (has_) {
+      ptr()->~T();
+      has_ = false;
+    }
+  }
+
+ private:
+  T* ptr() const { return (T*)buf_; }
+  alignas(T) unsigned char buf_[sizeof(T)];
+  bool has_;
+};
+
+// Comparisons: an empty optional is less than any engaged one; two engaged
+// optionals compare their contents ([optional.comp.with.t]).
+template <class T>
+bool operator==(const optional<T>& a, const optional<T>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a.has_value()) return true;
+  return *a == *b;
+}
+template <class T>
+bool operator!=(const optional<T>& a, const optional<T>& b) { return !(a == b); }
+template <class T>
+bool operator<(const optional<T>& a, const optional<T>& b) {
+  if (!b.has_value()) return false;
+  if (!a.has_value()) return true;
+  return *a < *b;
+}
+template <class T>
+bool operator>(const optional<T>& a, const optional<T>& b) { return b < a; }
+template <class T>
+bool operator<=(const optional<T>& a, const optional<T>& b) { return !(b < a); }
+template <class T>
+bool operator>=(const optional<T>& a, const optional<T>& b) { return !(a < b); }
+
+template <class T>
+bool operator==(const optional<T>& a, nullopt_t) { return !a.has_value(); }
+template <class T>
+bool operator==(nullopt_t, const optional<T>& a) { return !a.has_value(); }
+template <class T>
+bool operator!=(const optional<T>& a, nullopt_t) { return a.has_value(); }
+template <class T>
+bool operator!=(nullopt_t, const optional<T>& a) { return a.has_value(); }
+
+template <class T>
+bool operator==(const optional<T>& a, const T& b) { return a.has_value() && *a == b; }
+template <class T>
+bool operator==(const T& a, const optional<T>& b) { return b.has_value() && a == *b; }
+template <class T>
+bool operator!=(const optional<T>& a, const T& b) { return !(a == b); }
+template <class T>
+bool operator!=(const T& a, const optional<T>& b) { return !(a == b); }
+
+}  // namespace std
+
+#endif

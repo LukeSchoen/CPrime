@@ -1,0 +1,85 @@
+// <utility> - `pair`, `make_pair`, `swap`, and the two casts the rest of C++
+// is written with: `move` and `forward`.
+#ifndef PMINI_UTILITY
+#define PMINI_UTILITY
+
+#include <type_traits>
+
+namespace std {
+
+template <size_t... Indexes>
+struct index_sequence {
+  typedef size_t value_type;
+  static constexpr size_t size() { return sizeof...(Indexes); }
+};
+
+template <class... Types>
+struct index_sequence_for {
+  typedef size_t value_type;
+  static constexpr size_t size() { return sizeof...(Types); }
+};
+
+template <class T1, class T2>
+struct pair {
+  T1 first;
+  T2 second;
+  pair() {}
+  pair(T1 a, T2 b) { first = a; second = b; }
+};
+
+template <class T1, class T2>
+pair<T1, T2> make_pair(T1 a, T2 b) {
+  pair<T1, T2> p(a, b);
+  return p;
+}
+
+template <class T>
+void swap(T& a, T& b) {
+  T t = a;
+  a = b;
+  b = t;
+}
+
+template <class T>
+const T& as_const(T& value) noexcept {
+  return value;
+}
+
+template <class T>
+void as_const(const T&&) = delete;
+
+// `move` is a *cast*, not a move: it produces an xvalue naming its argument so
+// that the overload table picks a `T&&` parameter.  It is a template whose return
+// type is written with a dependent name (`typename remove_reference<T>::type&&`)
+// and whose `T&&` parameter still deduces T from an ordinary argument - the
+// `remove_reference` is what keeps `move(x)` an rvalue even when x is an lvalue.
+template <class T>
+typename remove_reference<T>::type&& move(T&& t) {
+  return static_cast<typename remove_reference<T>::type&&>(t);
+}
+
+// `forward<T>` restores the value category the caller wrote: inside a function
+// that took `T&&`, the parameter is an lvalue, and forwarding it means casting
+// back to `T&&` when T is an rvalue reference and to `T&` when it is not.
+template <class T>
+T&& forward(typename remove_reference<T>::type& t) {
+  return static_cast<T&&>(t);
+}
+
+template <class T>
+T&& forward(typename remove_reference<T>::type&& t) {
+  return static_cast<T&&>(t);
+}
+
+// `declval<T>()`: a *declaration with no definition*, and the only thing it is
+// for is an unevaluated operand - `decltype(declval<T>().f())` asks the overload
+// table what `f` on a `T` would be without any `T` ever existing
+// ([declval]).  A call in a *evaluated* context is ill-formed for the program,
+// and this compiler leaves it as an undefined symbol: nothing here invents a
+// body whose absence the language requires.
+template <class T>
+typename add_rvalue_reference<T>::type declval() noexcept;
+
+}  // namespace std
+
+#endif

@@ -1,0 +1,584 @@
+// pmini's shipped <variant> - the measured C++17 discriminated-union surface.
+// The active object is built in aligned storage with placement new and is
+// destroyed through its own type.  Access and construction are the first stage;
+// visitation and comparison are added over the same storage.
+#ifndef PMINI_VARIANT
+#define PMINI_VARIANT
+
+#include <cstddef>
+#include <exception>
+#include <new>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+struct monostate {};
+constexpr bool operator==(monostate, monostate) { return true; }
+constexpr bool operator!=(monostate, monostate) { return false; }
+constexpr bool operator<(monostate, monostate) { return false; }
+constexpr bool operator>(monostate, monostate) { return false; }
+constexpr bool operator<=(monostate, monostate) { return true; }
+constexpr bool operator>=(monostate, monostate) { return true; }
+
+class bad_variant_access : public exception {
+ public:
+  virtual const char* what() const noexcept { return "bad variant access"; }
+};
+
+template <class... Types>
+class variant;
+
+namespace __pm_variant {
+
+// A pack-wide indexed view without a non-type partial specialization (the
+// current replay cannot select one).  Missing positions collapse to void.
+template <class... Types>
+struct tags;
+
+template <>
+struct tags<> {
+  typedef void first;
+  typedef void second;
+  typedef void third;
+  typedef void fourth;
+  typedef void fifth;
+  typedef void sixth;
+  typedef void seventh;
+  typedef void eighth;
+};
+
+template <class T, class... Rest>
+struct tags<T, Rest...> {
+  typedef T first;
+  typedef typename tags<Rest...>::first second;
+  typedef typename tags<Rest...>::second third;
+  typedef typename tags<Rest...>::third fourth;
+  typedef typename tags<Rest...>::fourth fifth;
+  typedef typename tags<Rest...>::fifth sixth;
+  typedef typename tags<Rest...>::sixth seventh;
+  typedef typename tags<Rest...>::seventh eighth;
+};
+
+template <class T, class... Types>
+struct index_of;
+
+template <class T>
+struct index_of<T> {
+  static const int value = -1;
+};
+
+template <class T, class First, class... Rest>
+struct index_of<T, First, Rest...> {
+  static const int next = index_of<T, Rest...>::value;
+  static const int value = is_same<T, First>::value ? 0
+                             : next < 0 ? -1 : next + 1;
+};
+
+template <class... Types>
+struct all_copy_constructible;
+
+template <>
+struct all_copy_constructible<> {
+  static const bool value = true;
+};
+
+template <class First, class... Rest>
+struct all_copy_constructible<First, Rest...> {
+  static const bool value =
+      is_copy_constructible<First>::value
+      && all_copy_constructible<Rest...>::value;
+};
+
+template <class... Types>
+struct all_move_constructible;
+
+template <>
+struct all_move_constructible<> {
+  static const bool value = true;
+};
+
+template <class First, class... Rest>
+struct all_move_constructible<First, Rest...> {
+  static const bool value =
+      (is_arithmetic<First>::value || is_pointer<First>::value
+       || is_enum<First>::value || is_move_constructible<First>::value
+       || is_constructible<First, First>::value)
+      && all_move_constructible<Rest...>::value;
+};
+
+template <size_t Index, class... Types>
+struct type_at;
+
+template <class First, class... Rest>
+struct type_at<0, First, Rest...> {
+  typedef First type;
+};
+
+template <size_t Index, class First, class... Rest>
+struct type_at<Index, First, Rest...> {
+  typedef typename type_at<Index - 1, Rest...>::type type;
+};
+
+template <class T>
+void default_construct(void* storage) {
+  new (storage) T;
+  if constexpr (is_arithmetic<T>::value) {
+    *static_cast<T*>(storage) = 0;
+  }
+}
+
+template <class T>
+void destroy_one(void* storage) {
+  if constexpr (is_class<T>::value) {
+    static_cast<T*>(storage)->~T();
+  }
+}
+
+template <class T>
+void copy_construct_one(void* storage, const void* source) {
+  new (storage) T(*static_cast<const T*>(source));
+}
+
+template <class T>
+void move_construct_one(void* storage, void* source) {
+  new (storage) T(static_cast<T&&>(*static_cast<T*>(source)));
+}
+
+template <class T, class A>
+void construct_one(void* storage, A&& value) {
+  if constexpr (is_arithmetic<T>::value) {
+    *static_cast<T*>(storage) = static_cast<A&&>(value);
+  } else {
+    new (storage) T(static_cast<A&&>(value));
+  }
+}
+
+}  // namespace __pm_variant
+
+template <class... Types>
+class variant {
+ public:
+  typedef typename __pm_variant::tags<Types...> tag_types;
+
+  variant() {
+    __pm_variant::default_construct<typename tag_types::first>(
+        storage_address());
+    index_ = 0;
+  }
+
+  variant(const variant& other) {
+    copy_from(other);
+    index_ = other.index_;
+  }
+
+  variant(variant&& other) {
+    move_from(other);
+    index_ = other.index_;
+  }
+
+  template <class T>
+  variant(T value) {
+    typedef typename decay<T>::type type;
+    if constexpr (is_arithmetic<type>::value) {
+      *static_cast<type*>(storage_address()) = value;
+    } else {
+      new (storage_address()) type(static_cast<T&&>(value));
+    }
+    index_ = static_cast<size_t>(
+        __pm_variant::index_of<type, Types...>::value);
+  }
+
+  ~variant() {
+    destroy();
+  }
+
+  variant& operator=(const variant& other) {
+    if (this == &other) return *this;
+    destroy();
+    copy_from(other);
+    index_ = other.index_;
+    return *this;
+  }
+
+  variant& operator=(variant&& other) {
+    if (this == &other) return *this;
+    destroy();
+    move_from(other);
+    index_ = other.index_;
+    return *this;
+  }
+
+  template <class T>
+  variant& operator=(T value) {
+    typedef typename decay<T>::type type;
+    size_t next = static_cast<size_t>(
+        __pm_variant::index_of<type, Types...>::value);
+    if (index_ == next) {
+      *static_cast<type*>(storage_address())
+          = static_cast<T&&>(value);
+    } else {
+      destroy();
+      if constexpr (is_arithmetic<type>::value) {
+        *static_cast<type*>(storage_address()) = value;
+      } else {
+        new (storage_address()) type(static_cast<T&&>(value));
+      }
+      index_ = next;
+    }
+    return *this;
+  }
+
+  template <class T>
+  T& emplace() {
+    destroy();
+    new (storage_address()) T;
+    index_ = static_cast<size_t>(
+        __pm_variant::index_of<T, Types...>::value);
+    return *static_cast<T*>(storage_address());
+  }
+
+  template <class T, class A1>
+  T& emplace(A1&& a1) {
+    destroy();
+    new (storage_address()) T(static_cast<A1&&>(a1));
+    index_ = static_cast<size_t>(
+        __pm_variant::index_of<T, Types...>::value);
+    return *static_cast<T*>(storage_address());
+  }
+
+  template <class T, class A1, class A2>
+  T& emplace(A1&& a1, A2&& a2) {
+    destroy();
+    new (storage_address()) T(static_cast<A1&&>(a1),
+                               static_cast<A2&&>(a2));
+    index_ = static_cast<size_t>(
+        __pm_variant::index_of<T, Types...>::value);
+    return *static_cast<T*>(storage_address());
+  }
+
+  size_t index() const noexcept { return index_; }
+
+  template <class T>
+  T& get() {
+    if (index_ != static_cast<size_t>(
+                      __pm_variant::index_of<T, Types...>::value)) {
+      throw bad_variant_access();
+    }
+    return *static_cast<T*>(storage_address());
+  }
+
+  template <class T>
+  const T& get() const {
+    if (index_ != static_cast<size_t>(
+                      __pm_variant::index_of<T, Types...>::value)) {
+      throw bad_variant_access();
+    }
+    return *static_cast<const T*>(storage_address());
+  }
+
+  template <size_t Index>
+  auto& get_index() {
+    if (index_ != Index) throw bad_variant_access();
+    if constexpr (Index == 0) {
+      return *static_cast<typename tag_types::first*>(storage_address());
+    } else if constexpr (Index == 1) {
+      return *static_cast<typename tag_types::second*>(storage_address());
+    } else if constexpr (Index == 2) {
+      return *static_cast<typename tag_types::third*>(storage_address());
+    } else if constexpr (Index == 3) {
+      return *static_cast<typename tag_types::fourth*>(storage_address());
+    } else if constexpr (Index == 4) {
+      return *static_cast<typename tag_types::fifth*>(storage_address());
+    } else if constexpr (Index == 5) {
+      return *static_cast<typename tag_types::sixth*>(storage_address());
+    } else if constexpr (Index == 6) {
+      return *static_cast<typename tag_types::seventh*>(storage_address());
+    } else {
+      return *static_cast<typename tag_types::eighth*>(storage_address());
+    }
+  }
+
+  template <size_t Index>
+  auto& get_index() const {
+    if (index_ != Index) throw bad_variant_access();
+    if constexpr (Index == 0) {
+      return *static_cast<const typename tag_types::first*>(
+          storage_address());
+    } else if constexpr (Index == 1) {
+      return *static_cast<const typename tag_types::second*>(
+          storage_address());
+    } else if constexpr (Index == 2) {
+      return *static_cast<const typename tag_types::third*>(
+          storage_address());
+    } else if constexpr (Index == 3) {
+      return *static_cast<const typename tag_types::fourth*>(
+          storage_address());
+    } else if constexpr (Index == 4) {
+      return *static_cast<const typename tag_types::fifth*>(
+          storage_address());
+    } else if constexpr (Index == 5) {
+      return *static_cast<const typename tag_types::sixth*>(
+          storage_address());
+    } else if constexpr (Index == 6) {
+      return *static_cast<const typename tag_types::seventh*>(
+          storage_address());
+    } else {
+      return *static_cast<const typename tag_types::eighth*>(
+          storage_address());
+    }
+  }
+
+  template <class Alternative>
+  Alternative& alternative_value() {
+    return *static_cast<Alternative*>(storage_address());
+  }
+
+  template <class Alternative>
+  const Alternative& alternative_value() const {
+    return *static_cast<const Alternative*>(
+        storage_address());
+  }
+
+ private:
+  void* storage_address() { return (void*)storage_.data; }
+  const void* storage_address() const { return (const void*)storage_.data; }
+
+  void destroy() {
+    void* place = storage_address();
+    if (index_ == 0) __pm_variant::destroy_one<typename tag_types::first>(place);
+    else if (index_ == 1) __pm_variant::destroy_one<typename tag_types::second>(place);
+    else if (index_ == 2) __pm_variant::destroy_one<typename tag_types::third>(place);
+    else if (index_ == 3) __pm_variant::destroy_one<typename tag_types::fourth>(place);
+    else if (index_ == 4) __pm_variant::destroy_one<typename tag_types::fifth>(place);
+    else if (index_ == 5) __pm_variant::destroy_one<typename tag_types::sixth>(place);
+    else if (index_ == 6) __pm_variant::destroy_one<typename tag_types::seventh>(place);
+    else __pm_variant::destroy_one<typename tag_types::eighth>(place);
+  }
+
+  void copy_from(const variant& other) {
+    void* place = storage_address();
+    const void* source = other.storage_address();
+    if (other.index_ == 0) __pm_variant::copy_construct_one<typename tag_types::first>(place, source);
+    else if (other.index_ == 1) __pm_variant::copy_construct_one<typename tag_types::second>(place, source);
+    else if (other.index_ == 2) __pm_variant::copy_construct_one<typename tag_types::third>(place, source);
+    else if (other.index_ == 3) __pm_variant::copy_construct_one<typename tag_types::fourth>(place, source);
+    else if (other.index_ == 4) __pm_variant::copy_construct_one<typename tag_types::fifth>(place, source);
+    else if (other.index_ == 5) __pm_variant::copy_construct_one<typename tag_types::sixth>(place, source);
+    else if (other.index_ == 6) __pm_variant::copy_construct_one<typename tag_types::seventh>(place, source);
+    else __pm_variant::copy_construct_one<typename tag_types::eighth>(place, source);
+  }
+
+  void move_from(variant& other) {
+    void* place = storage_address();
+    void* source = other.storage_address();
+    if (other.index_ == 0) __pm_variant::move_construct_one<typename tag_types::first>(place, source);
+    else if (other.index_ == 1) __pm_variant::move_construct_one<typename tag_types::second>(place, source);
+    else if (other.index_ == 2) __pm_variant::move_construct_one<typename tag_types::third>(place, source);
+    else if (other.index_ == 3) __pm_variant::move_construct_one<typename tag_types::fourth>(place, source);
+    else if (other.index_ == 4) __pm_variant::move_construct_one<typename tag_types::fifth>(place, source);
+    else if (other.index_ == 5) __pm_variant::move_construct_one<typename tag_types::sixth>(place, source);
+    else if (other.index_ == 6) __pm_variant::move_construct_one<typename tag_types::seventh>(place, source);
+    else __pm_variant::move_construct_one<typename tag_types::eighth>(place, source);
+  }
+
+  // The measured scalar and small-class alternatives fit this storage.  A
+  // computed maximum extent/alignment and over-aligned alternatives are owed;
+  // they need a pack-wide max helper the current replay cannot instantiate.
+  typename aligned_storage<64, 16>::type storage_;
+  size_t index_;
+};
+
+template <class... Types>
+struct is_copy_constructible<variant<Types...> >
+    : integral_constant<bool,
+        __pm_variant::all_copy_constructible<Types...>::value> {};
+
+template <class T>
+struct variant_size;
+
+template <class... Types>
+struct variant_size<variant<Types...> > {
+  static const size_t value = sizeof...(Types);
+  typedef size_t value_type;
+};
+
+template <class T>
+struct variant_size<const T> : variant_size<T> {};
+template <class T>
+struct variant_size<volatile T> : variant_size<T> {};
+template <class T>
+struct variant_size<const volatile T> : variant_size<T> {};
+
+template <class T>
+constexpr size_t variant_size_v = variant_size<T>::value;
+
+template <size_t Index, class T>
+struct variant_alternative;
+
+template <class... Types>
+struct variant_alternative<0, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::first type;
+};
+template <class... Types>
+struct variant_alternative<1, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::second type;
+};
+template <class... Types>
+struct variant_alternative<2, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::third type;
+};
+template <class... Types>
+struct variant_alternative<3, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::fourth type;
+};
+template <class... Types>
+struct variant_alternative<4, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::fifth type;
+};
+template <class... Types>
+struct variant_alternative<5, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::sixth type;
+};
+template <class... Types>
+struct variant_alternative<6, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::seventh type;
+};
+template <class... Types>
+struct variant_alternative<7, variant<Types...> > {
+  typedef typename __pm_variant::tags<Types...>::eighth type;
+};
+
+template <size_t Index, class T>
+struct variant_alternative<Index, const T> {
+  typedef const typename variant_alternative<Index, T>::type type;
+};
+
+template <size_t Index, class T>
+using variant_alternative_t = typename variant_alternative<Index, T>::type;
+
+template <class T, class... Types>
+bool holds_alternative(const variant<Types...>& value) {
+  const int index = __pm_variant::index_of<T, Types...>::value;
+  return index >= 0 && value.index() == static_cast<size_t>(index);
+}
+
+template <class T, class... Types>
+T& get(variant<Types...>& value) {
+  return value.alternative_value<T>();
+}
+
+template <class T, class... Types>
+const T& get(const variant<Types...>& value) {
+  return value.alternative_value<T>();
+}
+
+template <size_t Index, class... Types>
+auto& get(variant<Types...>& value) {
+  return value.get_index<Index>();
+}
+
+template <size_t Index, class... Types>
+const auto& get(const variant<Types...>& value) {
+  return value.get_index<Index>();
+}
+
+template <class T, class... Types>
+T* get_if(variant<Types...>* value) noexcept {
+  const int index = __pm_variant::index_of<T, Types...>::value;
+  return value && index >= 0 && value->index() == static_cast<size_t>(index)
+             ? &value->alternative_value<T>() : 0;
+}
+
+template <class T, class... Types>
+const T* get_if(const variant<Types...>* value) noexcept {
+  const int index = __pm_variant::index_of<T, Types...>::value;
+  return value && index >= 0 && value->index() == static_cast<size_t>(index)
+             ? &value->alternative_value<T>() : 0;
+}
+
+template <size_t Index, class... Types>
+auto* get_if(variant<Types...>* value) noexcept {
+  return value && value->index() == Index
+             ? &value->get_index<Index>() : 0;
+}
+
+template <size_t Index, class... Types>
+const auto* get_if(const variant<Types...>* value) noexcept {
+  return value && value->index() == Index
+             ? &value->get_index<Index>() : 0;
+}
+
+template <class Visitor, class... Types>
+auto visit(Visitor visitor, variant<Types...>& value) {
+  if (value.index() == 0) return visitor(value.get_index<0>());
+  else if (value.index() == 1) return visitor(value.get_index<1>());
+  else if (value.index() == 2) return visitor(value.get_index<2>());
+  else if (value.index() == 3) return visitor(value.get_index<3>());
+  else if (value.index() == 4) return visitor(value.get_index<4>());
+  else if (value.index() == 5) return visitor(value.get_index<5>());
+  else if (value.index() == 6) return visitor(value.get_index<6>());
+  return visitor(value.get_index<7>());
+}
+
+template <class Visitor, class... Types>
+auto visit(Visitor visitor, const variant<Types...>& value) {
+  if (value.index() == 0) return visitor(value.get_index<0>());
+  else if (value.index() == 1) return visitor(value.get_index<1>());
+  else if (value.index() == 2) return visitor(value.get_index<2>());
+  else if (value.index() == 3) return visitor(value.get_index<3>());
+  else if (value.index() == 4) return visitor(value.get_index<4>());
+  else if (value.index() == 5) return visitor(value.get_index<5>());
+  else if (value.index() == 6) return visitor(value.get_index<6>());
+  return visitor(value.get_index<7>());
+}
+
+template <class... Types>
+bool operator==(const variant<Types...>& left, const variant<Types...>& right) {
+  if (left.index() != right.index()) return false;
+  if (left.index() == 0) return left.get_index<0>() == right.get_index<0>();
+  if (left.index() == 1) return left.get_index<1>() == right.get_index<1>();
+  if (left.index() == 2) return left.get_index<2>() == right.get_index<2>();
+  if (left.index() == 3) return left.get_index<3>() == right.get_index<3>();
+  if (left.index() == 4) return left.get_index<4>() == right.get_index<4>();
+  if (left.index() == 5) return left.get_index<5>() == right.get_index<5>();
+  if (left.index() == 6) return left.get_index<6>() == right.get_index<6>();
+  return left.get_index<7>() == right.get_index<7>();
+}
+
+template <class... Types>
+bool operator!=(const variant<Types...>& left, const variant<Types...>& right) {
+  return !(left == right);
+}
+
+template <class... Types>
+bool operator<(const variant<Types...>& left, const variant<Types...>& right) {
+  if (left.index() != right.index()) return left.index() < right.index();
+  if (left.index() == 0) return left.get_index<0>() < right.get_index<0>();
+  if (left.index() == 1) return left.get_index<1>() < right.get_index<1>();
+  if (left.index() == 2) return left.get_index<2>() < right.get_index<2>();
+  if (left.index() == 3) return left.get_index<3>() < right.get_index<3>();
+  if (left.index() == 4) return left.get_index<4>() < right.get_index<4>();
+  if (left.index() == 5) return left.get_index<5>() < right.get_index<5>();
+  if (left.index() == 6) return left.get_index<6>() < right.get_index<6>();
+  return left.get_index<7>() < right.get_index<7>();
+}
+
+template <class... Types>
+bool operator>(const variant<Types...>& left, const variant<Types...>& right) {
+  return right < left;
+}
+
+template <class... Types>
+bool operator<=(const variant<Types...>& left, const variant<Types...>& right) {
+  return !(right < left);
+}
+
+template <class... Types>
+bool operator>=(const variant<Types...>& left, const variant<Types...>& right) {
+  return !(left < right);
+}
+
+}  // namespace std
+
+#endif

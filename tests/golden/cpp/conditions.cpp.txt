@@ -1,0 +1,6 @@
+exit: 0
+--- output ---
+3
+else
++7 guard 7
+-7 

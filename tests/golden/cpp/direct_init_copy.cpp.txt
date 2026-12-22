@@ -1,0 +1,10 @@
+exit: 0
+--- output ---
+S 7 9
+N 5
+D 4 4
+P 6
+C 11
+Text 111
+Num 10 42
+Aggregate 8 9 9

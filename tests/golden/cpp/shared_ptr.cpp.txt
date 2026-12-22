@@ -1,0 +1,25 @@
+exit: 0
+--- output ---
+new 1
+a=1 use=1 live=1
+b=1 use=2
+c=1 b-null=0 use=2
+new 2
+d=2 a=1 use=2
+del 2 live=1
+after-scope a=1 use=1 live=1
+reset use=1 a-null=0 live=1
+del 1 live=0
+last live=0
+new 3
+assign use=2 f=3
+new 4
+reassign f=3 g=4 live=2
+new 56
+unique=56 live=3
+new 0
+unique2=0 live=4
+del 0 live=3
+del 56 live=2
+del 4 live=1
+del 3 live=0

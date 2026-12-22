@@ -1,0 +1,386 @@
+// <functional> - the callable substrate.  The comparison and arithmetic
+// function objects (`less`/`greater`/...), `hash`, and the `reference_wrapper`
+// family, plus the deprecated `unary_function`/`binary_function` bases C++17
+// still requires.  `function`, `bind`, `not_fn`, `invoke` and `mem_fn` are the
+// rest of this header and are still owed (`compatibility.md`).
+//
+// `<map>`, `<set>` and the `<algorithm>` predicates all name `less` and the
+// other comparisons, so this header is the first half of the container work.
+#ifndef PMINI_FUNCTIONAL
+#define PMINI_FUNCTIONAL
+
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+// The deprecated function base classes ([depr.func.adaptor.typedefs]).  Boost's
+// `hash_base<T>` derives from `unary_function<T, size_t>`, so they are asked for
+// by name even though C++17 deprecated them.
+template <class Arg, class Result>
+struct unary_function {
+  typedef Arg argument_type;
+  typedef Result result_type;
+};
+
+template <class Arg1, class Arg2, class Result>
+struct binary_function {
+  typedef Arg1 first_argument_type;
+  typedef Arg2 second_argument_type;
+  typedef Result result_type;
+};
+
+// The comparison function objects.  Each is a *pattern* the overload table and
+// the containers can instantiate; `less<T>` is the default comparator `map`,
+// `set` and the sorted algorithms name.
+template <class T = void>
+struct less : binary_function<T, T, bool> {
+  bool operator()(const T& a, const T& b) const { return a < b; }
+};
+
+template <class T = void>
+struct greater : binary_function<T, T, bool> {
+  bool operator()(const T& a, const T& b) const { return a > b; }
+};
+
+template <class T>
+struct less_equal : binary_function<T, T, bool> {
+  bool operator()(const T& a, const T& b) const { return a <= b; }
+};
+
+template <class T>
+struct greater_equal : binary_function<T, T, bool> {
+  bool operator()(const T& a, const T& b) const { return a >= b; }
+};
+
+template <class T>
+struct equal_to : binary_function<T, T, bool> {
+  bool operator()(const T& a, const T& b) const { return a == b; }
+};
+
+template <class T>
+struct not_equal_to : binary_function<T, T, bool> {
+  bool operator()(const T& a, const T& b) const { return a != b; }
+};
+
+// The arithmetic function objects.
+template <class T>
+struct plus : binary_function<T, T, T> {
+  T operator()(const T& a, const T& b) const { return a + b; }
+};
+
+template <class T>
+struct minus : binary_function<T, T, T> {
+  T operator()(const T& a, const T& b) const { return a - b; }
+};
+
+template <class T>
+struct multiplies : binary_function<T, T, T> {
+  T operator()(const T& a, const T& b) const { return a * b; }
+};
+
+template <class T>
+struct divides : binary_function<T, T, T> {
+  T operator()(const T& a, const T& b) const { return a / b; }
+};
+
+template <class T>
+struct negate : unary_function<T, T> {
+  T operator()(const T& a) const { return -a; }
+};
+
+// The *transparent* specializations: `less<>` compares two operands of any
+// (possibly different) types, which is what a container keyed on a base taking a
+// differently-spelled argument needs.
+template <> struct less<void> {
+  template <class T, class U>
+  auto operator()(T&& a, U&& b) const { return static_cast<T&&>(a) < static_cast<U&&>(b); }
+};
+
+template <> struct greater<void> {
+  template <class T, class U>
+  auto operator()(T&& a, U&& b) const { return static_cast<T&&>(a) > static_cast<U&&>(b); }
+};
+
+template <> struct equal_to<void> {
+  template <class T, class U>
+  auto operator()(T&& a, U&& b) const { return static_cast<T&&>(a) == static_cast<U&&>(b); }
+};
+
+// `hash<T>`: the integral and pointer specializations every `unordered_*`
+// container and every user hash derives from.  A hash is an identity here; the
+// distribution matters only to a container that has buckets, and none is
+// shipped yet.
+template <class T>
+struct hash;
+
+#define PMINI_HASH_INT(TY)                       \
+  template <> struct hash<TY> {                  \
+    size_t operator()(TY v) const { return (size_t)v; } \
+  }
+
+PMINI_HASH_INT(bool);
+PMINI_HASH_INT(char);
+PMINI_HASH_INT(signed char);
+PMINI_HASH_INT(unsigned char);
+PMINI_HASH_INT(short);
+PMINI_HASH_INT(unsigned short);
+PMINI_HASH_INT(int);
+PMINI_HASH_INT(unsigned int);
+PMINI_HASH_INT(long);
+PMINI_HASH_INT(unsigned long);
+PMINI_HASH_INT(long long);
+PMINI_HASH_INT(unsigned long long);
+
+#undef PMINI_HASH_INT
+
+template <class T>
+struct hash<T*> {
+  size_t operator()(T* p) const { return (size_t)p; }
+};
+
+// `reference_wrapper<T>` is a *reference*, not a value: it is copyable and
+// assignable whatever `T` is, it converts back to `T&`, and it forwards a call
+// to the referent (`std::ref(callable)(args...)`).  It is how a container of
+// non-copyable callables and a `bind` argument that must be passed by reference
+// are spelled.
+template <class T>
+class reference_wrapper {
+ public:
+  explicit reference_wrapper(T& t) : ptr_(&t) {}
+  T& get() const { return *ptr_; }
+  operator T&() const { return *ptr_; }
+  template <class... Args>
+  auto operator()(Args&&... args) const {
+    // Through the stored pointer: `get()` returns a reference, and a reference
+    // to a *function* is the one shape a call cannot be written through
+    // everywhere yet, so the call names the referent directly.
+    return (*ptr_)(static_cast<Args&&>(args)...);
+  }
+ private:
+  T* ptr_;
+};
+
+template <class T>
+reference_wrapper<T> ref(T& t) { return reference_wrapper<T>(t); }
+
+template <class T>
+reference_wrapper<const T> cref(const T& t) { return reference_wrapper<const T>(t); }
+
+// `invoke`: the call shapes shared by bind, thread and the standard callable
+// adaptors.  The explicit object forms cover a pointer, a reference/object,
+// `reference_wrapper`, and a pointer-like object whose `operator*` names the
+// receiver.
+template <class R, class... Params, class... Args>
+R invoke(R (*f)(Params...), Args... args) {
+  return f(args...);
+}
+
+template <class R, class C, class... Args>
+R invoke(R (C::*pm)(Args...), C* object, Args... args) {
+  return (object->*pm)(args...);
+}
+template <class R, class C, class... Args>
+R invoke(R (C::*pm)(Args...), reference_wrapper<C> object, Args... args) {
+  return (object.get().*pm)(args...);
+}
+template <class R, class C, class P, class... Args>
+auto invoke(R (C::*pm)(Args...), P& object, Args... args) {
+  if constexpr (is_convertible<P*, C*>::value) {
+    return (static_cast<C&>(object).*pm)(args...);
+  } else {
+    return ((&*object)->*pm)(args...);
+  }
+}
+
+template <class R, class C, class... Args>
+R invoke(R (C::*pm)(Args...) const, const C* object, Args... args) {
+  return (object->*pm)(args...);
+}
+template <class R, class C, class... Args>
+R invoke(R (C::*pm)(Args...) const, reference_wrapper<const C> object,
+         Args... args) {
+  return (object.get().*pm)(args...);
+}
+template <class R, class C, class P, class... Args>
+auto invoke(R (C::*pm)(Args...) const, P& object, Args... args) {
+  if constexpr (is_convertible<P*, C*>::value) {
+    return (static_cast<const C&>(object).*pm)(args...);
+  } else {
+    return ((&*object)->*pm)(args...);
+  }
+}
+
+template <class R, class C, class O>
+R& invoke(R C::*member, O& object) {
+  return object.*member;
+}
+template <class R, class C, class O>
+R& invoke(R C::*member, O* object) {
+  return object->*member;
+}
+template <class R, class C, class O>
+R& invoke(R C::*member, reference_wrapper<O> object) {
+  return object.get().*member;
+}
+template <class R, class C, class P>
+R& invoke(R C::*member, P& object) {
+  return (&*object)->*member;
+}
+
+// `pm_ret<R>`: invoke a stored callable, discarding a non-void result when the
+// signature returns void (`std::function<void()>` around a callable that
+// returns a value).
+template <class R>
+struct pm_ret {
+  template <class F, class... A>
+  static R go(F& f, A... a) { return f(a...); }
+};
+
+template <>
+struct pm_ret<void> {
+  template <class F, class... A>
+  static void go(F& f, A... a) { f(a...); }
+};
+
+// The type-erasure table for one callable type: three functions that know `F`,
+// because the owning `function` does not.  `clone` copies the callable into
+// freshly allocated storage (default-construct and assign, so no constructor is
+// looked up by overload resolution - an *implicit* copy constructor is not a
+// member symbol this tree can name).
+template <class F, class R, class... A>
+struct pm_thunks {
+  static R invoke(void* o, A... a) {
+    return pm_ret<R>::go(*static_cast<F*>(o), a...);
+  }
+  static void* clone(void* o) {
+    F* s = static_cast<F*>(o);
+    F* p = new F;
+    *p = *s;
+    return p;
+  }
+  static void destroy(void* o) { delete static_cast<F*>(o); }
+};
+
+// `function<Sig>`: a copyable, type-erased callable.  The signature is a
+// function type, so the partial `function<R(Args...)>` is the pattern the
+// template-argument reader and deduction handle; the converting constructor
+// template is instantiated for the stored callable by the conversion row.
+template <class Signature>
+class function;
+
+template <class R, class... Args>
+class function<R(Args...)> {
+  void*  obj_;      // the callable, or 0 when empty
+  R    (*call_)(void*, Args...);
+  void* (*clone_)(void*);
+  void (*destroy_)(void*);
+
+ public:
+  function() : obj_(0), call_(0), clone_(0), destroy_(0) {}
+  function(nullptr_t) : obj_(0), call_(0), clone_(0), destroy_(0) {}
+
+  template <class F>
+  function(F f) : obj_(0), call_(0), clone_(0), destroy_(0) {
+    obj_ = new F;
+    *static_cast<F*>(obj_) = f;
+    call_ = &pm_thunks<F, R, Args...>::invoke;
+    clone_ = &pm_thunks<F, R, Args...>::clone;
+    destroy_ = &pm_thunks<F, R, Args...>::destroy;
+  }
+
+  function(const function& o) : obj_(0), call_(0), clone_(0), destroy_(0) {
+    if (o.obj_) {
+      obj_ = o.clone_(o.obj_);
+      call_ = o.call_;
+      clone_ = o.clone_;
+      destroy_ = o.destroy_;
+    }
+  }
+
+  ~function() { if (obj_) destroy_(obj_); }
+
+  function& operator=(const function& o) {
+    if (this == &o) return *this;
+    if (obj_) destroy_(obj_);
+    obj_ = 0; call_ = 0; clone_ = 0; destroy_ = 0;
+    if (o.obj_) {
+      obj_ = o.clone_(o.obj_);
+      call_ = o.call_;
+      clone_ = o.clone_;
+      destroy_ = o.destroy_;
+    }
+    return *this;
+  }
+
+  function& operator=(nullptr_t) {
+    if (obj_) destroy_(obj_);
+    obj_ = 0; call_ = 0; clone_ = 0; destroy_ = 0;
+    return *this;
+  }
+
+  R operator()(Args... a) const { return call_(obj_, a...); }
+  explicit operator bool() const { return obj_ != 0; }
+};
+
+// `not_fn(f)`: a callable that returns the negation of `f`'s result.
+template <class F>
+class not_fn_t {
+  F f_;
+ public:
+  explicit not_fn_t(F f) { f_ = f; }
+  template <class... A>
+  bool operator()(A... a) { return !f_(a...); }
+};
+
+template <class F>
+not_fn_t<F> not_fn(F f) { return not_fn_t<F>(f); }
+
+// `bind(f, a, b)`: `f` with its leading arguments fixed.  Bound values are
+// stored and passed on; a `std::ref`/`cref` argument stores a `reference_wrapper`
+// whose `operator T&` hands the referent to the call.  One object per arity,
+// because a *member pack* cannot carry an initializer list; placeholders
+// (`std::placeholders::_1`) are owed.
+template <class F>
+class bind_t0 {
+  F f_;
+ public:
+  explicit bind_t0(F f) { f_ = f; }
+  auto operator()() { return f_(); }
+};
+
+template <class F, class A1>
+class bind_t1 {
+  F f_;
+  A1 a1_;
+ public:
+  bind_t1(F f, A1 a1) { f_ = f; a1_ = a1; }
+  auto operator()() { return f_(a1_); }
+};
+
+template <class F, class A1, class A2>
+class bind_t2 {
+  F f_;
+  A1 a1_;
+  A2 a2_;
+ public:
+  bind_t2(F f, A1 a1, A2 a2) { f_ = f; a1_ = a1; a2_ = a2; }
+  auto operator()() { return f_(a1_, a2_); }
+};
+
+template <class F>
+bind_t0<F> bind(F f) { return bind_t0<F>(f); }
+
+template <class F, class A1>
+bind_t1<F, A1> bind(F f, A1 a1) { return bind_t1<F, A1>(f, a1); }
+
+template <class F, class A1, class A2>
+bind_t2<F, A1, A2> bind(F f, A1 a1, A2 a2) {
+  return bind_t2<F, A1, A2>(f, a1, a2);
+}
+
+
+}  // namespace std
+
+#endif

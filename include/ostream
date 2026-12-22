@@ -1,0 +1,389 @@
+// pmini's shipped <ostream> - `basic_ostream`, written from scratch.  The
+// formatting state lives in `ios_base` (flags, precision, width, fill), the
+// characters go through the buffer's `sputn`, and the overload set is the one
+// the corpus writes: the fundamental types, `const char*`, `char` and
+// `std::string`.  The `<<` chain returns the stream, which is what
+// `out.write(...).flush()` and every `<<` expression depend on.
+#include <ios>
+#include <streambuf>
+#include <string>
+
+#ifndef PM_OSTREAM
+#define PM_OSTREAM
+
+namespace std {
+
+// `std::endl` and `std::flush` are *values* here, for the same reason the flag
+// manipulators are: the consumer writes them as an argument to `<<`.
+struct _pm_endl_t { int dummy; };
+struct _pm_flush_t { int dummy; };
+
+template <class charT, class traits = char_traits<charT> >
+class basic_ostream : public basic_ios<charT, traits> {
+ public:
+  typedef charT                     char_type;
+  typedef traits                    traits_type;
+  typedef typename traits::int_type int_type;
+  typedef typename traits::pos_type pos_type;
+  typedef typename traits::off_type off_type;
+  typedef basic_ios<charT, traits>  base_ios;
+  typedef basic_streambuf<charT, traits> streambuf_type;
+
+  class sentry {
+   public:
+    explicit sentry(basic_ostream& stream) : ok_(stream.good()) {}
+    explicit operator bool() const { return ok_; }
+   private:
+    bool ok_;
+  };
+
+  // `owned_` is assigned in the body rather than through the member-initializer
+  // list: a member initializer in a constructor that also initializes its
+  // template-id base is not applied by the shipped parser, so `owned_` held
+  // whatever the frame held and the destructor followed it (probe
+  // `build/y3.cpp`: `{ std::ostream o; }` faulted at scope exit).
+  basic_ostream() : basic_ios<charT, traits>() {
+    this->init_fill();
+    owned_ = 0;
+  }
+  // The buffer is installed in the *body*: a base-class initializer naming the
+  // base through a typedef of a template-id is not applied by the shipped
+  // parser (`std::basic_ostream<char> o(&buf); o.rdbuf()` came back null - probe
+  // `build/t3.cpp`), and `<ios>`'s own `set_buf` is the same assignment.
+  explicit basic_ostream(streambuf_type* sb) : basic_ios<charT, traits>() {
+    this->init_fill();
+    owned_ = 0;
+    this->set_buf(sb);
+  }
+  // A CRT stream handle: `std::ostream out(f)` where `f` came from `tmpfile()`
+  // or `fopen`.  The buffer is owned by the stream and released with it.
+  explicit basic_ostream(void* handle) : basic_ios<charT, traits>() {
+    this->init_fill();
+    owned_ = 0;
+    owned_ = new __pm_stdiobuf<charT, traits>(handle);
+    this->set_buf(owned_);
+  }
+  ~basic_ostream() {
+    if (owned_) {
+      owned_->sync();
+      delete owned_;
+      owned_ = 0;
+    }
+  }
+
+  basic_ostream& put(char_type c) {
+    if (!this->rdbuf() || traits_type::eq_int_type(this->rdbuf()->sputc(c),
+                                                   traits_type::eof())) {
+      this->setstate(ios_base::badbit);
+    }
+    return *this;
+  }
+
+  basic_ostream& write(const char_type* s, streamsize n) {
+    if (!this->rdbuf()) { this->setstate(ios_base::badbit); return *this; }
+    streamsize put = this->rdbuf()->sputn(s, n);
+    if (put != n) this->setstate(ios_base::badbit);
+    return *this;
+  }
+
+  basic_ostream& flush() {
+    if (this->rdbuf()) this->rdbuf()->sync();
+    return *this;
+  }
+
+  // See `basic_istream::set_input_buf`: the output half's own name for `set_buf`.
+  void set_output_buf(streambuf_type* sb) { this->set_buf(sb); }
+  // ...and the output half's own name for `clear` (see `input_clear`).
+  void output_clear(ios_base::iostate s) { this->clear(s); }
+
+  pos_type tellp() {
+    if (!this->rdbuf()) return pos_type(-1);
+    return this->rdbuf()->pubseekoff(0, ios_base::cur, ios_base::out);
+  }
+  basic_ostream& seekp(pos_type pos) {
+    if (this->rdbuf()) this->rdbuf()->pubseekpos(pos, ios_base::out);
+    return *this;
+  }
+  basic_ostream& seekp(off_type off, ios_base::seekdir dir) {
+    if (this->rdbuf()) this->rdbuf()->pubseekoff(off, dir, ios_base::out);
+    return *this;
+  }
+
+  // --- the flag and value manipulators ---------------------------------------
+  basic_ostream& operator<<(const _pm_flag& m) {
+    if (m.field) this->unsetf((ios_base::fmtflags)m.field);
+    if (m.on) this->setf((ios_base::fmtflags)m.flag);
+    return *this;
+  }
+  basic_ostream& operator<<(const _pm_value& m);
+
+  // --- characters and text ---------------------------------------------------
+  basic_ostream& operator<<(char_type c) {
+    if (this->width() > 1) { pad_before(1); }
+    this->width(0);
+    return put(c);
+  }
+  basic_ostream& operator<<(const char_type* s) {
+    return put_text(s, s ? (streamsize)traits_type::length(s) : 0);
+  }
+  basic_ostream& operator<<(const basic_string<charT, traits>& s) {
+    return put_text(s.data(), (streamsize)s.size());
+  }
+
+  // --- booleans and numbers --------------------------------------------------
+  basic_ostream& operator<<(bool v) {
+    if (this->flags() & ios_base::boolalpha) {
+      return v ? put_text("true", 4) : put_text("false", 5);
+    }
+    return out_unsigned(v ? 1u : 0u, 0);
+  }
+  // No `operator<<(char)` here: for a `char` stream the `char_type` overload
+  // *is* that function, and two overloads with one signature are an ambiguity
+  // the call site cannot resolve (`a << ' '`).
+  basic_ostream& operator<<(signed char v) { return out_signed((long long)v); }
+  basic_ostream& operator<<(unsigned char v) { return out_unsigned((unsigned long long)v, 0); }
+  basic_ostream& operator<<(short v) { return out_signed((long long)v); }
+  basic_ostream& operator<<(unsigned short v) { return out_unsigned((unsigned long long)v, 0); }
+  basic_ostream& operator<<(int v) { return out_signed((long long)v); }
+  basic_ostream& operator<<(unsigned int v) { return out_unsigned((unsigned long long)v, 0); }
+  basic_ostream& operator<<(long v) { return out_signed((long long)v); }
+  basic_ostream& operator<<(unsigned long v) { return out_unsigned((unsigned long long)v, 0); }
+  basic_ostream& operator<<(long long v) { return out_signed(v); }
+  basic_ostream& operator<<(unsigned long long v) { return out_unsigned(v, 0); }
+  basic_ostream& operator<<(double v);
+  basic_ostream& operator<<(float v) { return operator<<((double)v); }
+  basic_ostream& operator<<(long double v) { return operator<<((double)v); }
+
+  // `std::endl`/`std::flush` are values, exactly as the flag manipulators are.
+  basic_ostream& operator<<(const _pm_endl_t&) {
+    if (sizeof(char_type) == 1) {
+      write((const char_type*)"\r\n", 2);
+    } else {
+      put((char_type)'\n');
+    }
+    return flush();
+  }
+  basic_ostream& operator<<(const _pm_flush_t&) { return flush(); }
+
+ private:
+  void pad_before(streamsize n) {
+    streamsize w = this->width();
+    if (w > n) for (streamsize i = 0; i < w - n; i++) put(this->fill());
+  }
+  void pad_after(streamsize n) {
+    streamsize w = this->width();
+    if (w > n) for (streamsize i = 0; i < w - n; i++) put(this->fill());
+  }
+  basic_ostream& put_text(const charT* s, streamsize n) {
+    streamsize w = this->width();
+    this->width(0);
+    if (w > n && !(this->flags() & ios_base::left)) pad_before(n);
+    write(s, n);
+    if (w > n && (this->flags() & ios_base::left)) pad_after(n);
+    return *this;
+  }
+  basic_ostream& out_signed(long long v) {
+    unsigned long long mag = (v < 0) ? (unsigned long long)(-(v + 1)) + 1ull
+                                     : (unsigned long long)v;
+    return out_unsigned(mag, v < 0 ? 1 : 0);
+  }
+  basic_ostream& out_unsigned(unsigned long long mag, int neg) {
+    char buf[96];
+    int base = 10;
+    if (this->flags() & ios_base::hex) base = 16;
+    else if (this->flags() & ios_base::oct) base = 8;
+    int upper = (this->flags() & ios_base::uppercase) ? 1 : 0;
+    int n = 0;
+    if (mag == 0) {
+      buf[n++] = '0';
+    } else {
+      char tmp[96];
+      int k = 0;
+      while (mag) {
+        unsigned d = (unsigned)(mag % (unsigned long long)base);
+        tmp[k++] = (char)(d < 10 ? ('0' + d)
+                                : ((upper ? 'A' : 'a') + (d - 10)));
+        mag /= (unsigned long long)base;
+      }
+      while (k) buf[n++] = tmp[--k];
+    }
+    char pre[3];
+    int np = 0;
+    if (this->flags() & ios_base::showbase) {
+      if (base == 16) { pre[np++] = '0'; pre[np++] = upper ? 'X' : 'x'; }
+      else if (base == 8) pre[np++] = '0';
+    }
+    if (neg) pre[np++] = '-';
+    else if ((this->flags() & ios_base::showpos) && base == 10) pre[np++] = '+';
+    streamsize total = (streamsize)(n + np);
+    streamsize w = this->width();
+    this->width(0);
+    int pad = (int)(w > total ? w - total : 0);
+    int adjust = this->flags() & ios_base::adjustfield;
+    if (pad && adjust != ios_base::left && adjust != ios_base::internal) {
+      for (int i = 0; i < pad; i++) put(this->fill());
+      pad = 0;
+    }
+    for (int i = 0; i < np; i++) put((char_type)pre[i]);
+    if (pad && adjust == ios_base::internal) {
+      for (int i = 0; i < pad; i++) put(this->fill());
+      pad = 0;
+    }
+    for (int i = 0; i < n; i++) put((char_type)buf[i]);
+    for (int i = 0; i < pad; i++) put(this->fill());
+    return *this;
+  }
+
+  // The digits of a non-negative `v`: `decimals` after the point and, in the
+  // scientific spelling, one digit before it plus `e[+-]NN`.  Truncation, not
+  // rounding - the cut this header records rather than hides.
+  //
+  // The count is a *value* in and out rather than an `int&`: `out[n++] = c`
+  // with `n` a reference parameter faults in the shipped compiler (probe
+  // `build/ff9.cpp`, `build/ff10.cpp` - `out[n] = c; n += 1;` is correct), and
+  // a local count is also the clearer contract.
+  int format_float(double v, int decimals, char* out, int n, int scientific) {
+    if (scientific) {
+      double a = v;
+      int e = 0;
+      if (a >= 1.0) { while (a >= 10.0) { a /= 10.0; e++; } }
+      else if (a > 0.0) { while (a < 1.0) { a *= 10.0; e--; } }
+      int lead = (int)a;
+      if (lead > 9) lead = 9;
+      out[n++] = (char)('0' + lead);
+      double f = a - (double)lead;
+      if (decimals > 0) {
+        out[n++] = '.';
+        for (int i = 0; i < decimals; i++) {
+          f *= 10.0;
+          int d = (int)f;
+          if (d > 9) d = 9;
+          out[n++] = (char)('0' + d);
+          f -= (double)d;
+        }
+      }
+      out[n++] = (this->flags() & ios_base::uppercase) ? 'E' : 'e';
+      out[n++] = e < 0 ? '-' : '+';
+      int ae = e < 0 ? -e : e;
+      char dig[8];
+      int k = 0;
+      if (!ae) dig[k++] = '0';
+      while (ae) { dig[k++] = (char)('0' + ae % 10); ae /= 10; }
+      if (k < 2) dig[k++] = '0';
+      while (k) out[n++] = dig[--k];
+      return n;
+    }
+    unsigned long long ip = (unsigned long long)v;
+    char dig[32];
+    int k = 0;
+    if (!ip) dig[k++] = '0';
+    while (ip) { dig[k++] = (char)('0' + ip % 10); ip /= 10; }
+    while (k) out[n++] = dig[--k];
+    if (decimals > 0) {
+      out[n++] = '.';
+      double f = v - (double)(unsigned long long)v;
+      for (int i = 0; i < decimals; i++) {
+        f *= 10.0;
+        int d = (int)f;
+        if (d > 9) d = 9;
+        out[n++] = (char)('0' + d);
+        f -= (double)d;
+      }
+    }
+    return n;
+  }
+
+  basic_ostream& emit_float(const char* text, int n, int neg) {
+    char pre[2];
+    int np = 0;
+    if (neg) pre[np++] = '-';
+    else if (this->flags() & ios_base::showpos) pre[np++] = '+';
+    streamsize total = (streamsize)(n + np);
+    streamsize w = this->width();
+    this->width(0);
+    int pad = (int)(w > total ? w - total : 0);
+    int adjust = this->flags() & ios_base::adjustfield;
+    if (pad && adjust != ios_base::left && adjust != ios_base::internal) {
+      for (int i = 0; i < pad; i++) put(this->fill());
+      pad = 0;
+    }
+    for (int i = 0; i < np; i++) put((char_type)pre[i]);
+    if (pad && adjust == ios_base::internal) {
+      for (int i = 0; i < pad; i++) put(this->fill());
+      pad = 0;
+    }
+    for (int i = 0; i < n; i++) put((char_type)text[i]);
+    for (int i = 0; i < pad; i++) put(this->fill());
+    return *this;
+  }
+
+  streambuf_type* owned_;
+};
+
+static const _pm_endl_t endl = { 0 };
+static const _pm_flush_t flush = { 0 };
+
+// `operator<<(double)`: `fixed` prints `precision()` digits after the point,
+// and the general form prints `precision()` significant digits, switching to
+// the scientific spelling when the exponent leaves the range that keeps that
+// many digits before the point ([facet.num.put]).
+template <class charT, class traits = char_traits<charT> >
+basic_ostream<charT, traits>& basic_ostream<charT, traits>::operator<<(double v) {
+  char text[384];
+  int n = 0;
+  int neg = 0;
+  if (v < 0) { neg = 1; v = -v; }
+  int prec = (int)this->precision();
+  if (prec < 0) prec = 0;
+  if (prec > 30) prec = 30;
+  int use_fixed = (this->flags() & 0x2000 /* fixed */) ? 1 : 0;
+  if (!use_fixed) {
+    // The general form: the exponent decides between the fixed and the
+    // scientific spelling, and the precision counts significant digits.
+    double a = v;
+    int exp10 = 0;
+    if (a >= 1.0) { while (a >= 10.0) { a /= 10.0; exp10++; } }
+    else if (a > 0.0) { while (a < 1.0) { a *= 10.0; exp10--; } }
+    if (exp10 < -4 || exp10 >= prec) {
+      // scientific: one digit, the point, prec-1 digits, then `e+NN`.
+      int decimals = prec > 0 ? prec - 1 : 0;
+      n = format_float(v, decimals, text, n, 1);
+      return emit_float(text, n, neg);
+    }
+    int decimals = prec - 1 - exp10;
+    if (decimals < 0) decimals = 0;
+    n = format_float(v, decimals, text, n, 0);
+    // Trailing zeros are dropped in the general form.
+    if (!(this->flags() & 0x0010 /* showpoint */)) {
+      while (n > 1 && text[n - 1] == '0') n--;
+      if (n > 1 && text[n - 1] == '.') n--;
+    }
+    return emit_float(text, n, neg);
+  }
+  n = format_float(v, prec, text, n, 0);
+  if (prec == 0 && (this->flags() & 0x0010 /* showpoint */)) text[n++] = '.';
+  return emit_float(text, n, neg);
+}
+
+template <class charT, class traits = char_traits<charT> >
+basic_ostream<charT, traits>& basic_ostream<charT, traits>::operator<<(
+    const _pm_value& m) {
+  if (m.kind == 0) this->width(m.ival);
+  else if (m.kind == 1) this->fill((charT)m.cval);
+  else if (m.kind == 2) this->precision(m.ival);
+  else if (m.kind == 3) {
+    if (m.ival == 16) *this << std::hex;
+    else if (m.ival == 8) *this << std::oct;
+    else *this << std::dec;
+  }
+  return *this;
+}
+
+}  // namespace std
+
+namespace std {
+typedef basic_ostream<char>    ostream;
+typedef basic_ostream<wchar_t> wostream;
+}  // namespace std
+
+#endif

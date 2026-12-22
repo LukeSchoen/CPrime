@@ -1,0 +1,84 @@
+// <stdexcept> - the standard's logic and runtime exception classes.  Each keeps
+// the message it was built with (a `std::string`, so a temporary survives the
+// throw and reads back in the handler) and answers `what()` with its characters.
+// `<stdexcept>` is the header `std::out_of_range` comes from - `basic_string::at`
+// throws it, and a user's own exception derives from it
+// (`test_standard_exception_message_from_string`).
+#ifndef PMINI_STDEXCEPT
+#define PMINI_STDEXCEPT
+
+#include <exception>
+#include <string>
+
+namespace std {
+
+class logic_error : public exception {
+ public:
+  explicit logic_error(const string& what) : message_(what) {}
+  explicit logic_error(const char* what) : message_(what) {}
+  virtual ~logic_error() {}
+  virtual const char* what() const { return message_.c_str(); }
+
+ private:
+  string message_;
+};
+
+class runtime_error : public exception {
+ public:
+  explicit runtime_error(const string& what) : message_(what) {}
+  explicit runtime_error(const char* what) : message_(what) {}
+  virtual ~runtime_error() {}
+  virtual const char* what() const { return message_.c_str(); }
+
+ private:
+  string message_;
+};
+
+class domain_error : public logic_error {
+ public:
+  explicit domain_error(const string& what) : logic_error(what) {}
+  explicit domain_error(const char* what) : logic_error(what) {}
+};
+
+class invalid_argument : public logic_error {
+ public:
+  explicit invalid_argument(const string& what) : logic_error(what) {}
+  explicit invalid_argument(const char* what) : logic_error(what) {}
+};
+
+class length_error : public logic_error {
+ public:
+  explicit length_error(const string& what) : logic_error(what) {}
+  explicit length_error(const char* what) : logic_error(what) {}
+};
+
+#ifndef PMINI_STDEXCEPT_OUT_OF_RANGE
+#define PMINI_STDEXCEPT_OUT_OF_RANGE
+class out_of_range : public logic_error {
+ public:
+  explicit out_of_range(const string& what) : logic_error(what) {}
+  explicit out_of_range(const char* what) : logic_error(what) {}
+};
+#endif
+
+class range_error : public runtime_error {
+ public:
+  explicit range_error(const string& what) : runtime_error(what) {}
+  explicit range_error(const char* what) : runtime_error(what) {}
+};
+
+class overflow_error : public runtime_error {
+ public:
+  explicit overflow_error(const string& what) : runtime_error(what) {}
+  explicit overflow_error(const char* what) : runtime_error(what) {}
+};
+
+class underflow_error : public runtime_error {
+ public:
+  explicit underflow_error(const string& what) : runtime_error(what) {}
+  explicit underflow_error(const char* what) : runtime_error(what) {}
+};
+
+}  // namespace std
+
+#endif

@@ -1,0 +1,8 @@
+exit: 16
+--- output ---
+a=1 b=10
+bump=15
+node=7
+node 7 done
+~15
+~1

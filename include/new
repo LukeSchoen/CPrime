@@ -1,0 +1,47 @@
+// pmini's shipped <new> - written from scratch, no borrowed code.
+#ifndef PM_NEW
+#define PM_NEW
+
+#include <cstddef>
+#include <exception>
+
+extern "C" void* malloc(unsigned long long);
+extern "C" void  free(void*);
+
+namespace std {
+  // The allocation failure the language throws, when a program has exceptions.
+  class bad_alloc : public exception {
+   public:
+    virtual const char* what() const { return "std::bad_alloc"; }
+  };
+
+  enum class align_val_t : size_t { };
+
+  // `inline` here is the marker for *weak*: [new.delete]/1 makes these four (and
+  // their array and tagged forms) replaceable, so a program that defines one
+  // replaces this body instead of colliding with it.  The compiler reads the
+  // marker, not the word: see pm_replaceable_alloc in src/pm_parse.h.
+  inline void* operator new(size_t n) { return malloc(n); }
+  inline void* operator new[](size_t n) { return malloc(n); }
+  inline void  operator delete(void* p) { free(p); }
+  inline void  operator delete[](void* p) { free(p); }
+  inline void  operator delete(void* p, size_t) { free(p); }
+  inline void* operator new(size_t n, align_val_t) { return malloc(n); }
+  inline void* operator new[](size_t n, align_val_t) { return malloc(n); }
+  inline void  operator delete(void* p, align_val_t) { free(p); }
+  inline void  operator delete[](void* p, align_val_t) { free(p); }
+}
+
+namespace std {
+  struct nothrow_t { };
+  // The tag's one object.  A header-only library has to define it here or the
+  // `new (std::nothrow)` tests link against a symbol nothing in the unit
+  // defines (`cannot link: std$nothrow`); C++17's inline variable is exactly
+  // "one definition, in many units".
+  inline nothrow_t nothrow;
+  inline void* operator new(size_t n, const nothrow_t&) { return malloc(n); }
+  inline void* operator new[](size_t n, const nothrow_t&) { return malloc(n); }
+  inline void  operator delete(void* p, const nothrow_t&) { free(p); }
+}
+
+#endif

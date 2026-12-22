@@ -1,0 +1,21 @@
+exit: 0
+--- output ---
+load 5
+fetch_add 5 now 8
+fetch_sub 8 now 7
+exchange 7 now 42
+cas_hit 1 expect 42 now 7
+cas_miss 0 expect 7 now 7
+assign 10
+post_inc 10 now 11
+pre_inc 12 now 12
+post_dec 12 now 11
+pre_dec 10 now 10
+convert 10
+byte 2 now 3
+wide 123456789abcdef0 now 123456789abcdef1
+flag 0 1
+clear 0
+long 4
+size 2
+order 0 2 5

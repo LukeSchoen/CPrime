@@ -1,0 +1,6 @@
+exit: 0
+--- output ---
+take 5
+moved 1
+take 0
+double_free 0

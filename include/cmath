@@ -1,0 +1,209 @@
+// pmini's shipped <cmath> - the C math functions, double precision.  Floating
+// point is the platform's, so these are declarations and the runtime's code.
+#ifndef PMINI_CMATH
+#define PMINI_CMATH
+
+extern "C++" {
+
+// A clCPC math stand-in may have been included first and left the C
+// classification macros in place.  CPrime's <cmath> replaces those macros with
+// overloads, so remove them before writing the function signatures below.
+#undef isinf
+#undef isnan
+#undef isnormal
+#undef signbit
+#undef isfinite
+
+extern "C" double asin(double);
+extern "C" double acos(double);
+extern "C" double atan(double);
+extern "C" double sinh(double);
+extern "C" double cosh(double);
+extern "C" double tanh(double);
+extern "C" double exp2(double);
+extern "C" double log2(double);
+extern "C" double log10(double);
+extern "C" double trunc(double);
+extern "C" float asinf(float);
+extern "C" float acosf(float);
+extern "C" float atanf(float);
+extern "C" float atan2f(float, float);
+extern "C" float sinf(float);
+extern "C" float cosf(float);
+extern "C" float tanf(float);
+extern "C" float tanhf(float);
+extern "C" float sinhf(float);
+extern "C" float coshf(float);
+extern "C" float exp2f(float);
+extern "C" float log2f(float);
+extern "C" float log10f(float);
+extern "C" float expf(float);
+extern "C" float powf(float, float);
+extern "C" float fmodf(float, float);
+extern "C" float truncf(float);
+extern "C" float roundf(float);
+
+namespace std {
+extern "C" double sqrt(double);
+extern "C" double fabs(double);
+extern "C" double floor(double);
+extern "C" double ceil(double);
+extern "C" double round(double);
+extern "C" double sin(double);
+extern "C" double cos(double);
+extern "C" double tan(double);
+extern "C" double exp(double);
+extern "C" double log(double);
+extern "C" double frexp(double, int*);
+extern "C" double pow(double, double);
+extern "C" double fmod(double, double);
+extern "C" double atan2(double, double);
+extern "C" double asin(double);
+extern "C" double acos(double);
+extern "C" double atan(double);
+extern "C" double sinh(double);
+extern "C" double cosh(double);
+extern "C" double tanh(double);
+extern "C" double exp2(double);
+extern "C" double log2(double);
+extern "C" double log10(double);
+extern "C" double trunc(double);
+extern "C" float  sqrtf(float);
+extern "C" float  asinf(float);
+extern "C" float  acosf(float);
+extern "C" float  atanf(float);
+extern "C" float  atan2f(float, float);
+extern "C" float  sinf(float);
+extern "C" float  cosf(float);
+extern "C" float  tanf(float);
+extern "C" float  tanhf(float);
+extern "C" float  sinhf(float);
+extern "C" float  coshf(float);
+extern "C" float  exp2f(float);
+extern "C" float  log2f(float);
+extern "C" float  log10f(float);
+extern "C" float  expf(float);
+extern "C" float  powf(float, float);
+extern "C" float  fmodf(float, float);
+extern "C" float  truncf(float);
+extern "C" float  roundf(float);
+extern "C" float  floorf(float);
+extern "C" float  ceilf(float);
+extern "C" float  logf(float);
+extern "C" long double sqrtl(long double);
+extern "C" int    abs(int);
+}
+
+#ifndef _MATH_H_
+inline float fabsf(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+#endif
+
+inline long double fabsl(long double value) {
+  return value < 0 ? -value : value;
+}
+
+inline bool isnan(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  return (bits.u & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL
+      && (bits.u & 0x000fffffffffffffULL) != 0;
+}
+
+inline float round(float value) { return ::roundf(value); }
+
+inline bool isinf(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  return (bits.u & 0x7fffffffffffffffULL) == 0x7ff0000000000000ULL;
+}
+
+inline bool isfinite(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  return (bits.u & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
+}
+
+inline bool isnormal(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  unsigned long long exponent = bits.u & 0x7ff0000000000000ULL;
+  return exponent != 0 && exponent != 0x7ff0000000000000ULL;
+}
+
+inline bool signbit(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  return (bits.u >> 63) != 0;
+}
+
+namespace std {
+inline bool isnan(double value) { return ::isnan(value); }
+inline bool isinf(double value) { return ::isinf(value); }
+inline bool isfinite(double value) { return ::isfinite(value); }
+inline bool isnormal(double value) { return ::isnormal(value); }
+inline bool signbit(double value) { return ::signbit(value); }
+inline float round(float value) { return ::roundf(value); }
+}
+
+extern "C" double sqrt(double);
+extern "C" double fabs(double);
+extern "C" double floor(double);
+extern "C" double ceil(double);
+extern "C" double round(double);
+extern "C" double sin(double);
+extern "C" double cos(double);
+extern "C" double tan(double);
+extern "C" double exp(double);
+extern "C" double log(double);
+extern "C" double frexp(double, int*);
+extern "C" double pow(double, double);
+extern "C" double fmod(double, double);
+extern "C" double atan2(double, double);
+extern "C" double asin(double);
+extern "C" double acos(double);
+extern "C" double atan(double);
+extern "C" double sinh(double);
+extern "C" double cosh(double);
+extern "C" double tanh(double);
+extern "C" double exp2(double);
+extern "C" double log2(double);
+extern "C" double log10(double);
+extern "C" double trunc(double);
+extern "C" float  sqrtf(float);
+extern "C" float  asinf(float);
+extern "C" float  acosf(float);
+extern "C" float  atanf(float);
+extern "C" float  atan2f(float, float);
+extern "C" float  sinf(float);
+extern "C" float  cosf(float);
+extern "C" float  tanf(float);
+extern "C" float  tanhf(float);
+extern "C" float  sinhf(float);
+extern "C" float  coshf(float);
+extern "C" float  exp2f(float);
+extern "C" float  log2f(float);
+extern "C" float  log10f(float);
+extern "C" float  expf(float);
+extern "C" float  fmodf(float, float);
+extern "C" float  truncf(float);
+extern "C" float  roundf(float);
+extern "C" float  floorf(float);
+extern "C" float  ceilf(float);
+extern "C" float  logf(float);
+extern "C" long double sqrtl(long double);
+
+// CPrime's <cmath> brings in <math.h> and owns its C compatibility guard.
+// A clCPC-specific math header included afterwards must see that the math
+// surface already exists and stay out instead of defining fabsf a second time.
+#ifndef _MATH_H_
+#define _MATH_H_
+#endif
+
+}
+
+#endif

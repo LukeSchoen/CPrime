@@ -1,0 +1,13 @@
+exit: 0
+--- output ---
+skip && (S(),3)  live=0 destroyed=0
+skip || (S(),3)  live=0 destroyed=0
++3
++4
+-4
+-3
+taken && chain   live=0 destroyed=2
++5
+-5
+x=7 live=0 destroyed=3
+cast=42

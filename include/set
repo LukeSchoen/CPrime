@@ -1,0 +1,514 @@
+// <set> - an ordered set over a *treap*: a binary search tree keyed by a
+// priority, so a run of ascending keys stays O(log n) deep instead of building a
+// chain.  Nodes come from `new`/`delete` and are never moved, so a reference or
+// address taken from an element survives every other insert and erase - the
+// property `<map>`'s and `<set>`'s corpus cases ask for.
+//
+// Shipped: insert/find/count/lower_bound/upper_bound/erase/clear, size/empty,
+// the bidirectional iterator, copy and move, and `multiset` (equal keys kept in
+// insertion order).  Not shipped: the hint/range insert overloads, the node
+// handles and `merge` (still owed).
+#ifndef PMINI_SET
+#define PMINI_SET
+
+#include <cstddef>
+#include <functional>
+
+namespace std {
+
+template <class Key, class Compare = std::less<Key> >
+class set {
+  struct node {
+    Key          value;
+    unsigned int pri;
+    node*        l;
+    node*        r;
+    node*        p;
+    // Default-construct plus assign, not a `node(const Key&)` initializer: a
+    // member initializer list picks a constructor by *arity* (the ranking table
+    // is item 5's work), so `value(v)` on a `Key` with several one-argument
+    // constructors (`std::string`) could choose the wrong one.  Assignment is
+    // unambiguous.
+    node() : pri(0), l(0), r(0), p(0) {}
+  };
+
+ public:
+  typedef Key        key_type;
+  typedef Key        value_type;
+  typedef Compare    key_compare;
+  typedef value_type& reference;
+  typedef const value_type& const_reference;
+  typedef size_t     size_type;
+
+  class pm_iterator {
+   public:
+    pm_iterator() : n_(0), t_(0) {}
+    pm_iterator(node* n, const set* t) : n_(n), t_(t) {}
+    Key& operator*() const { return n_->value; }
+    Key* operator->() const { return &n_->value; }
+    pm_iterator& operator++() { n_ = t_->succ(n_); return *this; }
+    pm_iterator operator++(int) { pm_iterator o(*this); n_ = t_->succ(n_); return o; }
+    pm_iterator& operator--() { n_ = n_ ? t_->pred(n_) : t_->last(); return *this; }
+    bool operator==(const pm_iterator& o) const { return n_ == o.n_; }
+    bool operator!=(const pm_iterator& o) const { return n_ != o.n_; }
+    node* ptr() const { return n_; }
+   private:
+    node* n_;
+    const set* t_;
+  };
+  typedef pm_iterator iterator;
+  typedef pm_iterator const_iterator;
+
+  set() : root_(0), size_(0), rng_(2463534242u) {}
+  set(const set& o) : root_(0), size_(0), rng_(o.rng_) { root_ = clone(o.root_, 0); size_ = o.size_; }
+  set(set&& o) : root_(o.root_), size_(o.size_), rng_(o.rng_) {
+    o.root_ = 0; o.size_ = 0;
+  }
+  ~set() { clear(); }
+
+  set& operator=(const set& o) {
+    if (this == &o) return *this;
+    clear();
+    rng_ = o.rng_;
+    root_ = clone(o.root_, 0);
+    size_ = o.size_;
+    return *this;
+  }
+  set& operator=(set&& o) {
+    if (this == &o) return *this;
+    clear();
+    root_ = o.root_; size_ = o.size_; rng_ = o.rng_;
+    o.root_ = 0; o.size_ = 0;
+    return *this;
+  }
+
+  iterator begin() { return iterator(leftmost(root_), this); }
+  iterator end() { return iterator(0, this); }
+  size_type size() const { return size_; }
+  bool empty() const { return size_ == 0; }
+
+  pair<iterator, bool> insert(const value_type& v) {
+    node* found = locate(v);
+    if (found) return pair<iterator, bool>(iterator(found, this), false);
+    return pair<iterator, bool>(iterator(insert_node(v), this), true);
+  }
+
+  iterator find(const value_type& v) const {
+    return iterator(find_node(v), this);
+  }
+
+  size_type count(const value_type& v) const {
+    return find_node(v) ? 1 : 0;
+  }
+
+  iterator lower_bound(const value_type& v) const {
+    node* cur = root_; node* best = 0;
+    while (cur) {
+      if (!comp_(cur->value, v)) { best = cur; cur = cur->l; }
+      else cur = cur->r;
+    }
+    return iterator(best, this);
+  }
+
+  iterator upper_bound(const value_type& v) const {
+    node* cur = root_; node* best = 0;
+    while (cur) {
+      if (comp_(v, cur->value)) { best = cur; cur = cur->l; }
+      else cur = cur->r;
+    }
+    return iterator(best, this);
+  }
+
+  size_type erase(const value_type& v) {
+    node* n = 0;
+    node* cur = root_;
+    while (cur) {
+      if (comp_(v, cur->value)) cur = cur->l;
+      else if (comp_(cur->value, v)) cur = cur->r;
+      else { n = cur; break; }
+    }
+    if (!n) return 0;
+    unlink(n);
+    return 1;
+  }
+
+  iterator erase(iterator pos) {
+    node* nxt = succ(pos.ptr());
+    unlink(pos.ptr());
+    return iterator(nxt, this);
+  }
+
+  void clear() { destroy(root_); root_ = 0; size_ = 0; }
+
+ private:
+  node* root_;
+  size_type size_;
+  unsigned int rng_;
+  Compare comp_;
+
+  unsigned int next_pri() {
+    unsigned int x = rng_;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    rng_ = x; return x;
+  }
+
+  static node* leftmost(node* n) { while (n && n->l) n = n->l; return n; }
+  static node* rightmost(node* n) { while (n && n->r) n = n->r; return n; }
+
+  node* last() const {
+    node* cur = root_; node* best = 0;
+    while (cur) { best = cur; cur = cur->r; }
+    return best;
+  }
+
+  static node* succ(node* n) {
+    if (!n) return 0;
+    if (n->r) return leftmost(n->r);
+    while (n->p && n->p->r == n) n = n->p;
+    return n->p;
+  }
+
+  static node* pred(node* n) {
+    if (!n) return 0;
+    if (n->l) return rightmost(n->l);
+    while (n->p && n->p->l == n) n = n->p;
+    return n->p;
+  }
+
+  node* locate(const Key& k) const {
+    node* cur = root_;
+    while (cur) {
+      if (comp_(k, cur->value)) cur = cur->l;
+      else if (comp_(cur->value, k)) cur = cur->r;
+      else return cur;
+    }
+    return 0;
+  }
+
+  node* find_node(const Key& k) const { return locate(k); }
+
+  void rotate_left(node* x) {
+    node* y = x->r;
+    x->r = y->l;
+    if (y->l) y->l->p = x;
+    y->p = x->p;
+    if (!x->p) root_ = y;
+    else if (x->p->l == x) x->p->l = y;
+    else x->p->r = y;
+    y->l = x;
+    x->p = y;
+  }
+
+  void rotate_right(node* x) {
+    node* y = x->l;
+    x->l = y->r;
+    if (y->r) y->r->p = x;
+    y->p = x->p;
+    if (!x->p) root_ = y;
+    else if (x->p->l == x) x->p->l = y;
+    else x->p->r = y;
+    y->r = x;
+    x->p = y;
+  }
+
+  node* insert_node(const Key& k) {
+    node* n = new node();
+    n->value = k;
+    n->pri = next_pri();
+    node* par = 0;
+    node* cur = root_;
+    while (cur) {
+      par = cur;
+      if (comp_(k, cur->value)) cur = cur->l; else cur = cur->r;
+    }
+    n->p = par;
+    if (!par) root_ = n;
+    else if (comp_(k, par->value)) par->l = n; else par->r = n;
+    while (n->p && n->p->pri < n->pri) {
+      if (n->p->l == n) rotate_right(n->p); else rotate_left(n->p);
+    }
+    size_++;
+    return n;
+  }
+
+  void unlink(node* n) {
+    while (n->l || n->r) {
+      if (!n->r || (n->l && n->l->pri > n->r->pri)) rotate_right(n);
+      else rotate_left(n);
+    }
+    if (n->p) { if (n->p->l == n) n->p->l = 0; else n->p->r = 0; }
+    else root_ = 0;
+    delete n;
+    size_--;
+  }
+
+  static void destroy(node* n) {
+    if (!n) return;
+    destroy(n->l);
+    destroy(n->r);
+    delete n;
+  }
+
+  static node* clone(node* n, node* par) {
+    if (!n) return 0;
+    node* c = new node();
+    c->value = n->value;
+    c->pri = n->pri;
+    c->p = par;
+    c->l = clone(n->l, c);
+    c->r = clone(n->r, c);
+    return c;
+  }
+};
+
+// `multiset`: the same treap, but `insert` always adds a node and equal keys are
+// kept in insertion order (new equal keys join to the right of their group, and
+// a rotation preserves the in-order sequence).
+template <class Key, class Compare = std::less<Key> >
+class multiset {
+  struct node {
+    Key          value;
+    unsigned int pri;
+    node*        l;
+    node*        r;
+    node*        p;
+    node() : pri(0), l(0), r(0), p(0) {}
+  };
+
+ public:
+  typedef Key        key_type;
+  typedef Key        value_type;
+  typedef Compare    key_compare;
+  typedef value_type& reference;
+  typedef const value_type& const_reference;
+  typedef size_t     size_type;
+
+  class pm_iterator {
+   public:
+    pm_iterator() : n_(0), t_(0) {}
+    pm_iterator(node* n, const multiset* t) : n_(n), t_(t) {}
+    Key& operator*() const { return n_->value; }
+    Key* operator->() const { return &n_->value; }
+    pm_iterator& operator++() { n_ = t_->succ(n_); return *this; }
+    pm_iterator operator++(int) { pm_iterator o(*this); n_ = t_->succ(n_); return o; }
+    pm_iterator& operator--() { n_ = n_ ? t_->pred(n_) : t_->last(); return *this; }
+    bool operator==(const pm_iterator& o) const { return n_ == o.n_; }
+    bool operator!=(const pm_iterator& o) const { return n_ != o.n_; }
+    node* ptr() const { return n_; }
+   private:
+    node* n_;
+    const multiset* t_;
+  };
+  typedef pm_iterator iterator;
+  typedef pm_iterator const_iterator;
+
+  multiset() : root_(0), size_(0), rng_(2463534242u) {}
+  multiset(const multiset& o) : root_(0), size_(0), rng_(o.rng_) {
+    root_ = clone(o.root_, 0); size_ = o.size_;
+  }
+  multiset(multiset&& o) : root_(o.root_), size_(o.size_), rng_(o.rng_) {
+    o.root_ = 0; o.size_ = 0;
+  }
+  ~multiset() { clear(); }
+
+  multiset& operator=(const multiset& o) {
+    if (this == &o) return *this;
+    clear();
+    rng_ = o.rng_;
+    root_ = clone(o.root_, 0);
+    size_ = o.size_;
+    return *this;
+  }
+  multiset& operator=(multiset&& o) {
+    if (this == &o) return *this;
+    clear();
+    root_ = o.root_; size_ = o.size_; rng_ = o.rng_;
+    o.root_ = 0; o.size_ = 0;
+    return *this;
+  }
+
+  iterator begin() { return iterator(leftmost(root_), this); }
+  iterator end() { return iterator(0, this); }
+  size_type size() const { return size_; }
+  bool empty() const { return size_ == 0; }
+
+  iterator insert(const value_type& v) {
+    return iterator(insert_node(v), this);
+  }
+
+  iterator find(const value_type& v) const { return iterator(first_of(v), this); }
+
+  size_type count(const value_type& v) const {
+    size_type c = 0;
+    node* n = first_of(v);
+    while (n && key_eq(n->value, v)) { ++c; n = succ(n); }
+    return c;
+  }
+
+  iterator lower_bound(const value_type& v) const {
+    node* cur = root_; node* best = 0;
+    while (cur) {
+      if (!comp_(cur->value, v)) { best = cur; cur = cur->l; }
+      else cur = cur->r;
+    }
+    return iterator(best, this);
+  }
+
+  iterator upper_bound(const value_type& v) const {
+    node* cur = root_; node* best = 0;
+    while (cur) {
+      if (comp_(v, cur->value)) { best = cur; cur = cur->l; }
+      else cur = cur->r;
+    }
+    return iterator(best, this);
+  }
+
+  pair<iterator, iterator> equal_range(const value_type& v) const {
+    return pair<iterator, iterator>(lower_bound(v), upper_bound(v));
+  }
+
+  size_type erase(const value_type& v) {
+    size_type c = 0;
+    node* n = first_of(v);
+    while (n && key_eq(n->value, v)) {
+      node* nx = succ(n);
+      unlink(n);
+      ++c;
+      n = nx;
+    }
+    return c;
+  }
+
+  iterator erase(iterator pos) {
+    node* nxt = succ(pos.ptr());
+    unlink(pos.ptr());
+    return iterator(nxt, this);
+  }
+
+  void clear() { destroy(root_); root_ = 0; size_ = 0; }
+
+ private:
+  node* root_;
+  size_type size_;
+  unsigned int rng_;
+  Compare comp_;
+
+  bool key_eq(const Key& a, const Key& b) const {
+    return !comp_(a, b) && !comp_(b, a);
+  }
+
+  unsigned int next_pri() {
+    unsigned int x = rng_;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    rng_ = x; return x;
+  }
+
+  static node* leftmost(node* n) { while (n && n->l) n = n->l; return n; }
+  static node* rightmost(node* n) { while (n && n->r) n = n->r; return n; }
+
+  node* last() const {
+    node* cur = root_; node* best = 0;
+    while (cur) { best = cur; cur = cur->r; }
+    return best;
+  }
+
+  static node* succ(node* n) {
+    if (!n) return 0;
+    if (n->r) return leftmost(n->r);
+    while (n->p && n->p->r == n) n = n->p;
+    return n->p;
+  }
+  static node* pred(node* n) {
+    if (!n) return 0;
+    if (n->l) return rightmost(n->l);
+    while (n->p && n->p->l == n) n = n->p;
+    return n->p;
+  }
+
+  node* first_of(const Key& k) const {
+    node* cur = root_; node* best = 0;
+    while (cur) {
+      if (!comp_(cur->value, k)) { best = cur; cur = cur->l; }
+      else cur = cur->r;
+    }
+    if (best && key_eq(best->value, k)) return best;
+    return 0;
+  }
+
+  void rotate_left(node* x) {
+    node* y = x->r;
+    x->r = y->l;
+    if (y->l) y->l->p = x;
+    y->p = x->p;
+    if (!x->p) root_ = y;
+    else if (x->p->l == x) x->p->l = y;
+    else x->p->r = y;
+    y->l = x;
+    x->p = y;
+  }
+  void rotate_right(node* x) {
+    node* y = x->l;
+    x->l = y->r;
+    if (y->r) y->r->p = x;
+    y->p = x->p;
+    if (!x->p) root_ = y;
+    else if (x->p->l == x) x->p->l = y;
+    else x->p->r = y;
+    y->r = x;
+    x->p = y;
+  }
+
+  node* insert_node(const Key& k) {
+    node* n = new node();
+    n->value = k;
+    n->pri = next_pri();
+    node* par = 0;
+    node* cur = root_;
+    while (cur) {
+      par = cur;
+      if (comp_(k, cur->value)) cur = cur->l; else cur = cur->r;
+    }
+    n->p = par;
+    if (!par) root_ = n;
+    else if (comp_(k, par->value)) par->l = n; else par->r = n;
+    while (n->p && n->p->pri < n->pri) {
+      if (n->p->l == n) rotate_right(n->p); else rotate_left(n->p);
+    }
+    size_++;
+    return n;
+  }
+
+  void unlink(node* n) {
+    while (n->l || n->r) {
+      if (!n->r || (n->l && n->l->pri > n->r->pri)) rotate_right(n);
+      else rotate_left(n);
+    }
+    if (n->p) { if (n->p->l == n) n->p->l = 0; else n->p->r = 0; }
+    else root_ = 0;
+    delete n;
+    size_--;
+  }
+
+  static void destroy(node* n) {
+    if (!n) return;
+    destroy(n->l);
+    destroy(n->r);
+    delete n;
+  }
+
+  static node* clone(node* n, node* par) {
+    if (!n) return 0;
+    node* c = new node();
+    c->value = n->value;
+    c->pri = n->pri;
+    c->p = par;
+    c->l = clone(n->l, c);
+    c->r = clone(n->r, c);
+    return c;
+  }
+};
+
+}  // namespace std
+
+#endif
+

@@ -1,0 +1,38 @@
+# 10 "tests/pp/corners.cpp"
+int a = 1;
+int b = 2;
+int c = 3;
+# 100 "elsewhere.cpp"
+int d =15;
+int e =0;
+int f =1;
+KEYWORD 10:1 int
+IDENT 10:5 a
+PUNCT 10:7 assign =
+NUMBER 10:11 1
+PUNCT 10:10 semi ;
+KEYWORD 11:1 int
+IDENT 11:5 b
+PUNCT 11:7 assign =
+NUMBER 11:7 2
+PUNCT 11:10 semi ;
+KEYWORD 12:1 int
+IDENT 12:5 c
+PUNCT 12:7 assign =
+NUMBER 12:25 3
+PUNCT 12:10 semi ;
+KEYWORD 100:1 int
+IDENT 100:5 d
+PUNCT 100:7 assign =
+NUMBER 100:9 15
+PUNCT 100:17 semi ;
+KEYWORD 101:1 int
+IDENT 101:5 e
+PUNCT 101:7 assign =
+NUMBER 101:9 0
+PUNCT 101:20 semi ;
+KEYWORD 102:1 int
+IDENT 102:5 f
+PUNCT 102:7 assign =
+NUMBER 102:9 1
+PUNCT 102:20 semi ;

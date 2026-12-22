@@ -1,0 +1,18 @@
+// pmini's shipped <sys/timeb.h> - Microsoft CRT wall-clock milliseconds.
+#ifndef PMINI_SYS_TIMEB_H
+#define PMINI_SYS_TIMEB_H
+
+typedef long long time_t;
+
+struct _timeb {
+  time_t time;
+  unsigned short millitm;
+  short timezone;
+  short dstflag;
+};
+
+typedef struct _timeb timeb;
+
+extern "C" void _ftime(struct _timeb*);
+
+#endif

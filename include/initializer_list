@@ -1,0 +1,23 @@
+// pmini's shipped <initializer_list> - written from scratch, no borrowed code.
+// The compiler does not build a braced list into one of these yet, so the type
+// is here for the signature of a function that takes one.
+#ifndef PM_INITIALIZER_LIST
+#define PM_INITIALIZER_LIST
+
+#include <cstddef>
+
+namespace std {
+  template <class T>
+  class initializer_list {
+  public:
+    initializer_list() { first = 0; count = 0; }
+    size_t size() const { return count; }
+    const T* begin() const { return first; }
+    const T* end() const { return first + count; }
+  private:
+    const T* first;
+    size_t   count;
+  };
+}
+
+#endif

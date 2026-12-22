@@ -1,0 +1,43 @@
+# The two-phase lookup corpus (G4.2).  Each case here is a small program whose
+# output proves one half of the rule, and each *pair* line says what two cases
+# must do to each other:
+#
+#   <case>  differs  <partner>   the two must produce different output
+#   <case>  same     <partner>   the two must produce identical output
+#   <case>  solo     -           one case, no partner
+#
+# `-Gate 2phase` runs every case and compares it with its golden, then checks
+# every verdict against the just-verified goldens.  A "differs" pair is the
+# discriminating half: the two sources differ only in where a declaration sits,
+# so if the compiler bound the name at the same point either way, they could not
+# disagree.  A "same" pair is the control, where the language says moving the
+# declaration must not matter.
+#
+# The whole corpus was cross-checked against CPrime's cpc.exe as the oracle:
+# every case's output and exit code match it byte for byte.
+
+# A non-dependent call is bound where the template is defined.  The definition
+# sees `pick(int)`; the exact match `pick(char)` is declared after it and is
+# invisible to the call, so both files print "int".  Swap the two declarations
+# and the definition now sees `pick(char)` and prints "char" - the pair below
+# is what says the binding point is observable at all.
+early_bound       differs  early_bound_moved
+
+# A dependent call is resolved at instantiation and its candidates include the
+# argument's associated namespace.  The helper declared *after* the template is
+# still found, so the answer is the same as when it was declared before: this is
+# the half early_bound.cpp is the control for.
+adl_before        same     adl_after
+
+# A dependent call takes the associated-namespace overload (an exact match) over
+# the global one the definition point knew, while a call with an argument of no
+# associated namespace keeps the global overload: one template body, two rows.
+dep_prio          solo     -
+
+# A namespace qualifies the storage of what it holds, so a file-scope function
+# and a same-named one in each of two namespaces are three functions.
+ns_names          solo     -
+
+# `extern "C"` is not a namespace: a C-linkage declaration inside `namespace std`
+# and the same name at global scope are the one import.
+extern_c          solo     -

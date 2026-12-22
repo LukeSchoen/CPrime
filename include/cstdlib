@@ -1,0 +1,88 @@
+// pmini's shipped <cstdlib> - allocation, conversions, random numbers,
+// sorting and integer division.  The C runtime provides the symbols; the
+// declarations below make both the C and std spellings available.
+#ifndef PMINI_CSTDLIB
+#define PMINI_CSTDLIB
+
+#include <cstddef>
+
+#ifdef __cplusplus
+#define PMINI_C_EXTERN extern "C"
+#else
+#define PMINI_C_EXTERN extern
+#endif
+
+typedef struct { int quot; int rem; } div_t;
+typedef struct { long quot; long rem; } ldiv_t;
+typedef struct { long long quot; long long rem; } lldiv_t;
+
+PMINI_C_EXTERN void* malloc(unsigned long long);
+PMINI_C_EXTERN void* calloc(unsigned long long, unsigned long long);
+PMINI_C_EXTERN void* realloc(void*, unsigned long long);
+PMINI_C_EXTERN void  free(void*);
+PMINI_C_EXTERN void  abort(void);
+PMINI_C_EXTERN void  exit(int);
+PMINI_C_EXTERN void  _Exit(int);
+PMINI_C_EXTERN int   atexit(void (*)(void));
+PMINI_C_EXTERN int   atoi(const char*);
+PMINI_C_EXTERN long long _atoi64(const char*);
+PMINI_C_EXTERN long  atol(const char*);
+PMINI_C_EXTERN long long atoll(const char*);
+PMINI_C_EXTERN double atof(const char*);
+PMINI_C_EXTERN long  strtol(const char*, char**, int);
+PMINI_C_EXTERN unsigned long strtoul(const char*, char**, int);
+PMINI_C_EXTERN long long strtoll(const char*, char**, int);
+PMINI_C_EXTERN unsigned long long strtoull(const char*, char**, int);
+PMINI_C_EXTERN float strtof(const char*, char**);
+PMINI_C_EXTERN double strtod(const char*, char**);
+PMINI_C_EXTERN long double strtold(const char*, char**);
+PMINI_C_EXTERN int   abs(int);
+PMINI_C_EXTERN long  labs(long);
+PMINI_C_EXTERN int   rand(void);
+PMINI_C_EXTERN void  srand(unsigned int);
+PMINI_C_EXTERN void  qsort(void*, unsigned long long, unsigned long long,
+                           int (*)(const void*, const void*));
+PMINI_C_EXTERN div_t div(int, int);
+PMINI_C_EXTERN ldiv_t ldiv(long, long);
+PMINI_C_EXTERN lldiv_t lldiv(long long, long long);
+PMINI_C_EXTERN int   system(const char*);
+PMINI_C_EXTERN char* getenv(const char*);
+
+#ifdef __cplusplus
+namespace std {
+extern "C" void* malloc(unsigned long long);
+extern "C" void* calloc(unsigned long long, unsigned long long);
+extern "C" void* realloc(void*, unsigned long long);
+extern "C" void  free(void*);
+extern "C" void  abort(void);
+extern "C" void  exit(int);
+extern "C" void  _Exit(int);
+extern "C" int   atexit(void (*)(void));
+extern "C" int   atoi(const char*);
+extern "C" long long _atoi64(const char*);
+extern "C" long  atol(const char*);
+extern "C" long long atoll(const char*);
+extern "C" double atof(const char*);
+extern "C" long  strtol(const char*, char**, int);
+extern "C" unsigned long strtoul(const char*, char**, int);
+extern "C" long long strtoll(const char*, char**, int);
+extern "C" unsigned long long strtoull(const char*, char**, int);
+extern "C" float strtof(const char*, char**);
+extern "C" double strtod(const char*, char**);
+extern "C" long double strtold(const char*, char**);
+extern "C" int   abs(int);
+extern "C" long  labs(long);
+extern "C" int   rand(void);
+extern "C" void  srand(unsigned int);
+extern "C" void  qsort(void*, unsigned long long, unsigned long long,
+                       int (*)(const void*, const void*));
+extern "C" div_t div(int, int);
+extern "C" ldiv_t ldiv(long, long);
+extern "C" lldiv_t lldiv(long long, long long);
+extern "C" int   system(const char*);
+extern "C" char* getenv(const char*);
+}
+#endif
+
+#undef PMINI_C_EXTERN
+#endif

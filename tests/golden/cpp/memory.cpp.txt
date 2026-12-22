@@ -1,0 +1,19 @@
+exit: 0
+--- output ---
+new 1
+a=1 live=1
+new 2
+b=2 1 live=2
+c=2 b-null=0 live=2
+raw=2 c-null=1 live=2
+empty=0 live=2
+new 3
+new 4
+del 3
+d=4 live=3
+new 0
+e=0 live=4
+del 0
+del 4
+del 2
+del 1

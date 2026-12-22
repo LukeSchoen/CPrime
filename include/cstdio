@@ -1,0 +1,123 @@
+// pmini's shipped <cstdio> - thin declarations only, written from scratch.
+#ifndef PM_CSTDIO
+#define PM_CSTDIO
+
+#include <cstddef>
+
+// The C functions are declared in `std`, as the standard says, and again at
+// global scope as the C headers do - both name the same imported function.
+#ifdef __cplusplus
+namespace std {
+// A C stream, as the C headers name it.  pmini's declarations below take `void*`
+// in place of `FILE*`, so this is a `void` typedef: `FILE*` and `void*` are the
+// same pointer, and a stream handed to `std::ostream`/`std::istream` needs no
+// conversion at all.
+typedef void FILE;
+typedef long long fpos_t;
+
+extern "C" void* __acrt_iob_func(unsigned int);
+#define stdin  (__acrt_iob_func(0))
+#define stdout (__acrt_iob_func(1))
+#define stderr (__acrt_iob_func(2))
+#ifndef EOF
+#define EOF (-1)
+#endif
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+// These are the Windows CRT values (msvcrt/ucrt), not the POSIX/Linux ones:
+// `setvbuf(stream, buffer, _IONBF, size)` validates the mode in the CRT, so a
+// Linux `_IONBF` of 2 selects an invalid mode on Windows.
+#ifndef _IOFBF
+#define _IOFBF 0x0000
+#define _IOLBF 0x0040
+#define _IONBF 0x0004
+#endif
+
+extern "C" int   printf(const char*, ...);
+extern "C" int   puts(const char*);
+extern "C" int   putchar(int);
+extern "C" int   getchar(void);
+extern "C" int   snprintf(char*, unsigned long long, const char*, ...);
+extern "C" int   _snprintf(char*, unsigned long long, const char*, ...);
+extern "C" int   sprintf(char*, const char*, ...);
+extern "C" int   sscanf(const char*, const char*, ...);
+extern "C" int   vfprintf(void*, const char*, __builtin_va_list);
+extern "C" int   vsnprintf(char*, unsigned long long, const char*, __builtin_va_list);
+extern "C" int   vsprintf(char*, const char*, __builtin_va_list);
+extern "C" int   vsprintf_s(char*, unsigned long long, const char*, __builtin_va_list);
+extern "C" void* fopen(const char*, const char*);
+extern "C" void* _wfopen(const wchar_t*, const wchar_t*);
+extern "C" int   _wfopen_s(void**, const wchar_t*, const wchar_t*);
+extern "C" int   freopen_s(void**, const char*, const char*, void*);
+extern "C" void* tmpfile();
+extern "C" int   fclose(void*);
+extern "C" int   remove(const char*);
+extern "C" int   rename(const char*, const char*);
+extern "C" unsigned long long fread(void*, unsigned long long, unsigned long long, void*);
+extern "C" unsigned long long fwrite(const void*, unsigned long long, unsigned long long, void*);
+extern "C" int   fputc(int, void*);
+extern "C" int   fputs(const char*, void*);
+extern "C" int   fgetc(void*);
+extern "C" int   ungetc(int, void*);
+extern "C" int   fflush(void*);
+extern "C" int   setvbuf(void*, char*, int, unsigned long long);
+extern "C" void  rewind(void*);
+extern "C" int   fseek(void*, long, int);
+extern "C" long  ftell(void*);
+extern "C" int   fgetpos(void*, fpos_t*);
+extern "C" int   fsetpos(void*, const fpos_t*);
+extern "C" int   feof(void*);
+extern "C" int   ferror(void*);
+extern "C" void  clearerr(void*);
+}
+#endif
+
+// The C spelling: a translation unit that includes `<stdio.h>` names `FILE` at
+// global scope, which is how the C++ stream constructors that take a CRT stream
+// are written (`std::ostream out(tmpfile())`).
+typedef void FILE;
+typedef long long fpos_t;
+
+extern "C" void* __acrt_iob_func(unsigned int);
+
+extern "C" int   printf(const char*, ...);
+extern "C" int   puts(const char*);
+extern "C" int   putchar(int);
+extern "C" int   getchar(void);
+extern "C" int   snprintf(char*, unsigned long long, const char*, ...);
+extern "C" int   _snprintf(char*, unsigned long long, const char*, ...);
+extern "C" int   sprintf(char*, const char*, ...);
+extern "C" int   sscanf(const char*, const char*, ...);
+extern "C" int   vfprintf(void*, const char*, __builtin_va_list);
+extern "C" int   vsnprintf(char*, unsigned long long, const char*, __builtin_va_list);
+extern "C" int   vsprintf(char*, const char*, __builtin_va_list);
+extern "C" int   vsprintf_s(char*, unsigned long long, const char*, __builtin_va_list);
+extern "C" void* fopen(const char*, const char*);
+extern "C" void* _wfopen(const wchar_t*, const wchar_t*);
+extern "C" int   _wfopen_s(void**, const wchar_t*, const wchar_t*);
+extern "C" int   freopen_s(void**, const char*, const char*, void*);
+extern "C" void* tmpfile();
+extern "C" int   fclose(void*);
+extern "C" int   remove(const char*);
+extern "C" int   rename(const char*, const char*);
+extern "C" unsigned long long fread(void*, unsigned long long, unsigned long long, void*);
+extern "C" unsigned long long fwrite(const void*, unsigned long long, unsigned long long, void*);
+extern "C" int   fputc(int, void*);
+extern "C" int   fputs(const char*, void*);
+extern "C" int   fgetc(void*);
+extern "C" int   ungetc(int, void*);
+extern "C" int   fflush(void*);
+extern "C" int   setvbuf(void*, char*, int, unsigned long long);
+extern "C" void  rewind(void*);
+extern "C" int   fseek(void*, long, int);
+extern "C" long  ftell(void*);
+extern "C" int   fgetpos(void*, fpos_t*);
+extern "C" int   fsetpos(void*, const fpos_t*);
+extern "C" int   feof(void*);
+extern "C" int   ferror(void*);
+extern "C" void  clearerr(void*);
+
+#endif

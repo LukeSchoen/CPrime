@@ -1,0 +1,11 @@
+exit: 0
+--- output ---
+19 0 4
+t x q
+quick brown fox 5
+brown fox
+6 0 padded  
+4 10 1
+0 1 1
+1 1
+mutable 3

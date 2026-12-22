@@ -1,0 +1,7 @@
+exit: 0
+--- output ---
+0 1 1
+.txt name.txt dir
+joined 1
+parent 1
+special 1 1

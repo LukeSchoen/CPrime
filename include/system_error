@@ -1,0 +1,344 @@
+// <system_error> - the error categories, codes and conditions, and the `errc`
+// enumeration.  The shape is the standard's: an `error_category` is a
+// polymorphic identity with a name and a message, an `error_code` is a value
+// plus a category, and an `error_condition` is what a category says a code
+// *means*.  The compiler's own runtime has no errno table underneath it, so the
+// generic category answers with the C error numbers the tests name - which is
+// also what CPrime's does (`test_system_error_header`: `errc::invalid_argument`
+// is 22 and `errc::result_out_of_range` is 34).
+#ifndef PMINI_SYSTEM_ERROR
+#define PMINI_SYSTEM_ERROR
+
+#include <string>
+#include <stdexcept>
+
+namespace std {
+
+enum class errc {
+  address_family_not_supported = 102,
+  address_in_use = 100,
+  argument_list_too_long = 7,
+  argument_out_of_domain = 33,
+  bad_address = 14,
+  bad_file_descriptor = 9,
+  broken_pipe = 32,
+  connection_aborted = 106,
+  connection_already_in_progress = 103,
+  connection_refused = 107,
+  cross_device_link = 18,
+  destination_address_required = 109,
+  device_or_resource_busy = 16,
+  directory_not_empty = 41,
+  executable_format_error = 8,
+  file_exists = 17,
+  file_too_large = 27,
+  filename_too_long = 206,
+  function_not_supported = 129,
+  host_unreachable = 110,
+  identifier_removed = 111,
+  illegal_byte_sequence = 42,
+  inappropriate_io_control_operation = 25,
+  interrupted = 4,
+  invalid_argument = 22,
+  invalid_seek = 29,
+  io_error = 5,
+  is_a_directory = 21,
+  message_size = 115,
+  network_down = 116,
+  network_reset = 117,
+  network_unreachable = 118,
+  no_buffer_space = 105,
+  no_child_process = 10,
+  no_link = 121,
+  no_lock_available = 39,
+  no_message_available = 120,
+  no_protocol_option = 123,
+  no_space_on_device = 28,
+  no_stream_resources = 124,
+  no_such_device_or_address = 6,
+  no_such_device = 19,
+  no_such_file_or_directory = 2,
+  no_such_process = 3,
+  not_a_directory = 20,
+  not_a_socket = 128,
+  not_a_stream = 125,
+  not_connected = 126,
+  not_enough_memory = 12,
+  not_supported = 95,
+  operation_canceled = 89,
+  operation_in_progress = 112,
+  operation_not_permitted = 1,
+  operation_not_supported = 130,
+  operation_would_block = 140,
+  owner_dead = 131,
+  permission_denied = 13,
+  protocol_error = 134,
+  protocol_not_supported = 135,
+  read_only_file_system = 30,
+  resource_deadlock_would_occur = 36,
+  resource_unavailable_try_again = 11,
+  result_out_of_range = 34,
+  state_not_recoverable = 127,
+  stream_timeout = 137,
+  text_file_busy = 139,
+  timed_out = 138,
+  too_many_files_open_in_system = 23,
+  too_many_files_open = 24,
+  too_many_links = 31,
+  too_many_symbolic_link_levels = 40,
+  value_too_large = 132,
+  wrong_protocol_type = 136
+};
+
+namespace pm_detail {
+inline const char* generic_message(int value) {
+  switch (value) {
+    case 1: return "Operation not permitted";
+    case 2: return "No such file or directory";
+    case 3: return "No such process";
+    case 4: return "Interrupted system call";
+    case 5: return "Input/output error";
+    case 9: return "Bad file descriptor";
+    case 11: return "Resource temporarily unavailable";
+    case 12: return "Cannot allocate memory";
+    case 13: return "Permission denied";
+    case 16: return "Device or resource busy";
+    case 17: return "File exists";
+    case 20: return "Not a directory";
+    case 21: return "Is a directory";
+    case 22: return "Invalid argument";
+    case 28: return "No space left on device";
+    case 32: return "Broken pipe";
+    case 34: return "Numerical result out of range";
+    case 39: return "Resource deadlock avoided";
+    case 95: return "Operation not supported";
+    default: return "generic error";
+  }
+}
+}  // namespace pm_detail
+
+class error_category;
+class error_code;
+class error_condition;
+const error_category& generic_category();
+
+class error_condition {
+ public:
+  error_condition() : value_(0), category_(0) {}
+  error_condition(errc value)
+      : value_((int)value), category_(&generic_category()) {}
+  error_condition(int value, const error_category& category);
+  int value() const { return value_; }
+  const error_category& category() const;
+  string message() const;
+  explicit operator bool() const { return value_ != 0; }
+  int value_;
+  const error_category* category_;
+};
+
+class error_code {
+ public:
+  error_code() : value_(0), category_(0) {}
+  error_code(errc value)
+      : value_((int)value), category_(&generic_category()) {}
+  error_code(int value, const error_category& category);
+  int value() const { return value_; }
+  const error_category& category() const;
+  error_condition default_error_condition() const;
+  string message() const;
+  explicit operator bool() const { return value_ != 0; }
+  int value_;
+  const error_category* category_;
+};
+
+class error_category {
+ public:
+  error_category() {}
+  virtual ~error_category() {}
+  virtual const char* name() const { return "error"; }
+  virtual string message(int value) const;
+  virtual error_condition default_error_condition(int value) const;
+  virtual bool equivalent(int value, const error_condition& condition) const;
+  virtual bool equivalent(const error_code& code, int condition) const;
+};
+
+const error_category& generic_category();
+const error_category& system_category();
+
+inline error_condition::error_condition(int value, const error_category& category)
+    : value_(value), category_(&category) {}
+inline const error_category& error_condition::category() const {
+  if (category_) return *category_;
+  return generic_category();
+}
+inline string error_condition::message() const {
+  return string(pm_detail::generic_message(value_));
+}
+
+inline error_code::error_code(int value, const error_category& category)
+    : value_(value), category_(&category) {}
+inline const error_category& error_code::category() const {
+  if (category_) return *category_;
+  return generic_category();
+}
+inline error_condition error_code::default_error_condition() const {
+  return category().default_error_condition(value_);
+}
+inline string error_code::message() const {
+  return string(pm_detail::generic_message(value_));
+}
+
+namespace pm_detail {
+// The generic category: the name the standard gives it, a message that names the
+// error number, and the equivalence rules that make `code == errc::x` and
+// `condition == errc::x` the same question.
+class generic_category_impl : public error_category {
+ public:
+  virtual const char* name() const { return "generic"; }
+  virtual string message(int value) const {
+    switch (value) {
+      case 1: return "Operation not permitted";
+      case 2: return "No such file or directory";
+      case 3: return "No such process";
+      case 4: return "Interrupted system call";
+      case 5: return "Input/output error";
+      case 9: return "Bad file descriptor";
+      case 11: return "Resource temporarily unavailable";
+      case 12: return "Cannot allocate memory";
+      case 13: return "Permission denied";
+      case 16: return "Device or resource busy";
+      case 17: return "File exists";
+      case 20: return "Not a directory";
+      case 21: return "Is a directory";
+      case 22: return "Invalid argument";
+      case 28: return "No space left on device";
+      case 32: return "Broken pipe";
+      case 34: return "Numerical result out of range";
+      case 39: return "Resource deadlock avoided";
+      case 95: return "Operation not supported";
+      default: return "generic error";
+    }
+  }
+  virtual error_condition default_error_condition(int value) const {
+    return error_condition(value, *this);
+  }
+  virtual bool equivalent(int value, const error_condition& condition) const {
+    return value == condition.value();
+  }
+  virtual bool equivalent(const error_code& code, int condition) const {
+    return code.value() == condition;
+  }
+};
+class system_category_impl : public error_category {
+ public:
+  virtual const char* name() const { return "system"; }
+  virtual string message(int) const { return "system error"; }
+};
+}  // namespace pm_detail
+
+inline pm_detail::generic_category_impl generic_category_instance;
+inline pm_detail::system_category_impl system_category_instance;
+
+inline const error_category& generic_category() {
+  return generic_category_instance;
+}
+
+inline const error_category& system_category() {
+  return system_category_instance;
+}
+
+inline string error_category::message(int) const { return "error"; }
+inline error_condition error_category::default_error_condition(int value) const {
+  return error_condition(value, *this);
+}
+inline bool error_category::equivalent(int value, const error_condition& condition) const {
+  return value == condition.value();
+}
+inline bool error_category::equivalent(const error_code& code, int condition) const {
+  return code.value() == condition;
+}
+
+inline error_code make_error_code(errc value) {
+  return error_code((int)value, generic_category());
+}
+
+inline error_condition make_error_condition(errc value) {
+  return error_condition((int)value, generic_category());
+}
+
+inline bool operator==(const error_code& left, const error_code& right) {
+  return left.value_ == right.value_ && &left.category() == &right.category();
+}
+inline bool operator!=(const error_code& left, const error_code& right) {
+  return !(left == right);
+}
+inline bool operator==(const error_condition& left, const error_condition& right) {
+  return left.value_ == right.value_ && &left.category() == &right.category();
+}
+inline bool operator!=(const error_condition& left, const error_condition& right) {
+  return !(left == right);
+}
+inline bool operator==(const error_code& code, const error_condition& condition) {
+  return code.category().equivalent(code.value_, condition)
+         || condition.category().equivalent(code, condition.value_);
+}
+inline bool operator!=(const error_code& code, const error_condition& condition) {
+  return !(code == condition);
+}
+inline bool operator==(const error_condition& condition, const error_code& code) {
+  return code == condition;
+}
+inline bool operator!=(const error_condition& condition, const error_code& code) {
+  return !(code == condition);
+}
+inline bool operator==(const error_code& code, errc value) {
+  return code == error_condition((int)value, generic_category());
+}
+inline bool operator!=(const error_code& code, errc value) { return !(code == value); }
+inline bool operator==(errc value, const error_code& code) { return code == value; }
+inline bool operator!=(errc value, const error_code& code) { return !(code == value); }
+inline bool operator==(const error_condition& condition, errc value) {
+  return condition == error_condition((int)value, generic_category());
+}
+inline bool operator!=(const error_condition& condition, errc value) {
+  return !(condition == value);
+}
+inline bool operator==(errc value, const error_condition& condition) {
+  return condition == value;
+}
+inline bool operator!=(errc value, const error_condition& condition) {
+  return !(condition == value);
+}
+
+// `system_error` itself: the exception `error_code`s are thrown as.  It carries
+// the code and keeps the message it was built with, exactly as the standard's
+// other exception classes keep theirs (`test_error_category_and_ios_failure`
+// throws one and reads `code()` and `what()` back in the handler).
+class system_error : public runtime_error {
+ public:
+  system_error(error_code code, const string& what)
+      : runtime_error(what), code_(code) { format_message(what.c_str()); }
+  system_error(error_code code, const char* what)
+      : runtime_error(what), code_(code) { format_message(what); }
+  error_code code() const { return code_; }
+  const error_code& code_ref() const { return code_; }
+  virtual const char* what() const { return message_; }
+
+ private:
+  void format_message(const char* what) {
+    size_t i = 0;
+    while (what && what[i] && i + 1 < sizeof(message_)) message_[i] = what[i], i++;
+    if (i + 2 < sizeof(message_)) message_[i++] = ':', message_[i++] = ' ';
+    string detail = code_.message();
+    for (size_t k = 0; detail.c_str()[k] && i + 1 < sizeof(message_); k++) {
+      message_[i++] = detail.c_str()[k];
+    }
+    message_[i] = 0;
+  }
+  error_code code_;
+  char message_[256];
+};
+
+}  // namespace std
+
+#endif

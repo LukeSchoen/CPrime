@@ -1,0 +1,79 @@
+// <forward_list> - a singly-linked list: push_front, front, iteration, size.
+#ifndef PMINI_FORWARD_LIST
+#define PMINI_FORWARD_LIST
+
+#include <cstddef>
+#include <initializer_list>
+
+namespace std {
+
+template <class T>
+struct forward_node {
+  T value;
+  forward_node* next;
+  forward_node() : next(0) {}
+};
+
+template <class T>
+class forward_iterator {
+ public:
+  forward_iterator() : node_(0) {}
+  forward_iterator(forward_node<T>* node) : node_(node) {}
+  T& operator*() const { return node_->value; }
+  forward_iterator& operator++() { node_ = node_->next; return *this; }
+  bool operator==(const forward_iterator& other) const { return node_ == other.node_; }
+  bool operator!=(const forward_iterator& other) const { return node_ != other.node_; }
+  forward_node<T>* node_;
+};
+
+template <class T>
+class forward_list {
+ public:
+  typedef size_t size_type;
+  typedef forward_iterator<T> iterator;
+  forward_list() : head_(0), size_(0) {}
+  forward_list(std::initializer_list<T> init) : head_(0), size_(0) {
+    const T* first = init.begin();
+    for (const T* p = first; p != init.end(); ++p) push_front(*p);
+    // push_front reversed the list; walk it back into order.
+    reverse();
+  }
+  void push_front(const T& value) {
+    forward_node<T>* n = new forward_node<T>();
+    n->value = value;
+    n->next = head_;
+    head_ = n;
+    size_++;
+  }
+  void pop_front() {
+    if (!head_) return;
+    forward_node<T>* n = head_;
+    head_ = n->next;
+    delete n;
+    size_--;
+  }
+  T& front() { return head_->value; }
+  iterator begin() { return iterator(head_); }
+  iterator end() { return iterator(0); }
+  bool empty() const { return size_ == 0; }
+  size_type size() const { return size_; }
+  void clear() { while (head_) pop_front(); }
+  void reverse() {
+    forward_node<T>* prev = 0;
+    forward_node<T>* cur = head_;
+    while (cur) {
+      forward_node<T>* next = cur->next;
+      cur->next = prev;
+      prev = cur;
+      cur = next;
+    }
+    head_ = prev;
+  }
+ private:
+  forward_node<T>* head_;
+  size_type size_;
+};
+
+}  // namespace std
+
+#endif

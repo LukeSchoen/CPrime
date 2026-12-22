@@ -1,0 +1,54 @@
+# 12 "tests/pp/macros.cpp"
+int a = 1;
+int b = ((1) + (2));
+const char* s = "ONE";
+int c = FOO;
+int d = report("x", 1, 2);
+int e = SELF;
+KEYWORD 12:1 int
+IDENT 12:5 a
+PUNCT 12:7 assign =
+NUMBER 12:13 1
+PUNCT 12:12 semi ;
+KEYWORD 13:1 int
+IDENT 13:5 b
+PUNCT 13:7 assign =
+PUNCT 13:19 lparen (
+PUNCT 13:20 lparen (
+NUMBER 13:13 1
+PUNCT 13:22 rparen )
+PUNCT 13:24 plus +
+PUNCT 13:26 lparen (
+NUMBER 13:16 2
+PUNCT 13:28 rparen )
+PUNCT 13:29 rparen )
+PUNCT 13:18 semi ;
+KEYWORD 14:1 const
+KEYWORD 14:7 char
+PUNCT 14:11 star *
+IDENT 14:13 s
+PUNCT 14:15 assign =
+STRING 14:21 "ONE"
+PUNCT 14:25 semi ;
+KEYWORD 15:1 int
+IDENT 15:5 c
+PUNCT 15:7 assign =
+IDENT 15:13 FOO
+PUNCT 15:19 semi ;
+KEYWORD 16:1 int
+IDENT 16:5 d
+PUNCT 16:7 assign =
+IDENT 16:23 report
+PUNCT 16:29 lparen (
+STRING 16:13 "x"
+PUNCT 16:33 comma ,
+NUMBER 16:18 1
+PUNCT 16:19 comma ,
+NUMBER 16:21 2
+PUNCT 16:48 rparen )
+PUNCT 16:23 semi ;
+KEYWORD 17:1 int
+IDENT 17:5 e
+PUNCT 17:7 assign =
+IDENT 17:14 SELF
+PUNCT 17:13 semi ;

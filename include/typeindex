@@ -1,0 +1,30 @@
+// <typeindex> - `type_index` names a `type_info` so it can be a container key:
+// equality and hashing are the `type_info` identity, which is what makes two
+// `typeid(int)`s the same key.
+#ifndef PMINI_TYPEINDEX
+#define PMINI_TYPEINDEX
+
+#include <cstddef>
+#include <typeinfo>
+
+namespace std {
+
+class type_index {
+ public:
+  type_index(const type_info& info) : info_(&info) {}
+  const char* name() const { return info_->name(); }
+  size_t hash_code() const { return (size_t)(const void*)info_; }
+  bool operator==(const type_index& other) const { return info_ == other.info_; }
+  bool operator!=(const type_index& other) const { return info_ != other.info_; }
+  bool operator<(const type_index& other) const { return info_ < other.info_; }
+  bool operator>(const type_index& other) const { return info_ > other.info_; }
+  bool operator<=(const type_index& other) const { return info_ <= other.info_; }
+  bool operator>=(const type_index& other) const { return info_ >= other.info_; }
+
+ private:
+  const type_info* info_;
+};
+
+}  // namespace std
+
+#endif

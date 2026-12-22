@@ -1,0 +1,27 @@
+exit: 0
+--- output ---
+int 1
+a=1
+move 1
+b=1 a=-1
+int 2
+copy 2
+del 2 live=3
+fwd-lv=2 c=2
+move 2
+del 2 live=3
+fwd-rv=2
+c-after=-1
+relay=1
+fw=5
+int 3
+move= 1
+d=1 b=-1
+int 4
+copy= 1
+e=1 d=1
+del 1 live=4
+del 1 live=3
+del -1 live=2
+del -1 live=1
+del -1 live=0

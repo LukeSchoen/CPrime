@@ -1,0 +1,350 @@
+// <algorithm> - the core non-modifying, mutating and min/max operations real
+// code reaches for first.  Written from scratch; the set grows until the whole
+// header does.
+#ifndef PMINI_ALGORITHM
+#define PMINI_ALGORITHM
+
+#include <iterator>
+#include <utility>
+
+namespace std {
+
+// Written with `if`, not `a < b ? a : b`: a conditional whose arms are lvalues
+// must yield an lvalue (so the reference return binds), and that value-category
+// rule in `?:` is not built yet (compatibility.md lists it), so the header spells
+// the same decision where it needs a reference result.
+template <class T> const T& min(const T& a, const T& b) { if (b < a) return b; return a; }
+template <class T> const T& max(const T& a, const T& b) { if (a < b) return b; return a; }
+template <class T>
+const T& clamp(const T& v, const T& lo, const T& hi) {
+  if (v < lo) return lo;
+  if (hi < v) return hi;
+  return v;
+}
+
+template <class It, class T>
+void fill(It first, It last, const T& value) {
+  for (; first != last; ++first) *first = value;
+}
+template <class It, class Size, class T>
+It fill_n(It first, Size n, const T& value) {
+  for (Size i = 0; i < n; ++i, ++first) *first = value;
+  return first;
+}
+template <class In, class Out>
+Out copy(In first, In last, Out out) {
+  for (; first != last; ++first, ++out) *out = *first;
+  return out;
+}
+template <class It, class T>
+It find(It first, It last, const T& value) {
+  for (; first != last; ++first) if (*first == value) return first;
+  return last;
+}
+template <class It, class P>
+It find_if(It first, It last, P pred) {
+  for (; first != last; ++first) if (pred(*first)) return first;
+  return last;
+}
+template <class It, class T>
+typename iterator_traits<It>::difference_type count(It first, It last, const T& value) {
+  typename iterator_traits<It>::difference_type n = 0;
+  for (; first != last; ++first) if (*first == value) ++n;
+  return n;
+}
+template <class It, class P>
+typename iterator_traits<It>::difference_type count_if(It first, It last, P pred) {
+  typename iterator_traits<It>::difference_type n = 0;
+  for (; first != last; ++first) if (pred(*first)) ++n;
+  return n;
+}
+template <class It, class F>
+F for_each(It first, It last, F f) {
+  for (; first != last; ++first) f(*first);
+  return f;
+}
+template <class It, class P>
+bool all_of(It first, It last, P pred) {
+  for (; first != last; ++first) if (!pred(*first)) return false;
+  return true;
+}
+template <class It, class P>
+bool any_of(It first, It last, P pred) {
+  for (; first != last; ++first) if (pred(*first)) return true;
+  return false;
+}
+template <class It, class P>
+bool none_of(It first, It last, P pred) {
+  for (; first != last; ++first) if (pred(*first)) return false;
+  return true;
+}
+template <class It, class Out, class F>
+Out transform(It first, It last, Out out, F f) {
+  for (; first != last; ++first, ++out) *out = f(*first);
+  return out;
+}
+template <class It, class T>
+void replace(It first, It last, const T& old_value, const T& new_value) {
+  for (; first != last; ++first) if (*first == old_value) *first = new_value;
+}
+template <class It>
+void iter_swap(It a, It b) {
+  auto t = *a;
+  *a = *b;
+  *b = t;
+}
+template <class It>
+It min_element(It first, It last) {
+  if (first == last) return last;
+  It best = first;
+  for (++first; first != last; ++first) if (*first < *best) best = first;
+  return best;
+}
+
+template <class It, class Compare>
+It min_element(It first, It last, Compare compare) {
+  if (first == last) return last;
+  It best = first;
+  for (++first; first != last; ++first) {
+    if (compare(*first, *best)) best = first;
+  }
+  return best;
+}
+
+template <class It, class T>
+bool binary_search(It first, It last, const T& value) {
+  It end = last;
+  while (first != last) {
+    It middle = first + (last - first) / 2;
+    if (*middle < value) first = middle + 1;
+    else last = middle;
+  }
+  return first != end && !(value < *first) ? true : false;
+}
+
+template <class It, class T, class Compare>
+bool binary_search(It first, It last, const T& value, Compare compare) {
+  It end = last;
+  while (first != last) {
+    It middle = first + (last - first) / 2;
+    if (compare(*middle, value)) first = middle + 1;
+    else last = middle;
+  }
+  return first != end && !compare(value, *first) ? true : false;
+}
+template <class It>
+It max_element(It first, It last) {
+  if (first == last) return last;
+  It best = first;
+  for (++first; first != last; ++first) if (*best < *first) best = first;
+  return best;
+}
+template <class It>
+void reverse(It first, It last) {
+  while (first != last) {
+    --last;
+    if (first == last) break;
+    iter_swap(first, last);
+    ++first;
+  }
+}
+
+template <class It, class URBG>
+void shuffle(It first, It last, URBG&& generator) {
+  typename iterator_traits<It>::difference_type n = last - first;
+  for (typename iterator_traits<It>::difference_type i = n; i > 1; ) {
+    --i;
+    typename iterator_traits<It>::difference_type chosen =
+        (typename iterator_traits<It>::difference_type)
+        (generator() % (unsigned long long)(i + 1));
+    iter_swap(first + i, first + chosen);
+  }
+}
+
+// --- removing algorithms ------------------------------------------------
+//
+// `remove`/`remove_if` move the kept elements to the front and answer where the
+// live prefix ends; the caller is the one that erases the tail.  The relative
+// order of the kept elements is preserved, which is what a container rewrite
+// relies on.
+template <class It, class T>
+It remove(It first, It last, const T& value) {
+  It out = first;
+  for (; first != last; ++first) {
+    if (!(*first == value)) { *out = *first; ++out; }
+  }
+  return out;
+}
+template <class It, class P>
+It remove_if(It first, It last, P pred) {
+  It out = first;
+  for (; first != last; ++first) {
+    if (!pred(*first)) { *out = *first; ++out; }
+  }
+  return out;
+}
+template <class It>
+It unique(It first, It last) {
+  if (first == last) return last;
+  It out = first;
+  for (++first; first != last; ++first) {
+    if (!(*out == *first)) {
+      ++out;
+      if (out != first) *out = std::move(*first);
+    }
+  }
+  return ++out;
+}
+template <class It, class Pred>
+It unique(It first, It last, Pred pred) {
+  if (first == last) return last;
+  It out = first;
+  for (++first; first != last; ++first) {
+    if (!pred(*out, *first)) {
+      ++out;
+      if (out != first) *out = std::move(*first);
+    }
+  }
+  return ++out;
+}
+
+// --- binary search ------------------------------------------------------
+//
+// The ordered-range searches, over a range already sorted by `comp`.  The
+// comparator form is the one that matters: a container ordered by something
+// other than `operator<` cannot use the three-argument form at all, and the
+// three-argument form is written in terms of it below so there is one search
+// and not two.
+template <class It, class T, class Cmp>
+It lower_bound(It first, It last, const T& value, Cmp comp) {
+  typename iterator_traits<It>::difference_type n = last - first;
+  while (n > 0) {
+    typename iterator_traits<It>::difference_type half = n / 2;
+    It mid = first + half;
+    if (comp(*mid, value)) { first = mid + 1; n -= half + 1; }
+    else n = half;
+  }
+  return first;
+}
+template <class It, class T, class Cmp>
+It upper_bound(It first, It last, const T& value, Cmp comp) {
+  typename iterator_traits<It>::difference_type n = last - first;
+  while (n > 0) {
+    typename iterator_traits<It>::difference_type half = n / 2;
+    It mid = first + half;
+    if (comp(value, *mid)) n = half;
+    else { first = mid + 1; n -= half + 1; }
+  }
+  return first;
+}
+
+// The default comparison, so the three-argument forms share the one search.
+template <class T>
+struct pm_less {
+  bool operator()(T& a, T& b) const { return a < b; }
+  bool operator()(const T& a, const T& b) const { return a < b; }
+};
+template <class It, class T>
+It lower_bound(It first, It last, const T& value) {
+  return lower_bound(first, last, value,
+                     pm_less<typename iterator_traits<It>::value_type>());
+}
+template <class It, class T>
+It upper_bound(It first, It last, const T& value) {
+  return upper_bound(first, last, value,
+                     pm_less<typename iterator_traits<It>::value_type>());
+}
+
+// --- the heap operations ------------------------------------------------
+//
+// A heap over a random-access range: `first[0]` is the extreme element and
+// every child is pushed down under its parent by `comp`.  With `operator<` the
+// heap is a *max*-heap and `sort_heap` leaves the range ascending, which is how
+// a priority queue is built out of the same four operations.
+template <class It, class Dif, class Cmp>
+void pm_heap_sift_down(It first, Dif root, Dif n, Cmp comp) {
+  for (;;) {
+    Dif child = root * 2 + 1;
+    if (child >= n) return;
+    if (child + 1 < n && comp(first[child], first[child + 1])) child++;
+    if (!comp(first[root], first[child])) return;
+    iter_swap(first + root, first + child);
+    root = child;
+  }
+}
+template <class It, class Cmp>
+void make_heap(It first, It last, Cmp comp) {
+  typename iterator_traits<It>::difference_type n = last - first;
+  for (typename iterator_traits<It>::difference_type i = n / 2; i > 0; ) {
+    i--;
+    pm_heap_sift_down(first, i, n, comp);
+  }
+}
+template <class It, class Cmp>
+void push_heap(It first, It last, Cmp comp) {
+  typename iterator_traits<It>::difference_type hole = (last - first) - 1;
+  while (hole > 0) {
+    typename iterator_traits<It>::difference_type parent = (hole - 1) / 2;
+    if (!comp(first[parent], first[hole])) return;
+    iter_swap(first + parent, first + hole);
+    hole = parent;
+  }
+}
+template <class It, class Cmp>
+void pop_heap(It first, It last, Cmp comp) {
+  typename iterator_traits<It>::difference_type n = last - first;
+  if (n < 2) return;
+  typename iterator_traits<It>::difference_type zero = 0;
+  iter_swap(first, first + n - 1);
+  pm_heap_sift_down(first, zero, n - 1, comp);
+}
+template <class It, class Cmp>
+void sort_heap(It first, It last, Cmp comp) {
+  typename iterator_traits<It>::difference_type zero = 0;
+  for (typename iterator_traits<It>::difference_type n = last - first; n > 1; ) {
+    n--;
+    iter_swap(first, first + n);
+    pm_heap_sift_down(first, zero, n, comp);
+  }
+}
+template <class It, class Cmp>
+bool is_heap(It first, It last, Cmp comp) {
+  typename iterator_traits<It>::difference_type n = last - first;
+  for (typename iterator_traits<It>::difference_type i = 1; i < n; i++) {
+    if (comp(first[(i - 1) / 2], first[i])) return false;
+  }
+  return true;
+}
+template <class It>
+void make_heap(It first, It last) {
+  make_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+}
+template <class It>
+void push_heap(It first, It last) {
+  push_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+}
+template <class It>
+void pop_heap(It first, It last) {
+  pop_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+}
+template <class It>
+void sort_heap(It first, It last) {
+  sort_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+}
+template <class It>
+bool is_heap(It first, It last) {
+  return is_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+}
+template <class It, class Cmp>
+void sort(It first, It last, Cmp comp) {
+  make_heap(first, last, comp);
+  sort_heap(first, last, comp);
+}
+template <class It>
+void sort(It first, It last) {
+  sort(first, last, pm_less<typename iterator_traits<It>::value_type>());
+}
+
+}  // namespace std
+
+#endif

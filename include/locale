@@ -1,0 +1,261 @@
+// pmini's measured <locale> surface: a locale is an immutable list of facets.
+// The classic locale carries ctype<char>; user facets are found by dynamic type,
+// which is the same observable rule as the standard's id registry for the
+// single-inheritance facets the corpus and boost derive.
+#ifndef PMINI_LOCALE
+#define PMINI_LOCALE
+
+#include <cstddef>
+#include <cctype>
+
+namespace std {
+
+class locale {
+ public:
+  class id {
+   public:
+    id() : value_(0) {}
+   private:
+    int value_;
+  };
+
+  class facet {
+   public:
+    explicit facet(size_t refs = 0) : refs_(refs) {}
+    virtual ~facet() {}
+   protected:
+    size_t refs_;
+  };
+
+  locale();
+  explicit locale(long raw);
+  locale(const locale& other);
+  locale& operator=(const locale& other);
+  template <class Facet>
+  locale(const locale& other, Facet* added) : entries_(0), count_(0) {
+    copy_entries(other);
+    add_entry(&Facet::id, added);
+  }
+  // `ios_base::getloc()` carries the immutable list as a stable raw handle in
+  // this implementation; accept that spelling in the stream facet-extension
+  // constructor as the standard's locale return type would.
+  template <class Facet>
+  locale(long raw, Facet* added) : entries_(0), count_(0) {
+    copy_entries(locale(raw));
+    add_entry(&Facet::id, added);
+  }
+  ~locale() {}
+
+  static const locale& classic();
+
+  bool operator==(const locale& other) const { return entries_ == other.entries_; }
+  bool operator!=(const locale& other) const { return !(*this == other); }
+  operator long() const { return (long)entries_; }
+
+  template <class Facet>
+  bool has() const { return find(&Facet::id) != 0; }
+
+  template <class Facet>
+  const Facet& use() const {
+    const facet* found = find(&Facet::id);
+    if (!found) throw 0;
+    return *static_cast<const Facet*>(found);
+  }
+
+  // Internal storage is public only so the has_facet/use_facet function
+  // templates can read the immutable list; applications use the named members.
+  struct entry {
+    const id* key;
+    facet* value;
+  };
+
+  const facet* find(const id* key) const {
+    for (size_t i = 0; i < count_ && i < 16; i++) {
+      if (entries_[i].key == key) return entries_[i].value;
+    }
+    return 0;
+  }
+
+ private:
+  void init_classic();
+  void copy_entries(const locale& other);
+  void add_entry(const id* key, facet* added);
+
+  entry* entries_;
+  size_t count_;
+};
+
+struct mbstate_t {
+  unsigned long long value;
+  mbstate_t() : value(0) {}
+};
+
+class codecvt_base {
+ public:
+  enum result { ok, partial, error, noconv };
+};
+
+class ctype_base {
+ public:
+  typedef unsigned short mask;
+  enum {
+    space = 0x0001,
+    print = 0x0002,
+    cntrl = 0x0004,
+    upper = 0x0008,
+    lower = 0x0010,
+    alpha = 0x0020,
+    digit = 0x0040,
+    punct = 0x0080,
+    xdigit = 0x0100,
+    alnum = alpha | digit,
+    graph = alnum | punct
+  };
+};
+
+template <class CharT>
+class ctype : public locale::facet, public ctype_base {
+ public:
+  static locale::id id;
+  explicit ctype(size_t refs = 0) : locale::facet(refs) {}
+  bool is(mask kind, CharT c) const {
+    if ((long long)c < 0 || (long long)c > 127) return false;
+    if (kind & ctype_base::space) {
+      return c == (CharT)' ' || c == (CharT)'\t' || c == (CharT)'\n'
+          || c == (CharT)'\v' || c == (CharT)'\f' || c == (CharT)'\r';
+    }
+    if (kind & ctype_base::digit) return c >= (CharT)'0' && c <= (CharT)'9';
+    if (kind & ctype_base::upper) return c >= (CharT)'A' && c <= (CharT)'Z';
+    if (kind & ctype_base::lower) return c >= (CharT)'a' && c <= (CharT)'z';
+    if (kind & ctype_base::alpha) {
+      return (c >= (CharT)'A' && c <= (CharT)'Z')
+          || (c >= (CharT)'a' && c <= (CharT)'z');
+    }
+    if (kind & ctype_base::alnum) return is(ctype_base::alpha, c) || is(ctype_base::digit, c);
+    if (kind & ctype_base::xdigit) {
+      return is(ctype_base::digit, c)
+          || (c >= (CharT)'a' && c <= (CharT)'f')
+          || (c >= (CharT)'A' && c <= (CharT)'F');
+    }
+    if (kind & ctype_base::cntrl) return (long long)c < 32 || (long long)c == 127;
+    if (kind & ctype_base::punct) {
+      return (long long)c > 32 && !is(ctype_base::alnum, c);
+    }
+    return false;
+  }
+  CharT tolower(CharT c) const {
+    if (c >= (CharT)'A' && c <= (CharT)'Z') return (CharT)(c - (CharT)'A' + (CharT)'a');
+    return c;
+  }
+  CharT toupper(CharT c) const {
+    if (c >= (CharT)'a' && c <= (CharT)'z') return (CharT)(c - (CharT)'a' + (CharT)'A');
+    return c;
+  }
+  CharT widen(char c) const { return (CharT)c; }
+  char narrow(CharT c, char fallback) const {
+    return ((long long)c >= 0 && (long long)c <= 127) ? (char)c : fallback;
+  }
+};
+
+template <class CharT>
+locale::id ctype<CharT>::id;
+
+inline locale::locale() : entries_(0), count_(0) { copy_entries(classic()); }
+
+inline locale::locale(long raw) : entries_(0), count_(0) {
+  if (raw == 1) {
+    init_classic();
+  } else if (raw) {
+    entries_ = (entry*)raw;
+    count_ = entries_ ? 16 : 0;
+  } else {
+    copy_entries(classic());
+  }
+}
+
+inline locale::locale(const locale& other) : entries_(0), count_(0) {
+  copy_entries(other);
+}
+
+inline locale& locale::operator=(const locale& other) {
+  if (this != &other) copy_entries(other);
+  return *this;
+}
+
+inline void locale::init_classic() {
+  entry* list = new entry[16];
+  list[0].key = &ctype<char>::id;
+  list[0].value = new ctype<char>();
+  for (int i = 1; i < 16; i++) { list[i].key = 0; list[i].value = 0; }
+  entries_ = list;
+  count_ = 16;
+}
+
+inline void locale::copy_entries(const locale& other) {
+  entry* list = new entry[16];
+  for (size_t i = 0; i < 16; i++) {
+    list[i].key = (i < other.count_ && other.entries_) ? other.entries_[i].key : 0;
+    list[i].value = (i < other.count_ && other.entries_) ? other.entries_[i].value : 0;
+  }
+  entries_ = list;
+  count_ = 16;
+}
+
+inline void locale::add_entry(const id* key, facet* added) {
+  if (!added) return;
+  size_t free_index = 16;
+  for (size_t i = 0; i < count_ && i < 16; i++) {
+    if (entries_[i].key == key) {
+      entries_[i].value = added;
+      return;
+    }
+    if (!entries_[i].value) {
+      if (free_index == 16) free_index = i;
+    }
+  }
+  if (free_index == 16) free_index = 15;
+  entries_[free_index].key = key;
+  entries_[free_index].value = added;
+}
+
+inline const locale& locale::classic() {
+  static locale* value = 0;
+  if (!value) value = new locale(1);
+  return *value;
+}
+
+template <class Facet>
+bool has_facet(const locale& value) {
+  return value.find(&Facet::id) != 0;
+}
+
+template <class Facet>
+const Facet& use_facet(const locale& value) {
+  const locale::facet* found = value.find(&Facet::id);
+  if (found) return *static_cast<const Facet*>(found);
+  throw 0;
+}
+
+template <class Facet>
+bool has_facet(long raw) {
+  locale value(raw);
+  return value.has<Facet>();
+}
+
+template <class Facet>
+const Facet& use_facet(long raw) {
+  locale value(raw);
+  return value.use<Facet>();
+}
+
+inline char tolower(char c, const locale& value) {
+  return use_facet<ctype<char> >(value).tolower(c);
+}
+
+inline char toupper(char c, const locale& value) {
+  return use_facet<ctype<char> >(value).toupper(c);
+}
+
+}  // namespace std
+
+#endif

@@ -1,0 +1,36 @@
+struct Other {
+  int value;
+};
+
+// Seeing another operator+ first used to decorate the following Pair overload
+// only in this translation unit, while the defining unit kept its plain name.
+Other operator+(Other left, Other right) {
+  return Other{left.value + right.value};
+}
+
+struct Pair {
+  int value;
+};
+
+Pair operator+(Pair left, Pair right);
+
+int choose(int value) {
+  return value;
+}
+
+int choose(double value);
+
+// The same translation-unit-order trap for an ordinary overloaded function.
+// This call is reachable and must bind the definition in separate_names_def.
+int separate_user_value() {
+  Pair left{2};
+  Pair right{5};
+  return (left + right).value + choose(2.5);
+}
+
+// An unresolved reference inside an unreachable function must not become a
+// link error for an object whose other functions are needed.
+extern void absent_in_image();
+void separate_dead_path() {
+  absent_in_image();
+}

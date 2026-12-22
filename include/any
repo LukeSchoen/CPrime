@@ -1,0 +1,178 @@
+// <any> - a type-erased holder (`any_cast`, `emplace`, `swap`, `make_any`).
+//
+// The object lives on the heap and the `any` carries three function pointers
+// that know its type - the same shape `<functional>`'s `function` uses, for the
+// same reason: the `any` itself does not.  `type()` answers `typeid(T)`, so
+// `any_cast<T>` is a `type_info` comparison and a cast.
+//
+// `clone` default-constructs and assigns rather than copy-constructing, because
+// an *implicit* copy constructor is not a symbol this tree can name.
+#ifndef PMINI_ANY
+#define PMINI_ANY
+
+#include <cstddef>
+#include <typeinfo>
+
+namespace std {
+
+class bad_any_cast : public bad_cast {
+ public:
+  virtual const char* what() const { return "std::bad_any_cast"; }
+};
+
+template <class T>
+struct pm_any_ops {
+  static const std::type_info& type_of(void* o) {
+    (void)o;
+    return typeid(T);
+  }
+  static void* clone(void* o) {
+    T* s = static_cast<T*>(o);
+    T* p = new T;
+    *p = *s;
+    return p;
+  }
+  static void destroy(void* o) { delete static_cast<T*>(o); }
+};
+
+class any {
+  void* obj_;
+  const std::type_info& (*type_)(void*);
+  void* (*clone_)(void*);
+  void (*destroy_)(void*);
+
+  template <class T>
+  void hold(const T& v) {
+    obj_ = new T;
+    *static_cast<T*>(obj_) = v;
+    type_ = &pm_any_ops<T>::type_of;
+    clone_ = &pm_any_ops<T>::clone;
+    destroy_ = &pm_any_ops<T>::destroy;
+  }
+
+ public:
+  any() : obj_(0), type_(0), clone_(0), destroy_(0) {}
+
+  any(const any& o) : obj_(0), type_(0), clone_(0), destroy_(0) {
+    if (o.obj_) {
+      obj_ = o.clone_(o.obj_);
+      type_ = o.type_;
+      clone_ = o.clone_;
+      destroy_ = o.destroy_;
+    }
+  }
+
+  template <class T>
+  any(const T& v) : obj_(0), type_(0), clone_(0), destroy_(0) { hold(v); }
+
+  any(any&& o) : obj_(o.obj_), type_(o.type_), clone_(o.clone_), destroy_(o.destroy_) {
+    o.obj_ = 0; o.type_ = 0; o.clone_ = 0; o.destroy_ = 0;
+  }
+
+  ~any() { if (obj_) destroy_(obj_); }
+
+  any& operator=(const any& o) {
+    if (this == &o) return *this;
+    reset();
+    if (o.obj_) {
+      obj_ = o.clone_(o.obj_);
+      type_ = o.type_;
+      clone_ = o.clone_;
+      destroy_ = o.destroy_;
+    }
+    return *this;
+  }
+
+  template <class T>
+  any& operator=(const T& v) { reset(); hold(v); return *this; }
+
+  bool has_value() const { return obj_ != 0; }
+  const std::type_info& type() const {
+    if (obj_) return type_(obj_);
+    return typeid(void);
+  }
+  void reset() {
+    if (obj_) destroy_(obj_);
+    obj_ = 0; type_ = 0; clone_ = 0; destroy_ = 0;
+  }
+
+  void swap(any& o) {
+    void* a = obj_; obj_ = o.obj_; o.obj_ = a;
+    const std::type_info& (*t)(void*) = type_; type_ = o.type_; o.type_ = t;
+    void* (*c)(void*) = clone_; clone_ = o.clone_; o.clone_ = c;
+    void (*d)(void*) = destroy_; destroy_ = o.destroy_; o.destroy_ = d;
+  }
+
+  // The storage the casts read.  A public accessor rather than a `friend`,
+  // because a friend function template is a name this tree does not model.
+  void* pm_storage() const { return obj_; }
+
+  // One overload per arity: a *pack* written as a new-expression's argument list
+  // is not built yet (`new T(a...)` is a type name in an expression), and the
+  // standard's own uses are one and two arguments.
+  template <class T>
+  T& emplace() {
+    reset();
+    T* p = new T();
+    adopt<T>(p);
+    return *p;
+  }
+
+  template <class T, class A1>
+  T& emplace(A1 a1) {
+    reset();
+    T* p = new T(a1);
+    adopt<T>(p);
+    return *p;
+  }
+
+  template <class T, class A1, class A2>
+  T& emplace(A1 a1, A2 a2) {
+    reset();
+    T* p = new T(a1, a2);
+    adopt<T>(p);
+    return *p;
+  }
+
+ private:
+  template <class T>
+  void adopt(T* p) {
+    obj_ = p;
+    type_ = &pm_any_ops<T>::type_of;
+    clone_ = &pm_any_ops<T>::clone;
+    destroy_ = &pm_any_ops<T>::destroy;
+  }
+};
+
+template <class T>
+T any_cast(const any& a) {
+  if (a.type() != typeid(T)) throw bad_any_cast();
+  return *static_cast<T*>(a.pm_storage());
+}
+
+template <class T>
+T* any_cast(any* a) {
+  if (!a || a->type() != typeid(T)) return 0;
+  return static_cast<T*>(a->pm_storage());
+}
+
+template <class T>
+const T* any_cast(const any* a) {
+  if (!a || a->type() != typeid(T)) return 0;
+  return static_cast<const T*>(a->pm_storage());
+}
+
+template <class T>
+any make_any() { any x; x.emplace<T>(); return x; }
+
+template <class T, class A1>
+any make_any(A1 a1) { any x; x.emplace<T>(a1); return x; }
+
+template <class T, class A1, class A2>
+any make_any(A1 a1, A2 a2) { any x; x.emplace<T>(a1, a2); return x; }
+
+inline void swap(any& a, any& b) { a.swap(b); }
+
+}  // namespace std
+
+#endif

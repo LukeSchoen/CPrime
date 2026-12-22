@@ -1,0 +1,4 @@
+exit: 0
+--- output ---
+moved 1
+copied 1

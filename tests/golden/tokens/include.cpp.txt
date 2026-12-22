@@ -1,0 +1,7 @@
+# 6 "tests/pp/include.cpp"
+int from_header = 1;
+KEYWORD 6:1 int
+IDENT 6:5 from_header
+PUNCT 6:17 assign =
+NUMBER 6:21 1
+PUNCT 6:30 semi ;

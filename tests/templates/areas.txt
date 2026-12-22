@@ -1,0 +1,20 @@
+# The template corpus (G4.1), one case per clause area.  Each line is
+# `<case> <area>`: the case names tests/cpp/<case>.cpp - the same file the C++
+# behaviour gate runs, so the golden is the one already recorded for it - and the
+# area is the clause area from compatibility.md's table.  `-Gate templates`
+# checks that every case named here runs and matches its golden.
+templates          function template parameters
+class_templates    class template parameters
+member_templates   member templates
+variable_templates variable templates
+non_type_params    non-type template parameters
+specialization     full specialization
+partial_specialization partial specialization
+argument_conversion deduction
+explicit_args      explicit template arguments
+packs              parameter packs
+class_packs        class-template packs and packs in a type position
+if_constexpr       if constexpr
+dependent_names    dependent names
+lazy_members       lazy member instantiation
+out_of_line        out-of-line member definitions

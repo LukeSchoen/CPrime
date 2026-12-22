@@ -1,0 +1,210 @@
+// pmini's <fstream>: file buffers over the CRT stream handle, with the same
+// get/put cursor split as basic_stringbuf.
+#ifndef PMINI_FSTREAM
+#define PMINI_FSTREAM
+
+#include <cstdio>
+#include <ios>
+#include <istream>
+#include <ostream>
+#include <streambuf>
+#include <string>
+
+namespace std {
+
+template <class charT, class traits = char_traits<charT> >
+class basic_filebuf : public basic_streambuf<charT, traits> {
+ public:
+  typedef charT char_type;
+  typedef traits traits_type;
+  typedef typename traits::int_type int_type;
+  typedef typename traits::pos_type pos_type;
+  typedef typename traits::off_type off_type;
+
+  basic_filebuf() : handle_(0) {}
+  virtual ~basic_filebuf() { close(); }
+
+  basic_filebuf* open(const char* path, ios_base::openmode mode) {
+    close();
+    const char* text = mode_text(mode);
+    handle_ = fopen(path, text);
+    if (!handle_) return 0;
+    if (mode & ios_base::ate) fseek(handle_, 0, 2);
+    return this;
+  }
+
+  bool is_open() const { return handle_ != 0; }
+
+  basic_filebuf* close() {
+    if (handle_) {
+      fclose(handle_);
+      handle_ = 0;
+    }
+    return this;
+  }
+
+  streamsize xsputn(const char_type* s, streamsize n) {
+    if (!handle_ || n <= 0) return 0;
+    return (streamsize)fwrite(s, 1, (unsigned long long)n, handle_);
+  }
+  streamsize xsgetn(char_type* s, streamsize n) {
+    if (!handle_ || n <= 0) return 0;
+    return (streamsize)fread(s, 1, (unsigned long long)n, handle_);
+  }
+  int_type overflow(int_type c) {
+    if (!handle_ || traits_type::eq_int_type(c, traits_type::eof())) {
+      return traits_type::eof();
+    }
+    return fputc(traits_type::to_int_type(c), handle_) == -1
+               ? traits_type::eof() : c;
+  }
+  int_type underflow() {
+    if (!handle_) return traits_type::eof();
+    int c = fgetc(handle_);
+    if (c == -1) return traits_type::eof();
+    ungetc(c, handle_);
+    return traits_type::to_int_type((char_type)c);
+  }
+  int_type uflow() {
+    if (!handle_) return traits_type::eof();
+    int c = fgetc(handle_);
+    return c == -1 ? traits_type::eof() : traits_type::to_int_type((char_type)c);
+  }
+  int sync() { return handle_ ? fflush(handle_) : -1; }
+
+  pos_type seekoff(off_type off, ios_base::seekdir dir,
+                   ios_base::openmode) {
+    if (!handle_) return pos_type(-1);
+    int whence = 0;
+    if (dir == ios_base::cur) whence = 1;
+    else if (dir == ios_base::end) whence = 2;
+    if (fseek(handle_, (long)off, whence) != 0) return pos_type(-1);
+    long at = ftell(handle_);
+    return at < 0 ? pos_type(-1) : (pos_type)at;
+  }
+  pos_type seekpos(pos_type pos, ios_base::openmode which) {
+    return seekoff((off_type)pos, ios_base::beg, which);
+  }
+
+ private:
+  static const char* mode_text(ios_base::openmode mode) {
+    if ((mode & ios_base::in) && (mode & ios_base::out)) {
+      if (mode & ios_base::app) return "a+b";
+      if (mode & ios_base::trunc) return "w+b";
+      return "r+b";
+    }
+    if (mode & ios_base::in) return "rb";
+    if (mode & ios_base::app) return "ab";
+    return "wb";
+  }
+  void* handle_;
+};
+
+template <class charT, class traits = char_traits<charT> >
+class basic_ifstream : public basic_istream<charT, traits> {
+ public:
+  typedef charT char_type;
+  typedef basic_filebuf<charT, traits> buf_type;
+
+  basic_ifstream() : basic_istream<charT, traits>(), open_(false) {}
+  explicit basic_ifstream(const char* path,
+                          ios_base::openmode mode =
+                              (ios_base::openmode)ios_base::in)
+      : basic_istream<charT, traits>(), open_(false) {
+    open(path, mode);
+  }
+  explicit basic_ifstream(const string& path,
+                          ios_base::openmode mode =
+                              (ios_base::openmode)ios_base::in)
+      : basic_istream<charT, traits>(), open_(false) {
+    open(path.c_str(), mode);
+  }
+  ~basic_ifstream() { close(); }
+
+  bool is_open() const { return open_; }
+  void open(const char* path, ios_base::openmode mode =
+                                (ios_base::openmode)ios_base::in) {
+    mode = (ios_base::openmode)(mode | ios_base::in);
+    if (buf_.open(path, mode)) {
+      open_ = true;
+      this->set_buf(&buf_);
+      this->clear();
+    } else {
+      open_ = false;
+      this->set_buf(0);
+      this->setstate(ios_base::failbit);
+    }
+  }
+  void close() {
+    if (buf_.is_open()) buf_.close();
+    open_ = false;
+    this->set_buf(0);
+    this->setstate(ios_base::failbit);
+  }
+  buf_type* rdbuf() const { return (buf_type*)&buf_; }
+
+ private:
+  buf_type buf_;
+  bool open_;
+};
+
+template <class charT, class traits = char_traits<charT> >
+class basic_ofstream : public basic_ostream<charT, traits> {
+ public:
+  typedef charT char_type;
+  typedef basic_filebuf<charT, traits> buf_type;
+
+  basic_ofstream() : basic_ostream<charT, traits>(), open_(false) {}
+  explicit basic_ofstream(const char* path,
+                          ios_base::openmode mode =
+                              (ios_base::openmode)(ios_base::out | ios_base::trunc))
+      : basic_ostream<charT, traits>(), open_(false) {
+    open(path, mode);
+  }
+  explicit basic_ofstream(const string& path,
+                          ios_base::openmode mode =
+                              (ios_base::openmode)(ios_base::out | ios_base::trunc))
+      : basic_ostream<charT, traits>(), open_(false) {
+    open(path.c_str(), mode);
+  }
+  ~basic_ofstream() { close(); }
+
+  bool is_open() const { return open_; }
+  void open(const char* path, ios_base::openmode mode =
+                                (ios_base::openmode)(ios_base::out | ios_base::trunc)) {
+    if (buf_.open(path, mode)) {
+      open_ = true;
+      this->set_buf(&buf_);
+      this->clear();
+    } else {
+      open_ = false;
+      this->set_buf(0);
+      this->setstate(ios_base::failbit);
+    }
+  }
+  void close() {
+    if (buf_.is_open()) {
+      buf_.sync();
+      buf_.close();
+    }
+    open_ = false;
+    this->set_buf(0);
+    this->setstate(ios_base::failbit);
+  }
+  buf_type* rdbuf() const { return (buf_type*)&buf_; }
+
+ private:
+  buf_type buf_;
+  bool open_;
+};
+
+typedef basic_filebuf<char>    filebuf;
+typedef basic_ifstream<char>   ifstream;
+typedef basic_ofstream<char>   ofstream;
+typedef basic_filebuf<wchar_t> wfilebuf;
+typedef basic_ifstream<wchar_t> wifstream;
+typedef basic_ofstream<wchar_t> wofstream;
+
+}  // namespace std
+
+#endif

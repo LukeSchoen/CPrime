@@ -1,0 +1,140 @@
+// pmini's shipped <tuple> - the basic part: `tuple<Ts...>`, `make_tuple` and
+// `get<I>`, up to eight elements.
+//
+// The elements live in a *member pack*: the compiler lays `Ts... vals;` out as
+// `vals0`, `vals1`, ... and `get<I>` selects one with `if constexpr`, so the
+// branches that name members this instantiation does not have are never
+// compiled.  That is the whole reason `if constexpr` and a non-type member
+// template parameter exist in the first place.
+//
+// Not shipped: `tuple_size`/`tuple_element` (they need a pack *pattern* in a
+// partial specialization), structured bindings, `tie`, and the piecewise
+// constructors.  The arity cap is the `get` chain: eight elements.
+#ifndef PMINI_TUPLE
+#define PMINI_TUPLE
+
+#include <cstddef>
+#include <type_traits>
+
+namespace std {
+
+template <class... Ts>
+class tuple {
+ public:
+  tuple() {}
+
+  template <std::size_t I>
+  auto& get() {
+    if constexpr (I == 0) { return vals0; }
+    else if constexpr (I == 1) { return vals1; }
+    else if constexpr (I == 2) { return vals2; }
+    else if constexpr (I == 3) { return vals3; }
+    else if constexpr (I == 4) { return vals4; }
+    else if constexpr (I == 5) { return vals5; }
+    else if constexpr (I == 6) { return vals6; }
+    else if constexpr (I == 7) { return vals7; }
+    else if constexpr (I == 8) { return vals8; }
+    else { return vals9; }
+  }
+
+  template <std::size_t I>
+  const auto& get() const {
+    if constexpr (I == 0) { return vals0; }
+    else if constexpr (I == 1) { return vals1; }
+    else if constexpr (I == 2) { return vals2; }
+    else if constexpr (I == 3) { return vals3; }
+    else if constexpr (I == 4) { return vals4; }
+    else if constexpr (I == 5) { return vals5; }
+    else if constexpr (I == 6) { return vals6; }
+    else if constexpr (I == 7) { return vals7; }
+    else if constexpr (I == 8) { return vals8; }
+    else { return vals9; }
+  }
+
+ private:
+  Ts... vals;
+};
+
+// `get<I>(t)`: the free form the standard library also provides.
+template <std::size_t I, class... Ts>
+auto& get(tuple<Ts...>& t) {
+  return t.get<I>();
+}
+
+template <std::size_t I, class... Ts>
+const auto& get(const tuple<Ts...>& t) {
+  return t.get<I>();
+}
+
+// The elements are the aggregate's, so `make_tuple` hands the pack straight to
+// the braced initializer: one element per member, in order.
+template <class... Ts>
+tuple<Ts...> make_tuple(Ts... xs) {
+  tuple<Ts...> t{ xs... };
+  return t;
+}
+
+template <class... Ts>
+struct tuple_size;
+template <class... Ts>
+struct tuple_size<tuple<Ts...> > : integral_constant<size_t, sizeof...(Ts)> {};
+
+template <size_t I, class... Ts>
+struct tuple_element;
+template <class T, class... Rest>
+struct tuple_element<0, tuple<T, Rest...> > { typedef T type; };
+template <size_t I, class T, class... Rest>
+struct tuple_element<I, tuple<T, Rest...> > {
+  typedef typename tuple_element<I - 1, tuple<Rest...> >::type type;
+};
+
+inline tuple<> tie() { return tuple<>(); }
+template <class A>
+tuple<A&> tie(A& a) { return tuple<A&>{a}; }
+template <class A, class B>
+tuple<A&, B&> tie(A& a, B& b) { return tuple<A&, B&>{a, b}; }
+template <class A, class B, class C>
+tuple<A&, B&, C&> tie(A& a, B& b, C& c) {
+  return tuple<A&, B&, C&>{a, b, c};
+}
+template <class A, class B, class C, class D>
+tuple<A&, B&, C&, D&> tie(A& a, B& b, C& c, D& d) {
+  return tuple<A&, B&, C&, D&>{a, b, c, d};
+}
+template <class A, class B, class C, class D, class E>
+tuple<A&, B&, C&, D&, E&> tie(A& a, B& b, C& c, D& d, E& e) {
+  return tuple<A&, B&, C&, D&, E&>{a, b, c, d, e};
+}
+
+template <class F, class A>
+auto apply(F f, tuple<A>& t) {
+  return f(get<0>(t));
+}
+template <class F, class A, class B>
+auto apply(F f, tuple<A, B>& t) {
+  return f(get<0>(t), get<1>(t));
+}
+template <class F, class A, class B, class C>
+auto apply(F f, tuple<A, B, C>& t) {
+  return f(get<0>(t), get<1>(t), get<2>(t));
+}
+template <class F, class A, class B, class C, class D>
+auto apply(F f, tuple<A, B, C, D>& t) {
+  return f(get<0>(t), get<1>(t), get<2>(t), get<3>(t));
+}
+template <class F, class A, class B, class C, class D, class E>
+auto apply(F f, tuple<A, B, C, D, E>& t) {
+  return f(get<0>(t), get<1>(t), get<2>(t), get<3>(t), get<4>(t));
+}
+template <class F, class A, class B, class C, class D, class E, class G>
+auto apply(F f, tuple<A, B, C, D, E, G>& t) {
+  return f(get<0>(t), get<1>(t), get<2>(t), get<3>(t), get<4>(t), get<5>(t));
+}
+template <class F, class A, class B, class C, class D, class E, class G, class H>
+auto apply(F f, tuple<A, B, C, D, E, G, H>& t) {
+  return f(get<0>(t), get<1>(t), get<2>(t), get<3>(t), get<4>(t), get<5>(t), get<6>(t));
+}
+
+}  // namespace std
+
+#endif

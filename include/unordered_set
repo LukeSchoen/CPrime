@@ -1,0 +1,192 @@
+// <unordered_set> - the same hash table as <unordered_map>, holding keys alone.
+// Nodes come from `new`/`delete` and are never moved, so a pointer into an
+// element survives every other insert, erase and `reserve`.
+//
+// Shipped: insert/find/count/erase(rekey)/erase(iterator)/clear, `reserve`,
+// begin/end, size/empty, copy and move.  Not shipped: the local iterators,
+// `bucket_count`/`load_factor` and the node handles.
+#ifndef PMINI_UNORDERED_SET
+#define PMINI_UNORDERED_SET
+
+#include <cstddef>
+#include <functional>
+#include <utility>
+
+namespace std {
+
+template <class Key, class Hash = std::hash<Key>, class Equal = std::equal_to<Key> >
+class unordered_set {
+ public:
+  typedef Key    key_type;
+  typedef Key    value_type;
+  typedef size_t size_type;
+
+ private:
+  struct node {
+    value_type key;
+    size_t     hash;
+    node*      next;         // the bucket chain
+    node*      prev;         // the global order list
+    node*      succ;
+    node() : hash(0), next(0), prev(0), succ(0) {}
+  };
+
+ public:
+  class pm_iterator {
+   public:
+    pm_iterator() : n_(0) {}
+    explicit pm_iterator(node* n) : n_(n) {}
+    Key& operator*() const { return n_->key; }
+    Key* operator->() const { return &n_->key; }
+    pm_iterator& operator++() { n_ = n_->succ; return *this; }
+    bool operator==(const pm_iterator& o) const { return n_ == o.n_; }
+    bool operator!=(const pm_iterator& o) const { return n_ != o.n_; }
+    node* ptr() const { return n_; }
+   private:
+    node* n_;
+  };
+  typedef pm_iterator iterator;
+  typedef pm_iterator const_iterator;
+
+  unordered_set()
+      : buckets_(0), nbuckets_(0), size_(0), head_(0), tail_(0) {
+    rehash(16);
+  }
+  unordered_set(const unordered_set& o)
+      : buckets_(0), nbuckets_(0), size_(0), head_(0), tail_(0) {
+    rehash(o.nbuckets_ ? o.nbuckets_ : 16);
+    for (node* n = o.head_; n; n = n->succ) insert_new(n->key);
+  }
+  unordered_set(unordered_set&& o)
+      : buckets_(o.buckets_), nbuckets_(o.nbuckets_), size_(o.size_),
+        head_(o.head_), tail_(o.tail_) {
+    o.buckets_ = 0; o.nbuckets_ = 0; o.size_ = 0; o.head_ = 0; o.tail_ = 0;
+  }
+  ~unordered_set() {
+    clear();
+    if (buckets_) delete[] buckets_;
+  }
+
+  unordered_set& operator=(const unordered_set& o) {
+    if (this == &o) return *this;
+    clear();
+    for (node* n = o.head_; n; n = n->succ) insert_new(n->key);
+    return *this;
+  }
+  unordered_set& operator=(unordered_set&& o) {
+    if (this == &o) return *this;
+    clear();
+    if (buckets_) delete[] buckets_;
+    buckets_ = o.buckets_; nbuckets_ = o.nbuckets_; size_ = o.size_;
+    head_ = o.head_; tail_ = o.tail_;
+    o.buckets_ = 0; o.nbuckets_ = 0; o.size_ = 0; o.head_ = 0; o.tail_ = 0;
+    return *this;
+  }
+
+  iterator begin() { return iterator(head_); }
+  iterator end() { return iterator(0); }
+  size_type size() const { return size_; }
+  bool empty() const { return size_ == 0; }
+
+  pair<iterator, bool> insert(const value_type& k) {
+    node* n = find_node(k);
+    if (n) return pair<iterator, bool>(iterator(n), false);
+    return pair<iterator, bool>(iterator(insert_new(k)), true);
+  }
+
+  iterator find(const value_type& k) const { return iterator(find_node(k)); }
+  size_type count(const value_type& k) const { return find_node(k) ? 1 : 0; }
+
+  size_type erase(const value_type& k) {
+    node* n = find_node(k);
+    if (!n) return 0;
+    unlink(n);
+    return 1;
+  }
+
+  iterator erase(iterator pos) {
+    node* nxt = pos.ptr()->succ;
+    unlink(pos.ptr());
+    return iterator(nxt);
+  }
+
+  void clear() {
+    node* n = head_;
+    while (n) { node* s = n->succ; delete n; n = s; }
+    head_ = 0; tail_ = 0; size_ = 0;
+    for (size_type i = 0; i < nbuckets_; i++) buckets_[i] = 0;
+  }
+
+  void reserve(size_type n) {
+    if (n > nbuckets_) rehash(n);
+  }
+
+ private:
+  node**    buckets_;
+  size_type nbuckets_;
+  size_type size_;
+  node*     head_;
+  node*     tail_;
+  Hash      hash_;
+  Equal     eq_;
+
+  size_type bucket_of(size_t h) const {
+    return nbuckets_ ? (size_type)(h % nbuckets_) : 0;
+  }
+
+  node* find_node(const value_type& k) const {
+    if (!nbuckets_) return 0;
+    size_t h = hash_(k);
+    for (node* n = buckets_[bucket_of(h)]; n; n = n->next) {
+      if (n->hash == h && eq_(n->key, k)) return n;
+    }
+    return 0;
+  }
+
+  void rehash(size_type n) {
+    node** fresh = new node*[n];
+    for (size_type i = 0; i < n; i++) fresh[i] = 0;
+    if (buckets_) delete[] buckets_;
+    buckets_ = fresh;
+    nbuckets_ = n;
+    for (node* x = head_; x; x = x->succ) {
+      size_type b = bucket_of(x->hash);
+      x->next = buckets_[b];
+      buckets_[b] = x;
+    }
+  }
+
+  node* insert_new(const value_type& k) {
+    if (size_ + 1 > nbuckets_) rehash(nbuckets_ ? nbuckets_ * 2 : 16);
+    node* n = new node();
+    n->key = k;
+    n->hash = hash_(k);
+    size_type b = bucket_of(n->hash);
+    n->next = buckets_[b];
+    buckets_[b] = n;
+    n->prev = tail_;
+    n->succ = 0;
+    if (tail_) tail_->succ = n; else head_ = n;
+    tail_ = n;
+    size_++;
+    return n;
+  }
+
+  void unlink(node* n) {
+    size_type b = bucket_of(n->hash);
+    if (buckets_[b] == n) buckets_[b] = n->next;
+    else {
+      for (node* x = buckets_[b]; x; x = x->next) {
+        if (x->next == n) { x->next = n->next; break; }
+      }
+    }
+    if (n->prev) n->prev->succ = n->succ; else head_ = n->succ;
+    if (n->succ) n->succ->prev = n->prev; else tail_ = n->prev;
+    delete n;
+    size_--;
+  }
+};
+
+}  // namespace std
+
+#endif

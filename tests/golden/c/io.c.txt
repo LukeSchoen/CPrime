@@ -1,0 +1,6 @@
+exit: 3
+--- output ---
+io
+int=42 char=Z str=text
+float=1.500000 double=2.25
+1 2 3 4 5

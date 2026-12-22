@@ -1,0 +1,206 @@
+// pmini's shipped <thread> - written from scratch, kernel32 only (CreateThread,
+// WaitForSingleObject, CloseHandle, GetCurrentThreadId, Sleep,
+// GetActiveProcessorCount), so the link set stays `-nostdlib -lkernel32`.
+//
+// The bound-argument closure is the one place this header has to make a cut.
+// The standard library stores the callable and its arguments in a `tuple` and
+// invokes them through an `index_sequence`; pmini ships neither.  A *member pack*
+// (`A... a;`) is not valid C++ in either compiler (probe `build/th1.cpp`: cpc
+// answers "field not found: a"), and unpacking a pack member is not expressible
+// without it, so the closure is *arity-specialized*: zero, one and two bound
+// arguments, plus the member-function-pointer form (`thread(&C::f, obj, args)`).
+// Calls outside that set are a compile error rather than a wrong thread.
+#ifndef PMINI_THREAD
+#define PMINI_THREAD
+
+#include <cstddef>
+#include <cstdint>
+#include <chrono>
+
+extern "C" unsigned long long CreateThread(void*, unsigned long long,
+                                           unsigned long (*)(void*), void*,
+                                           unsigned long, unsigned long*);
+extern "C" unsigned long long WaitForSingleObject(void*, unsigned long);
+extern "C" int  CloseHandle(void*);
+extern "C" unsigned long GetCurrentThreadId(void);
+extern "C" void Sleep(unsigned long);
+extern "C" unsigned long GetActiveProcessorCount(unsigned short);
+
+namespace std {
+
+namespace this_thread {
+unsigned long long get_id();
+void sleep_for(const chrono::microseconds& d);
+void yield();
+}  // namespace this_thread
+
+namespace __pm_thr {
+
+template <class F> struct Job0 {
+  F f;
+  explicit Job0(F fn) : f(fn) {}
+  unsigned long run() { f(); return 0; }
+  static unsigned long entry(void* p) { return ((Job0*)p)->run(); }
+};
+
+template <class F, class A1> struct Job1 {
+  F f;
+  A1 a1;
+  Job1(F fn, A1 x1) : f(fn), a1(x1) {}
+  unsigned long run() { f(a1); return 0; }
+  static unsigned long entry(void* p) { return ((Job1*)p)->run(); }
+};
+
+template <class F, class A1, class A2> struct Job2 {
+  F f;
+  A1 a1;
+  A2 a2;
+  Job2(F fn, A1 x1, A2 x2) : f(fn), a1(x1), a2(x2) {}
+  unsigned long run() { f(a1, a2); return 0; }
+  static unsigned long entry(void* p) { return ((Job2*)p)->run(); }
+};
+
+template <class F, class A1, class A2, class A3> struct Job3 {
+  F f;
+  A1 a1;
+  A2 a2;
+  A3 a3;
+  Job3(F fn, A1 x1, A2 x2, A3 x3) : f(fn), a1(x1), a2(x2), a3(x3) {}
+  unsigned long run() { f(a1, a2, a3); return 0; }
+  static unsigned long entry(void* p) { return ((Job3*)p)->run(); }
+};
+
+// `thread(&C::f, obj, args...)`: the callable is a member function pointer and
+// the object follows it, which is the `std::invoke` shape the standard defines
+// for it.
+template <class R, class C, class A1> struct JobM1 {
+  R (C::*pm)(A1);
+  C* obj;
+  A1 a1;
+  JobM1(R (C::*f)(A1), C* o, A1 x1) : pm(f), obj(o), a1(x1) {}
+  unsigned long run() { (obj->*pm)(a1); return 0; }
+  static unsigned long entry(void* p) { return ((JobM1*)p)->run(); }
+};
+
+template <class R, class C> struct JobM0 {
+  R (C::*pm)();
+  C* obj;
+  JobM0(R (C::*f)(), C* o) : pm(f), obj(o) {}
+  unsigned long run() { (obj->*pm)(); return 0; }
+  static unsigned long entry(void* p) { return ((JobM0*)p)->run(); }
+};
+
+}  // namespace __pm_thr
+
+class thread {
+ public:
+  class id {
+   public:
+    id() : v_(0) {}
+    explicit id(unsigned long long v) : v_(v) {}
+    unsigned long long value() const { return v_; }
+    bool operator==(const id& o) const { return v_ == o.v_; }
+    bool operator!=(const id& o) const { return v_ != o.v_; }
+    bool operator<(const id& o) const { return v_ < o.v_; }
+   private:
+    unsigned long long v_;
+  };
+
+  thread() : h_(0), id_(), running_(0) {}
+
+  template <class F>
+  explicit thread(F f) : h_(0), id_(), running_(0) {
+    __pm_thr::Job0<F>* j = new __pm_thr::Job0<F>(f);
+    start(&__pm_thr::Job0<F>::entry, (void*)j);
+  }
+
+  template <class F, class A1>
+  thread(F f, A1 a1) : h_(0), id_(), running_(0) {
+    __pm_thr::Job1<F, A1>* j = new __pm_thr::Job1<F, A1>(f, a1);
+    start(&__pm_thr::Job1<F, A1>::entry, (void*)j);
+  }
+
+  template <class F, class A1, class A2>
+  thread(F f, A1 a1, A2 a2) : h_(0), id_(), running_(0) {
+    __pm_thr::Job2<F, A1, A2>* j = new __pm_thr::Job2<F, A1, A2>(f, a1, a2);
+    start(&__pm_thr::Job2<F, A1, A2>::entry, (void*)j);
+  }
+
+  template <class F, class A1, class A2, class A3>
+  thread(F f, A1 a1, A2 a2, A3 a3) : h_(0), id_(), running_(0) {
+    __pm_thr::Job3<F, A1, A2, A3>* j =
+        new __pm_thr::Job3<F, A1, A2, A3>(f, a1, a2, a3);
+    start(&__pm_thr::Job3<F, A1, A2, A3>::entry, (void*)j);
+  }
+
+  template <class R, class C>
+  thread(R (C::*pm)(), C* obj) : h_(0), id_(), running_(0) {
+    __pm_thr::JobM0<R, C>* j = new __pm_thr::JobM0<R, C>(pm, obj);
+    start(&__pm_thr::JobM0<R, C>::entry, (void*)j);
+  }
+
+  template <class R, class C, class A1>
+  thread(R (C::*pm)(A1), C* obj, A1 a1) : h_(0), id_(), running_(0) {
+    __pm_thr::JobM1<R, C, A1>* j = new __pm_thr::JobM1<R, C, A1>(pm, obj, a1);
+    start(&__pm_thr::JobM1<R, C, A1>::entry, (void*)j);
+  }
+
+  ~thread() {}
+
+  bool joinable() const { return running_ != 0; }
+
+  void join() {
+    if (!h_) return;
+    WaitForSingleObject(h_, 0xFFFFFFFFu);
+    CloseHandle(h_);
+    h_ = 0;
+    running_ = 0;
+  }
+
+  void detach() {
+    if (!h_) return;
+    CloseHandle(h_);
+    h_ = 0;
+    running_ = 0;
+  }
+
+  id get_id() const { return id_; }
+
+  static unsigned int hardware_concurrency() {
+    return (unsigned int)GetActiveProcessorCount(0xFFFF);
+  }
+
+ private:
+  void start(unsigned long (*entry)(void*), void* job) {
+    unsigned long tid = 0;
+    unsigned long long h = CreateThread(0, 0, entry, job, 0, &tid);
+    h_ = (void*)h;
+    id_ = id((unsigned long long)tid);
+    running_ = h ? 1 : 0;
+  }
+
+  void* h_;
+  id id_;
+  int running_;
+};
+
+namespace this_thread {
+
+inline unsigned long long get_id() { return (unsigned long long)GetCurrentThreadId(); }
+
+inline void sleep_for(const chrono::microseconds& d) {
+  long long us = (long long)d.count();
+  if (us <= 0) return;
+  // `Sleep` takes milliseconds and rounds *up*, which is what the standard asks
+  // of a sleep_for: it may sleep longer, never less.
+  unsigned long ms = (unsigned long)((us + 999) / 1000);
+  Sleep(ms ? ms : 1);
+}
+
+inline void yield() { Sleep(0); }
+
+}  // namespace this_thread
+
+}  // namespace std
+
+#endif
