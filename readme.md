@@ -72,18 +72,29 @@ build\run.exe -Gate size
 powershell -File tools\cppcensus.ps1 -Filter 'test_atomic*'
 ```
 
-The assembly surface is byte-exact text and round-trips through pmini:
+The assembly surface has two explicit output modes and round-trips through
+pmini:
 
 ```text
 build\pmini.exe -S -o build\unit.s tests\asm\roundtrip.cpp
 build\pmini.exe -c -o build\unit.obj build\unit.s
 build\pmini.exe build\unit.obj -o build\unit.exe
+build\pmini.exe -Sbytes -o build\bytes.s tests\asm\roundtrip.cpp
 build\pmini.exe tests\asm\hello.s -o build\hello.exe
+build\pmini.exe tests\asm\mixed_main.cpp tests\asm\mixed_add.s -o build\mixed.exe
+build\pmini.exe tests\asm\macros_main.cpp tests\asm\macros.S -o build\macros.exe
 ```
 
-`-S` / `-Sbytes` emit sections, symbols, `.byte` data, and symbolic
-relocations. `.s` and `.asm` inputs assemble through the same module model.
-Instruction-mnemonic assembly is a separate front end and is not built yet.
+`-S` records mnemonics directly in the x64 instruction-emission path and emits
+AT&T/GAS text; the recorder is disabled for ordinary compilation. `-Sbytes`
+emits the byte-exact section/relocation vocabulary used to verify exact round
+trips. The built-in x86-64 assembler handles GPR, scalar/x87/SSE/MMX operands,
+prefixes, branch relaxation, RIP-relative addressing, labels and expressions,
+and the directives used by real assembly sources. `.s`/`.asm` are raw
+assembly, while `.S` runs through pmini's preprocessor for macros,
+conditionals, and includes. The driver compiles C/C++ and assembly inputs as
+separate modules and links them together; GNU inline and file-scope asm use the
+same assembler.
 
 `-Record` deliberately replaces a golden and is not part of normal testing.
 

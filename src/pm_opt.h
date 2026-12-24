@@ -2409,7 +2409,7 @@ static int pm_opt_find_exact(const PmOptIns* ins, u32 n, u32 off) {
 }
 
 static int pm_opt_try_inline(PmObj* o, u32 sym) {
-  if (!o || !o->inline_cache) return 0;
+  if (!o || !o->inline_cache || pm_rec_on) return 0;
   PmOptInlineCache* c = (PmOptInlineCache*)o->inline_cache;
   PmOptInlineFn* fn = 0;
   for (PmOptInlineFn* q = c->bucket[sym & 1023]; q; q = q->next) {

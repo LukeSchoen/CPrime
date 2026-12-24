@@ -1,8 +1,9 @@
-# A minimal hand-written Windows x64 program in pmini assembly text:
+# A minimal hand-written Windows x64 program in AT&T/GAS assembly text:
 # `main` returns 42, which the synthesized startup passes to ExitProcess.
 .text
 .globl main
 .type main,@function
 main:
-  .byte 0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3
-.size main, 6
+  movl $42, %eax
+  ret
+.size main, .-main

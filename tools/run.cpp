@@ -894,42 +894,91 @@ static int gate_cpp(int record) {
   return behaviour_gate("tests/cpp", "tests/golden/cpp", "build/g3-cpp.txt", record);
 }
 
-// --- G2.5: assembly text export and assembly input --------------------------
+// The raw bytes of corresponding COFF sections.  -Sbytes promises byte-exact
+// section round-tripping; symbol-table order may differ because the text
+// vocabulary declares only defined labels, so the comparison is over the
+// payload each object ultimately links.
+static int coff_sections_equal(cstr ap, cstr bp) {
+  PmBytes a, b;
+  if (!pm_read_file(ap, &a) || !pm_read_file(bp, &b)) return 0;
+  int ok = 0;
+  if (a.len >= 20 && b.len >= 20) {
+    u32 na = (u32)a.data[2] | ((u32)a.data[3] << 8);
+    u32 nb = (u32)b.data[2] | ((u32)b.data[3] << 8);
+    ok = na == nb && a.len >= 20 + (u64)na * 40
+         && b.len >= 20 + (u64)nb * 40;
+    for (u32 i = 0; ok && i < na; i++) {
+      u64 oa = 20 + (u64)i * 40;
+      u64 ob = oa;
+      u32 sa = (u32)a.data[oa + 16] | ((u32)a.data[oa + 17] << 8)
+               | ((u32)a.data[oa + 18] << 16) | ((u32)a.data[oa + 19] << 24);
+      u32 sb = (u32)b.data[ob + 16] | ((u32)b.data[ob + 17] << 8)
+               | ((u32)b.data[ob + 18] << 16) | ((u32)b.data[ob + 19] << 24);
+      u32 pa = (u32)a.data[oa + 20] | ((u32)a.data[oa + 21] << 8)
+               | ((u32)a.data[oa + 22] << 16) | ((u32)a.data[oa + 23] << 24);
+      u32 pb = (u32)b.data[ob + 20] | ((u32)b.data[ob + 21] << 8)
+               | ((u32)b.data[ob + 22] << 16) | ((u32)b.data[ob + 23] << 24);
+      int names_same = 1;
+      for (u32 q = 0; q < 8; q++)
+        if (a.data[oa + q] != b.data[ob + q]) names_same = 0;
+      if (sa != sb || !names_same) {
+        ok = 0;
+        break;
+      }
+      if (!sa) continue;
+      if ((u64)pa + sa > a.len || (u64)pb + sb > b.len) { ok = 0; break; }
+      for (u32 k = 0; k < sa; k++)
+        if (a.data[pa + k] != b.data[pb + k]) { ok = 0; break; }
+    }
+  }
+  VirtualFree(a.data, 0, PM_MEM_RELEASE);
+  VirtualFree(b.data, 0, PM_MEM_RELEASE);
+  return ok;
+}
+
+// --- G2.5: mnemonic export, assembler, preprocessing, and inline assembly ---
 //
-// One path compiles C++ to text assembly, reassembles that text to a COFF
-// object, links the object, and runs it.  A second path feeds hand-written
-// assembly straight to the linker.  Both are the same module model the normal
-// compiler uses, so relocations and symbols survive the text boundary.
+// The gate exercises both assembly vocabularies and both consumers of the
+// assembler: files and inline/global asm inside C++.  Every emitted program is
+// linked and run, and -Sbytes is checked against the direct object at section
+// granularity.
 static int gate_asm(void) {
   handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
                               PM_PAGE_READWRITE);
   Text t;
-  text_init(&t, mem, 1 << 17);
-  text_line(&t, "gate: G2.5 assembly text export and assembly input");
+  text_init(&t, mem, 1 << 18);
+  text_line(&t, "gate: G2.5 mnemonic -S, assembler, preprocessing, inline asm, mixed linking");
   pm_mkdir("build");
-  DeleteFileA("build/asm-roundtrip.s");
-  DeleteFileA("build/asm-roundtrip.obj");
-  DeleteFileA("build/asm-roundtrip.exe");
-  DeleteFileA("build/asm-hello.exe");
+  static const cstr clean[] = {
+    "build/asm-roundtrip.s", "build/asm-roundtrip.obj", "build/asm-roundtrip.exe",
+    "build/asm-shapes.s", "build/asm-shapes.obj", "build/asm-shapes.exe",
+    "build/asm-bytes.s", "build/asm-bytes.obj", "build/asm-byte-direct.obj",
+    "build/asm-hello.exe", "build/asm-features.exe", "build/asm-mixed.exe",
+    "build/asm-macros.exe", "build/asm-inline.exe", "build/asm-inline.s",
+    "build/asm-inline.obj", "build/asm-inline.rt.exe",
+    "build/asm-global.exe", "build/asm-bswap.exe"
+  };
+  for (u32 i = 0; i < sizeof(clean) / sizeof(clean[0]); i++)
+    DeleteFileA(clean[i]);
 
-  int emitted = 0, assembled = 0, linked = 0;
+  int emitted = 0, assembled = 0, linked = 0, ran = 0, text_ok = 0;
   PmProc p;
   if (pm_spawn("build/pmini.exe -S -o build/asm-roundtrip.s tests/asm/roundtrip.cpp", &p)) {
     emitted = p.exit == 0 && pm_file_exists("build/asm-roundtrip.s");
     pm_proc_free(&p);
   }
   PmBytes asm_text;
-  int text_ok = 0;
   if (pm_read_file("build/asm-roundtrip.s", &asm_text)) {
     text_ok = pm_contains(asm_text.data, asm_text.len, ".globl main")
-              && pm_contains(asm_text.data, asm_text.len, ".byte")
-              && pm_contains(asm_text.data, asm_text.len, ".long");
+              && pm_contains(asm_text.data, asm_text.len, "pushq %r15")
+              && pm_contains(asm_text.data, asm_text.len, "movq ")
+              && pm_contains(asm_text.data, asm_text.len, "call ");
     VirtualFree(asm_text.data, 0, PM_MEM_RELEASE);
   }
-  text_line(&t, emitted ? "C++ -> assembly text: yes" : "C++ -> assembly text: FAIL");
-  text_line(&t, text_ok ? "assembly carries symbols, bytes, and relocations: yes"
-                        : "assembly carries symbols, bytes, and relocations: FAIL");
+  text_line(&t, emitted ? "-S wrote mnemonic text: yes" : "-S wrote mnemonic text: FAIL");
+  text_line(&t, text_ok ? "-S contains labels and mnemonics: yes"
+                        : "-S contains labels and mnemonics: FAIL");
 
   if (emitted) {
     if (pm_spawn("build/pmini.exe -c -o build/asm-roundtrip.obj build/asm-roundtrip.s", &p)) {
@@ -937,23 +986,76 @@ static int gate_asm(void) {
       pm_proc_free(&p);
     }
   }
-  text_line(&t, assembled ? "assembly -> object: yes" : "assembly -> object: FAIL");
+  text_line(&t, assembled ? "mnemonic text -> object: yes" : "mnemonic text -> object: FAIL");
   if (assembled) {
     if (pm_spawn("build/pmini.exe build/asm-roundtrip.obj -o build/asm-roundtrip.exe", &p)) {
       linked = p.exit == 0 && pm_file_exists("build/asm-roundtrip.exe");
       pm_proc_free(&p);
     }
   }
-  text_line(&t, linked ? "object -> executable: yes" : "object -> executable: FAIL");
-
-  int ran = 0;
   if (linked) {
     if (pm_spawn("build/asm-roundtrip.exe", &p)) {
       ran = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
       pm_proc_free(&p);
     }
   }
-  text_line(&t, ran ? "round-tripped program ran: asm 37" : "round-tripped program: FAIL");
+  text_line(&t, ran ? "-S round trip ran: asm 37" : "-S round trip: FAIL");
+
+  int shapes = 0;
+  if (pm_spawn("build/pmini.exe -S -o build/asm-shapes.s tests/asm/roundtrip_shapes.cpp", &p)) {
+    shapes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  int shape_mnemonics = 0;
+  if (shapes) {
+    PmBytes st;
+    if (pm_read_file("build/asm-shapes.s", &st)) {
+      shape_mnemonics =
+          pm_contains(st.data, st.len, "addsd ")
+          && pm_contains(st.data, st.len, "idivq ")
+          && pm_contains(st.data, st.len, "shrq ")
+          && pm_contains(st.data, st.len, "rep stosq")
+          && pm_contains(st.data, st.len, "lock cmpxchg")
+          && pm_contains(st.data, st.len, "paddd ")
+          && pm_contains(st.data, st.len, "packuswb ")
+          && pm_contains(st.data, st.len, "ucomisd ");
+      VirtualFree(st.data, 0, PM_MEM_RELEASE);
+    }
+    shapes = shape_mnemonics;
+  }
+  if (shapes && pm_spawn("build/pmini.exe -c -o build/asm-shapes.obj build/asm-shapes.s", &p)) {
+    shapes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (shapes && pm_spawn("build/pmini.exe build/asm-shapes.obj -o build/asm-shapes.exe", &p)) {
+    shapes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (shapes && pm_spawn("build/asm-shapes.exe", &p)) {
+    shapes = p.exit == 0 && pm_contains(p.out, p.out_len, "asm shapes 42");
+    pm_proc_free(&p);
+  }
+  text_line(&t, shapes && shape_mnemonics
+                    ? "-S wide emitter-shape round trip: asm shapes 42"
+                    : "-S wide emitter-shape round trip: FAIL");
+
+  int bytes_direct = 0, bytes_exact = 0, bytes_asm = 0;
+  if (pm_spawn("build/pmini.exe -c -o build/asm-byte-direct.obj tests/asm/roundtrip.cpp", &p)) {
+    bytes_direct = p.exit == 0 && pm_file_exists("build/asm-byte-direct.obj");
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe -Sbytes -o build/asm-bytes.s tests/asm/roundtrip.cpp", &p)) {
+    bytes_exact = p.exit == 0 && pm_file_exists("build/asm-bytes.s");
+    pm_proc_free(&p);
+  }
+  if (bytes_exact && pm_spawn("build/pmini.exe -c -o build/asm-bytes.obj build/asm-bytes.s", &p)) {
+    bytes_asm = p.exit == 0 && pm_file_exists("build/asm-bytes.obj");
+    pm_proc_free(&p);
+  }
+  bytes_exact = bytes_direct && bytes_exact && bytes_asm
+                && coff_sections_equal("build/asm-byte-direct.obj",
+                                       "build/asm-bytes.obj");
+  text_line(&t, bytes_exact ? "-Sbytes section bytes: exact" : "-Sbytes section bytes: FAIL");
 
   int hand = 0, hand_exit = 0;
   if (pm_spawn("build/pmini.exe tests/asm/hello.s -o build/asm-hello.exe", &p)) {
@@ -964,12 +1066,96 @@ static int gate_asm(void) {
     hand_exit = p.exit;
     pm_proc_free(&p);
   }
-  text_line(&t, hand ? "hand-written assembly -> executable: yes"
-                     : "hand-written assembly -> executable: FAIL");
-  text_line(&t, hand && hand_exit == 42 ? "hand-written program returned 42: yes"
-                                        : "hand-written program returned 42: FAIL");
+  hand = hand && hand_exit == 42;
+  text_line(&t, hand ? "mnemonic .s links and returns 42: yes"
+                     : "mnemonic .s links and returns 42: FAIL");
 
-  int pass = emitted && text_ok && assembled && linked && ran && hand && hand_exit == 42;
+  int features = 0, mixed = 0, macros = 0, inline_ok = 0, inline_rt = 0;
+  if (pm_spawn("build/pmini.exe tests/asm/features.s tests/asm/features_main.cpp -o build/asm-features.exe", &p)) {
+    features = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (features && pm_spawn("build/asm-features.exe", &p)) {
+    features = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, features ? "assembler directives, expressions, FP/MMX/SSE, prefixes: pass"
+                         : "assembler directives, expressions, FP/MMX/SSE, prefixes: FAIL");
+
+  if (pm_spawn("build/pmini.exe tests/asm/mixed_main.cpp tests/asm/mixed_add.s -o build/asm-mixed.exe", &p)) {
+    mixed = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (mixed && pm_spawn("build/asm-mixed.exe", &p)) {
+    mixed = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, mixed ? "mixed C++/.s module link and run: yes"
+                      : "mixed C++/.s module link and run: FAIL");
+
+  if (pm_spawn("build/pmini.exe tests/asm/macros_main.cpp tests/asm/macros.S -o build/asm-macros.exe", &p)) {
+    macros = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (macros && pm_spawn("build/asm-macros.exe", &p)) {
+    macros = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, macros ? ".S macros, conditionals, and include: yes"
+                       : ".S macros, conditionals, and include: FAIL");
+
+  if (pm_spawn("build/pmini.exe tests/asm/inline.cpp -o build/asm-inline.exe", &p)) {
+    inline_ok = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (inline_ok && pm_spawn("build/asm-inline.exe", &p)) {
+    inline_ok = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (inline_ok && pm_spawn("build/pmini.exe -S -o build/asm-inline.s tests/asm/inline.cpp", &p)) {
+    inline_rt = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (inline_rt && pm_spawn("build/pmini.exe -c -o build/asm-inline.obj build/asm-inline.s", &p)) {
+    inline_rt = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (inline_rt && pm_spawn("build/pmini.exe build/asm-inline.obj -o build/asm-inline.rt.exe", &p)) {
+    inline_rt = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (inline_rt && pm_spawn("build/asm-inline.rt.exe", &p)) {
+    inline_rt = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, inline_ok && inline_rt ? "general inline asm and -S round trip: yes"
+                                       : "general inline asm and -S round trip: FAIL");
+
+  int global_asm = 0, bswap_inline = 0;
+  if (pm_spawn("build/pmini.exe tests/asm/global_asm.cpp -o build/asm-global.exe", &p)) {
+    global_asm = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (global_asm && pm_spawn("build/asm-global.exe", &p)) {
+    global_asm = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe tests/cl/gnu_asm_bswap.cpp -o build/asm-bswap.exe", &p)) {
+    bswap_inline = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (bswap_inline && pm_spawn("build/asm-bswap.exe", &p)) {
+    bswap_inline = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, global_asm ? "file-scope asm definition links: yes"
+                           : "file-scope asm definition links: FAIL");
+  text_line(&t, bswap_inline ? "GNU byte-swap inline regressions: yes"
+                             : "GNU byte-swap inline regressions: FAIL");
+
+  int pass = emitted && text_ok && assembled && linked && ran && shapes
+             && bytes_exact && hand && features && mixed && macros
+             && inline_ok && inline_rt && global_asm && bswap_inline;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g2-asm.txt", t.p, t.n);
   pm_write(o, t.p, t.n);

@@ -3064,7 +3064,11 @@ static void pm_vla_reserve(PmP* p, PmSym* y, PmType* ty, int zero) {
   x_sub_rr(b, X_DX, X_AX);
   x_cmp_rr(b, X_CX, X_DX);
   x_jcc_label(p->obj, p->fn, XC_B, done);   // below the block's base: done
-  pm_emit_byte(b, 0x80); pm_emit_byte(b, 0x39); pm_emit_byte(b, 0x00);  // cmp byte [rcx], 0
+  {
+    u64 at = b->n;
+    pm_emit_byte(b, 0x80); pm_emit_byte(b, 0x39); pm_emit_byte(b, 0x00);
+    x_rec_mi(b, at, "cmp", 1, X_CX, 0, 0);
+  }
   x_sub_ri(b, X_CX, PM_PROBE_PAGE);
   x_jmp_label(p->obj, p->fn, loop);
   x_bind(p->obj, p->fn, done);
@@ -3078,9 +3082,21 @@ static void pm_vla_reserve(PmP* p, PmSym* y, PmType* ty, int zero) {
     // leaves `values[1]` and `values[2]` zero, so the block is cleared first.
     x_mov_rm(b, X_DI, X_LOC, (i32)(-y->offset));
     x_mov_rm(b, X_CX, X_LOC, (i32)(-sz->offset));
-    pm_emit_byte(b, 0x48); pm_emit_byte(b, 0xC1); pm_emit_byte(b, 0xE9); pm_emit_byte(b, 0x03);
-    x_xor_rr32(b, X_AX, X_AX);                                            // shr rcx, 3
-    pm_emit_byte(b, 0xF3); pm_emit_byte(b, 0x48); pm_emit_byte(b, 0xAB);  // rep stosq
+    {
+      u64 at = b->n;
+      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0xC1); pm_emit_byte(b, 0xE9);
+      pm_emit_byte(b, 0x03);
+      if (pm_rec_on) {
+        PmRTxt t; pm_rt_init(&t);
+        pm_rt_puts(&t, "shrq $3, %rcx"); x_rec_finish(b, at, &t);
+      }
+    }
+    x_xor_rr32(b, X_AX, X_AX);
+    {
+      u64 at = b->n;
+      pm_emit_byte(b, 0xF3); pm_emit_byte(b, 0x48); pm_emit_byte(b, 0xAB);
+      x_rec_text(b, at, "rep stosq");
+    }
   }
 }
 
@@ -3126,7 +3142,11 @@ static int gen_alloca_builtin(PmP* p, PmVal* v) {
   x_sub_rr(b, X_DX, X_AX);
   x_cmp_rr(b, X_CX, X_DX);
   x_jcc_label(p->obj, p->fn, XC_B, done);
-  pm_emit_byte(b, 0x80); pm_emit_byte(b, 0x39); pm_emit_byte(b, 0x00);
+  {
+    u64 at = b->n;
+    pm_emit_byte(b, 0x80); pm_emit_byte(b, 0x39); pm_emit_byte(b, 0x00);
+    x_rec_mi(b, at, "cmp", 1, X_CX, 0, 0);
+  }
   x_sub_ri(b, X_CX, PM_PROBE_PAGE);
   x_jmp_label(p->obj, p->fn, loop);
   x_bind(p->obj, p->fn, done);
@@ -3453,6 +3473,8 @@ static i64 pm_noexcept_operand(PmP* p) {
   PmBuf* tb = tbuf(p);
   u64 save_n = tb->n;
   u32 save_rel = p->obj->nrel;
+  u32 save_rec = pm_rec_mark_n();
+  u64 save_rec_fn = pm_rec_mark_fn();
   u32 save_temp = p->temp_depth;
   u32 save_nt = p->ntemps;
   u32 save_nc = p->ncleanups;
@@ -3502,6 +3524,7 @@ static i64 pm_noexcept_operand(PmP* p) {
   int threw = p->ne_throwing;
   tb->n = save_n;
   p->obj->nrel = save_rel;
+  pm_rec_restore(save_rec, save_rec_fn);
   p->temp_depth = save_temp;
   p->ntemps = save_nt;
   p->ncleanups = save_nc;
@@ -16647,21 +16670,11 @@ static u32 eh_slot_offset(PmP* p, u32 sym) {
 }
 
 static void eh_push_gpr(PmBuf* b, int reg) {
-  if (reg >= X_8) {
-    pm_emit_byte(b, 0x41);
-    pm_emit_byte(b, (u8)(0x50 + reg - X_8));
-  } else {
-    pm_emit_byte(b, (u8)(0x50 + reg));
-  }
+  x_push(b, reg);
 }
 
 static void eh_pop_gpr(PmBuf* b, int reg) {
-  if (reg >= X_8) {
-    pm_emit_byte(b, 0x41);
-    pm_emit_byte(b, (u8)(0x58 + reg - X_8));
-  } else {
-    pm_emit_byte(b, (u8)(0x58 + reg));
-  }
+  x_pop(b, reg);
 }
 
 // The EH runtime keeps one 64-byte context for each thread.  Address it
@@ -16673,7 +16686,14 @@ static void eh_context_r10(PmP* p) {
   static const u8 teb[] = {
     0x65, 0x4C, 0x8B, 0x14, 0x25, 0x30, 0x00, 0x00, 0x00
   }; // mov r10, qword ptr gs:[0x30]
+  u64 at = b->n;
   for (u32 i = 0; i < sizeof(teb); i++) pm_emit_byte(b, teb[i]);
+  if (pm_rec_on) {
+    PmRTxt t;
+    pm_rt_init(&t);
+    pm_rt_puts(&t, "movq %gs:0x30, %r10");
+    x_rec_finish(b, at, &t);
+  }
   x_mov_rm_sym32(p->obj, X_11, p->eh_tls_sym, 0);
   // TlsAlloc/TlsSetValue use the 64-entry TlsSlots array in the TEB (0x1480),
   // not NT_TIB's static-ThreadLocalStoragePointer (0x58).  pmini allocates its
@@ -16681,7 +16701,14 @@ static void eh_context_r10(PmP* p) {
   static const u8 load[] = {
     0x4F, 0x8B, 0x94, 0xDA, 0x80, 0x14, 0x00, 0x00
   }; // mov r10, qword ptr [r10 + r11*8 + 0x1480]
+  at = b->n;
   for (u32 i = 0; i < sizeof(load); i++) pm_emit_byte(b, load[i]);
+  if (pm_rec_on) {
+    PmRTxt t;
+    pm_rt_init(&t);
+    pm_rt_puts(&t, "movq 0x1480(%r10,%r11,8), %r10");
+    x_rec_finish(b, at, &t);
+  }
 }
 
 // The first EH frame on a thread allocates its 72-byte context.  After that,
@@ -18467,6 +18494,8 @@ static PmType* pm_probe_expr_type(PmP* p) {
   PmBuf* tb = tbuf(p);
   u64 save_n = tb->n;
   u32 save_rel = p->obj->nrel;
+  u32 save_rec = pm_rec_mark_n();
+  u64 save_rec_fn = pm_rec_mark_fn();
   u32 save_temp = p->temp_depth;
   u32 save_nt = p->ntemps;
   u32 save_nc = p->ncleanups;
@@ -18485,6 +18514,7 @@ static PmType* pm_probe_expr_type(PmP* p) {
   PmType* t = p->failed ? 0 : v.type;
   tb->n = save_n;
   p->obj->nrel = save_rel;
+  pm_rec_restore(save_rec, save_rec_fn);
   p->temp_depth = save_temp;
   p->ntemps = save_nt;
   p->ncleanups = save_nc;
@@ -18605,7 +18635,11 @@ static PmType* pm_type_of_unevaluated_ex(PmP* p, int unary_only) {
   }
   PmObj* save_obj = p->obj;
   PmFnState* save_fn = p->fn;
+  PmRec* save_rec = pm_rec_active;
+  u32 save_rec_n = save_rec ? save_rec->n : 0;
+  u64 save_rec_fn = save_rec ? save_rec->next_fn : 0;
   if (!p->fn) {
+    pm_rec_active = 0;
     x_fn_init(scratch_fn, 0, p->c->arena);
     p->obj = scratch_obj;
     p->fn = scratch_fn;
@@ -18660,6 +18694,8 @@ static PmType* pm_type_of_unevaluated_ex(PmP* p, int unary_only) {
   p->fn->njumps = save_jmp;
   p->obj = save_obj;
   p->fn = save_fn;
+  pm_rec_active = save_rec;
+  if (save_rec) { save_rec->n = save_rec_n; save_rec->next_fn = save_rec_fn; }
   return t;
 }
 
@@ -19297,6 +19333,8 @@ static void pm_local_declaration_ex(PmP* p, int is_condition, PmSym** out_first)
       PmBuf* tb = tbuf(p);
       u64 save_n = tb->n;
       u32 save_rel = p->obj->nrel;
+      u32 save_rec = pm_rec_mark_n();
+      u64 save_rec_fn = pm_rec_mark_fn();
       u32 save_temp = p->temp_depth;
       u32 save_nt = p->ntemps;
       u32 save_nc = p->ncleanups;
@@ -19315,6 +19353,7 @@ static void pm_local_declaration_ex(PmP* p, int is_condition, PmSym** out_first)
       } else {
         tb->n = save_n;
         p->obj->nrel = save_rel;
+        pm_rec_restore(save_rec, save_rec_fn);
         p->temp_depth = save_temp;
         p->ntemps = save_nt;
         p->ncleanups = save_nc;
@@ -20654,33 +20693,246 @@ static void gen_stmt(PmP* p) {
   p->stmt_depth--;
 }
 
-// GNU extended asm is accepted where its meaning can be stated exactly as an
-// x86 value operation: the SDL endian helpers use three register-only byte
-// swaps to avoid compiler intrinsics on GCC.  Lower those instructions to the
-// same typed operation the fallback C++ branch performs.  This is deliberately
-// narrow: an unknown template, a non-tied input, or a width that the
-// instruction does not define is still a diagnostic rather than an ignored
-// asm statement.
-static int pm_asm_string_eq(const PmTok* t, cstr s) {
-  if (!t || t->kind != PM_TK_STRING) return 0;
-  u8 buf[64];
-  u64 n = 0;
-  if (!pm_string_bytes(t->text, t->len, buf, sizeof(buf), &n)) return 0;
-  u64 m = pm_len(s);
-  if (n != m || m >= sizeof(buf)) return 0;
-  for (u64 i = 0; i < n; i++) if (buf[i] != (u8)s[i]) return 0;
+// GNU extended asm.  A template is an assembler source fragment; constraints
+// choose registers (or memory addresses), substitutions name the chosen
+// operands, and clobbers keep the allocator away from registers the template
+// destroys.  The assembler below parses the expanded fragment, so this path is
+// the same instruction implementation that consumes `.s` and `.S` files.
+
+typedef struct PmInlineOp {
+  u8      out, rw, early, mem, imm, match, fixed, is_xmm, width, valid;
+  int     fixed_reg;
+  int     reg;
+  i64     imm_val;
+  u32     slot;
+  PmType* type;
+  cstr    name;
+} PmInlineOp;
+
+typedef struct PmInlineClob {
+  u8  cls;
+  u8  reg;
+  u8  used;
+} PmInlineClob;
+
+static void pm_inline_fail(PmP* p, u32 mark, cstr msg) {
+  while (p->temp_depth > mark) pm_temp_pop(p);
+  pm_perr(p, msg);
+}
+
+static int pm_inline_strings(PmP* p, PmBuf* out) {
+  u32 got = 0;
+  while (tk(p)->kind == PM_TK_STRING) {
+    const PmTok* t = tk(p);
+    u64 cap = (u64)t->len + 1;
+    u8* tmp = (u8*)pm_alloc(p->c->arena, cap, 1);
+    if (!tmp) return 0;
+    u64 n = 0;
+    if (!pm_string_bytes(t->text, t->len, tmp, cap, &n)) return 0;
+    for (u64 i = 0; i < n; i++) pm_emit_byte(out, tmp[i]);
+    got++;
+    tk_next(p);
+  }
+  return got && !out->overflow;
+}
+
+static int pm_inline_constraint(cstr s, PmInlineOp* op, int output) {
+  if (!s || !s[0]) return 0;
+  u64 i = 0;
+  if (s[i] == '=') { op->out = 1; i++; }
+  else if (s[i] == '+') { op->out = 1; op->rw = 1; i++; }
+  if (output && !op->out) return 0;
+  if (s[i] == '&') { op->early = 1; i++; }
+  if (!s[i]) return !output;
+  int has_r = 0, has_m = 0, has_i = 0, has_x = 0, has_fixed = 0;
+  for (; s[i] && s[i] != ','; i++) {
+    char c = s[i];
+    if (c >= '0' && c <= '9' && !output) {
+      op->match = (u8)(c - '0' + 1);
+      continue;
+    }
+    if (c == 'Q') {
+      has_fixed = 1;
+      op->fixed = 1;
+      op->fixed_reg = X_AX;
+    } else if (c == 'r' || c == 'q' || c == 'g') has_r = 1;
+    else if (c == 'm' || c == 'o' || c == 'V') has_m = 1;
+    else if (c == 'i' || c == 'n' || c == 'I' || c == 'J' ||
+             c == 'K' || c == 'L' || c == 'M' || c == 'N' ||
+             c == 'O' || c == 'e' || c == 'Z') has_i = 1;
+    else if (c == 'x' || c == 'v' || c == 'Y') has_x = 1;
+    else if (c == 'a' || c == 'b' || c == 'c' || c == 'd'
+             || c == 'S' || c == 'D') {
+      has_fixed = 1;
+      op->fixed = 1;
+      op->fixed_reg = c == 'a' ? X_AX : c == 'b' ? X_BX
+                     : c == 'c' ? X_CX : c == 'd' ? X_DX
+                     : c == 'S' ? X_SI : X_DI;
+    } else if (c == '!' || c == '*' || c == '%' || c == '?') {
+      // Modifier characters carry no extra allocation meaning here.
+    } else if (c == '+' || c == '=' || c == '&') {
+      // Handled at the start; repeated markers are harmless.
+    } else {
+      return 0;
+    }
+  }
+  if (op->match) return 1;
+  if (has_fixed) return 1;
+  if (has_x) { op->is_xmm = 1; return 1; }
+  if (has_r) return 1;
+  if (has_m) { op->mem = 1; return 1; }
+  if (has_i && !output) { op->imm = 1; return 1; }
+  return 0;
+}
+
+static int pm_inline_clobber(PmP* p, cstr s, PmInlineClob* cl, u32* ncl) {
+  if (pm_eq(s, "memory") || pm_eq(s, "cc") || pm_eq(s, "flags"))
+    return 1;
+  if (s[0] == '%') s++;
+  PmGasOp ro;
+  u64 z = 0;
+  while (z < sizeof(ro)) ((u8*)&ro)[z++] = 0;
+  if (!pmg_reg_name(s, &ro)) {
+    // `rax`.. spellings are accepted as well as `%rax`; `%` was stripped above.
+    return 0;
+  }
+  if (ro.cls != PMGC_GPR && ro.cls != PMGC_XMM) return 0;
+  if (ro.cls == PMGC_GPR && (ro.reg == X_SP || ro.reg == X_BP)) {
+    pm_perr(p, "inline assembly cannot clobber the stack or frame register");
+    return 0;
+  }
+  if (*ncl >= 24) return 0;
+  cl[*ncl].cls = ro.cls == PMGC_GPR ? PMGC_GPR : PMGC_XMM;
+  cl[*ncl].reg = (u8)ro.reg;
+  cl[*ncl].used = 1;
+  (*ncl)++;
   return 1;
 }
 
-static int pm_asm_output_constraint(const PmTok* t) {
-  if (!t || t->kind != PM_TK_STRING) return 0;
-  u8 buf[64];
+static int pm_inline_clobber_mask(PmInlineClob* cl, u32 ncl, int xmm) {
+  u32 m = 0;
+  for (u32 i = 0; i < ncl; i++)
+    if ((cl[i].cls == PMGC_XMM) == (xmm != 0)) m |= 1u << (cl[i].reg & 31);
+  return (int)m;
+}
+
+static int pm_inline_pool_pick(u32 used, u32 forbidden, int xmm) {
+  if (xmm) {
+    for (int r = 0; r < 6; r++)
+      if (!(used & (1u << r)) && !(forbidden & (1u << r))) return r;
+    return -1;
+  }
+  static const int pool[7] = { X_AX, X_CX, X_DX, X_8, X_9, X_10, X_11 };
+  for (u32 i = 0; i < 7; i++) {
+    int r = pool[i];
+    if (!(used & (1u << r)) && !(forbidden & (1u << r))) return r;
+  }
+  return -1;
+}
+
+static void pm_inline_reg_name(PmRTxt* t, PmInlineOp* op, char mod) {
+  if (op->mem) {
+    pm_rt_ch(t, '('); pm_rt_reg(t, op->reg, 8); pm_rt_ch(t, ')');
+    return;
+  }
+  if (op->imm) {
+    if (mod == 'c' || mod == 'P') pm_rt_i64(t, op->imm_val);
+    else { pm_rt_ch(t, '$'); pm_rt_i64(t, op->imm_val); }
+    return;
+  }
+  if (op->is_xmm) {
+    pm_rt_xmm(t, op->reg);
+    return;
+  }
+  if (mod == 'h') {
+    static const cstr hi[4] = { "%ah", "%ch", "%dh", "%bh" };
+    if (op->reg >= 0 && op->reg < 4) pm_rt_puts(t, hi[op->reg]);
+    else pm_rt_puts(t, "%ah");
+    return;
+  }
+  int w = op->width ? op->width : 8;
+  if (mod == 'q') w = 8;
+  else if (mod == 'k') w = 4;
+  else if (mod == 'w') w = 2;
+  else if (mod == 'b') w = 1;
+  pm_rt_reg(t, op->reg, w);
+}
+
+static void pm_inline_subst(PmP* p, PmBuf* out, cstr tmpl, PmInlineOp* op,
+                            u32 nout, u32 nops) {
+  (void)p;
   u64 n = 0;
-  if (!pm_string_bytes(t->text, t->len, buf, sizeof(buf), &n)) return 0;
-  return n && buf[0] == '=';
+  while (tmpl && tmpl[n]) n++;
+  for (u64 i = 0; i < n; i++) {
+    char c = tmpl[i];
+    if (c != '%') { pm_emit_byte(out, (u8)c); continue; }
+    if (i + 1 < n && tmpl[i + 1] == '%') {
+      pm_emit_byte(out, '%'); i++; continue;
+    }
+    u64 k = i + 1;
+    char mod = 0;
+    if (k < n && tmpl[k] >= 'a' && tmpl[k] <= 'z'
+        && k + 1 < n && ((tmpl[k + 1] >= '0' && tmpl[k + 1] <= '9')
+                         || tmpl[k + 1] == '[')) {
+      mod = tmpl[k++];
+    }
+    u32 idx = 0;
+    int have_idx = 0;
+    if (k < n && tmpl[k] == '[') {
+      u64 ne = k + 1;
+      while (ne < n && tmpl[ne] != ']') ne++;
+      if (ne < n) {
+        for (u32 qi = 0; qi < nops; qi++) {
+          if (op[qi].name && op[qi].valid
+              && pm_eq_n(op[qi].name, tmpl + k + 1, ne - k - 1)
+              && !op[qi].name[ne - k - 1]) {
+            idx = qi;
+            have_idx = 1;
+            break;
+          }
+        }
+        k = ne + 1;
+      }
+    } else if (k < n && tmpl[k] >= '0' && tmpl[k] <= '9') {
+      have_idx = 1;
+      while (k < n && tmpl[k] >= '0' && tmpl[k] <= '9') {
+        idx = idx * 10 + (u32)(tmpl[k] - '0');
+        k++;
+      }
+    } else {
+      // An ordinary AT&T register (`%rax`, `%cl`, `%xmm0`) is literal text.
+      pm_emit_byte(out, '%');
+      continue;
+    }
+    if (!have_idx || idx >= nops || !op[idx].valid) {
+      pm_emit_byte(out, '%');
+      continue;
+    }
+    // A matching input prints the output it is tied to.
+    PmInlineOp* use = &op[idx];
+    if (use->match && use->match <= nout) use = &op[use->match - 1];
+    PmRTxt t;
+    pm_rt_init(&t);
+    pm_inline_reg_name(&t, use, mod);
+    for (u32 q = 0; q < t.n; q++) pm_emit_byte(out, (u8)t.s[q]);
+    i = k - 1;
+  }
+}
+
+// GNU asm elides empty operand groups, so `:::` may be a single `::` token
+// followed by ':' (or a run of individual colons).  Return the number of
+// logical separators consumed at the cursor.
+static int pm_inline_eat_colons(PmP* p) {
+  int n = 0;
+  for (;;) {
+    if (tk_punct(p, PM_PP_COLON)) { tk_next(p); n++; continue; }
+    if (tk_punct(p, PM_PP_SCOPE)) { tk_next(p); n += 2; continue; }
+    return n;
+  }
 }
 
 static void gen_gnu_asm_stmt(PmP* p) {
+  u32 mark = p->temp_depth;
   tk_next(p);                         // asm / __asm__ / __asm
   for (;;) {
     if (tk_kw(p, PM_KW_VOLATILE) || tk_kw(p, PM_KW_INLINE)
@@ -20693,92 +20945,409 @@ static void gen_gnu_asm_stmt(PmP* p) {
   }
   expect_punct(p, PM_PP_LPAREN, "expected '(' after asm");
   if (p->failed) return;
+  PmBuf tmpl;
+  pm_buf_init(&tmpl, p->c->arena, 0, 0);
+  if (!pm_inline_strings(p, &tmpl)) {
+    pm_inline_fail(p, mark, "inline assembly needs a string template");
+    return;
+  }
+  // Even an empty template must own a NUL-terminated buffer: PmBuf starts with
+  // no storage and only grows on the first byte.
+  pm_emit_byte(&tmpl, 0);
+  if (tmpl.n) tmpl.n--;
 
-  int width = 0;
-  if (pm_asm_string_eq(tk(p), "xchgb %b0,%h0")) width = 2;
-  else if (pm_asm_string_eq(tk(p), "bswapl %0")) width = 4;
-  else if (pm_asm_string_eq(tk(p), "bswapq %0")) width = 8;
-  if (!width) {
-    pm_perr(p, "this inline assembly instruction is not supported");
-    return;
-  }
-  tk_next(p);
-  expect_punct(p, PM_PP_COLON, "expected ':' after asm instruction");
-  if (p->failed) return;
-
-  if (!pm_asm_output_constraint(tk(p))) {
-    pm_perr(p, "this inline assembly output operand is not supported");
-    return;
-  }
-  tk_next(p);
-  expect_punct(p, PM_PP_LPAREN, "expected '(' after asm output constraint");
-  if (p->failed) return;
-  PmVal out;
-  pm_val_init(&out);
-  gen_expr(p, &out);
-  if (p->failed) return;
-  expect_punct(p, PM_PP_RPAREN, "expected ')' after asm output operand");
-  if (p->failed) return;
-  PmType* out_ty = out.type ? pm_strip_ref(pm_strip_cv(out.type)) : 0;
-  if (!out.lval || out.cst || out.bitfield || !out_ty
-      || !pm_ty_is_int(out_ty) || out_ty->size != (u32)width) {
-    pm_perr(p, "the asm output must be a writable integer of the instruction's width");
-    return;
-  }
-  // Preserve the address before parsing the input.  An output expression with
-  // no fixed home (an array element or dereference, for example) has its
-  // address only in RAX, and evaluating the input may overwrite that register.
-  u32 addr_slot = pm_temp_push(p);
-  gen_addr(p, &out);
-  x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, addr_slot), X_AX);
-
-  expect_punct(p, PM_PP_COLON, "expected ':' before asm input");
-  if (p->failed) return;
-  if (!pm_asm_string_eq(tk(p), "0")) {
-    pm_perr(p, "this inline assembly input constraint is not supported");
-    return;
-  }
-  tk_next(p);
-  expect_punct(p, PM_PP_LPAREN, "expected '(' after asm input constraint");
-  if (p->failed) return;
-  PmVal in;
-  pm_val_init(&in);
-  gen_expr(p, &in);
-  if (p->failed) return;
-  expect_punct(p, PM_PP_RPAREN, "expected ')' after asm input operand");
-  if (p->failed) return;
-  PmType* in_ty = in.type ? pm_strip_ref(pm_strip_cv(in.type)) : 0;
-  if (!in_ty || !pm_ty_is_int(in_ty) || in_ty->size != (u32)width) {
-    pm_perr(p, "the asm input must be an integer of the instruction's width");
-    return;
-  }
-  gen_materialize(p, &in);
-  if (p->failed) return;
-  if (width == 2) x_bswap16(tbuf(p), X_AX);
-  else if (width == 4) x_bswap32(tbuf(p), X_AX);
-  else x_bswap64(tbuf(p), X_AX);
-  gen_load_temp(p, addr_slot, 0, X_CX);
-  gen_store(p, out_ty, X_CX, 0);
-  pm_temp_pop(p);
-
-  if (eat_punct(p, PM_PP_COLON)) {
-    for (;;) {
-      if (tk_punct(p, PM_PP_RPAREN)) break;
-      if (tk_punct(p, PM_PP_COMMA)) {
-        tk_next(p);
-        continue;
-      }
-      if ((pm_asm_string_eq(tk(p), "memory")
-           || pm_asm_string_eq(tk(p), "cc"))) {
-        tk_next(p);
-        continue;
-      }
-      pm_perr(p, "this inline assembly clobber is not supported");
-      return;
+  PmInlineOp ops[16];
+  u64 zi = 0;
+  while (zi < sizeof(ops)) ((u8*)ops)[zi++] = 0;
+  u32 nops = 0, nout = 0, nin = 0;
+  PmInlineClob clob[24];
+  zi = 0;
+  while (zi < sizeof(clob)) ((u8*)clob)[zi++] = 0;
+  u32 ncl = 0;
+  int pending_colons = pm_inline_eat_colons(p);
+  int goto_list = 0;
+  u32 group = 0;
+  while (pending_colons && group < 3 && !p->failed) {
+    if (pending_colons > 1) {
+      pending_colons--;
+      group++;
+      continue;
     }
+    pending_colons = 0;
+    if (tk_punct(p, PM_PP_RPAREN)) { group++; break; }
+    for (;;) {
+      if (group == 2) {
+        PmBuf cs;
+        pm_buf_init(&cs, p->c->arena, 0, 0);
+        if (!pm_inline_strings(p, &cs)) {
+          pm_inline_fail(p, mark, "expected an inline assembly clobber");
+          return;
+        }
+        pm_emit_byte(&cs, 0);
+        cstr kept = (cstr)pm_alloc(p->c->arena, cs.n, 1);
+        if (!kept) {
+          pm_inline_fail(p, mark, "out of memory reading an asm clobber");
+          return;
+        }
+        for (u64 q = 0; q < cs.n; q++) ((char*)kept)[q] = (char)cs.p[q];
+        if (!pm_inline_clobber(p, kept, clob, &ncl)) {
+          pm_inline_fail(p, mark, "unsupported inline assembly clobber");
+          return;
+        }
+      } else {
+        if (nops >= 16) {
+          pm_inline_fail(p, mark, "too many inline assembly operands");
+          return;
+        }
+        cstr oname = 0;
+        if (tk_punct(p, PM_PP_LBRACKET)) {
+          tk_next(p);
+          if (!tk_ident_any(p)) {
+            pm_inline_fail(p, mark, "expected an inline assembly operand name");
+            return;
+          }
+          oname = tk_dup(p, tk(p));
+          tk_next(p);
+          expect_punct(p, PM_PP_RBRACKET, "expected ']' after asm operand name");
+          if (p->failed) { pm_inline_fail(p, mark, "malformed asm operand name"); return; }
+        }
+        PmBuf cs;
+        pm_buf_init(&cs, p->c->arena, 0, 0);
+        if (!pm_inline_strings(p, &cs)) {
+          pm_inline_fail(p, mark, "expected an inline assembly constraint");
+          return;
+        }
+        pm_emit_byte(&cs, 0);
+        PmInlineOp* op = &ops[nops++];
+        op->valid = 1;
+        op->name = oname;
+        if (!pm_inline_constraint((cstr)cs.p, op, group == 0)) {
+          pm_inline_fail(p, mark, "unsupported inline assembly constraint");
+          return;
+        }
+        if (group == 0) nout++;
+        else nin++;
+        expect_punct(p, PM_PP_LPAREN, "expected '(' after asm constraint");
+        if (p->failed) { pm_inline_fail(p, mark, "malformed asm operand"); return; }
+        if (group == 1 && op->imm) {
+          op->imm_val = pm_const_expr(p);
+          if (p->failed) return;
+          expect_punct(p, PM_PP_RPAREN, "expected ')' after asm operand");
+          if (p->failed) { pm_inline_fail(p, mark, "malformed asm operand"); return; }
+          op->type = &p->c->t_llong;
+          op->width = 8;
+          goto pm_inline_operand_done;
+        }
+        PmVal v;
+        pm_val_init(&v);
+        gen_expr(p, &v);
+        if (p->failed) return;
+        expect_punct(p, PM_PP_RPAREN, "expected ')' after asm operand");
+        if (p->failed) { pm_inline_fail(p, mark, "malformed asm operand"); return; }
+        PmType* ty = v.type ? pm_strip_ref(pm_strip_cv(v.type)) : 0;
+        if (!ty) {
+          pm_inline_fail(p, mark, "inline assembly operand has no scalar type");
+          return;
+        }
+        if (group == 0) {
+          if (!v.lval || v.cst || v.bitfield || ty->kind == PM_TY_FUNC
+              || (!op->mem && (ty->kind == PM_TY_RECORD
+                               || ty->kind == PM_TY_ARRAY))) {
+            pm_inline_fail(p, mark,
+                           "an asm output must be a writable scalar lvalue");
+            return;
+          }
+          op->type = ty;
+          op->width = pm_ty_is_float(ty) ? (u8)ty->size
+                       : (u8)(pm_ty_reg_size(ty) > 8 ? 8 : pm_ty_reg_size(ty));
+          op->out = 1;
+          if (pm_ty_is_float(ty)) op->is_xmm = 1;
+          u32 slot = pm_temp_push(p);
+          gen_addr(p, &v);
+          x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, slot), X_AX);
+          op->slot = slot;
+        } else {
+          if (op->match) {
+            if (op->match > nout) {
+              pm_inline_fail(p, mark, "asm matching constraint names no output");
+              return;
+            }
+            PmInlineOp* tied = &ops[op->match - 1];
+            if (ty->size != tied->type->size) {
+              pm_inline_fail(p, mark, "tied asm operands have different widths");
+              return;
+            }
+            op->type = ty;
+            op->width = tied->width;
+            op->is_xmm = tied->is_xmm;
+            if (tied->mem) {
+              op->mem = 1;
+              op->slot = tied->slot;
+            } else {
+              gen_materialize(p, &v);
+              if (p->failed) return;
+              u32 slot = pm_temp_push(p);
+              gen_save_to_temp(p, &v, slot);
+              op->slot = slot;
+            }
+          } else {
+            if (ty->kind == PM_TY_FUNC
+                || (!op->mem && (ty->kind == PM_TY_RECORD
+                                 || ty->kind == PM_TY_ARRAY))) {
+              pm_inline_fail(p, mark, "unsupported asm input type");
+              return;
+            }
+            op->type = ty;
+            op->width = pm_ty_is_float(ty) ? (u8)ty->size
+                         : (u8)(pm_ty_reg_size(ty) > 8 ? 8 : pm_ty_reg_size(ty));
+            if (pm_ty_is_float(ty)) op->is_xmm = 1;
+            if (op->imm) {
+              if (!v.has_const) {
+                pm_inline_fail(p, mark,
+                               "an asm immediate input is not a constant expression");
+                return;
+              }
+              op->imm_val = v.cval;
+            } else if (op->mem) {
+              if (!v.lval) {
+                // A constant or rvalue under an "m" constraint gets a real
+                // frame home, matching GCC's spill interpretation.
+                gen_materialize(p, &v);
+                if (p->failed) return;
+                u32 vs = pm_temp_push(p);
+                gen_save_to_temp(p, &v, vs);
+                PmSym* spill = pm_local_new(p, "..asm_mem", ty);
+                gen_addr_of_sym(p, spill);
+                x_mov_rr(tbuf(p), X_CX, X_AX);
+                gen_load_temp(p, vs, pm_ty_is_float(ty) ? 1 : 0,
+                              pm_ty_is_float(ty) ? 0 : X_AX);
+                gen_store(p, ty, X_CX, pm_ty_is_float(ty) ? 1 : 0);
+                gen_addr_of_sym(p, spill);
+              } else {
+                gen_addr(p, &v);
+              }
+              u32 slot = pm_temp_push(p);
+              x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, slot), X_AX);
+              op->slot = slot;
+            } else {
+              gen_materialize(p, &v);
+              if (p->failed) return;
+              u32 slot = pm_temp_push(p);
+              gen_save_to_temp(p, &v, slot);
+              op->slot = slot;
+            }
+          }
+        }
+      }
+pm_inline_operand_done:
+      if (!eat_punct(p, PM_PP_COMMA)) break;
+    }
+    int sep = pm_inline_eat_colons(p);
+    if (!sep) { group++; break; }
+    group++;
+    if (group >= 3) { goto_list = 1; break; }
+    pending_colons = sep;
+  }
+  if (!p->failed && (goto_list || tk_punct(p, PM_PP_COLON))) {
+    // Optional goto-label list: parse and discard it; control-flow labels are
+    // represented by names the surrounding template itself defines.
+    while (!tk_end(p) && !tk_punct(p, PM_PP_RPAREN)) tk_next(p);
   }
   expect_punct(p, PM_PP_RPAREN, "expected ')' after asm operands");
   expect_punct(p, PM_PP_SEMI, "expected ';' after asm statement");
+  if (p->failed) return;
+
+  // Resolve matching constraints after all groups are known.
+  u32 used_g = 0, used_x = 0;
+  u32 fixed_g = 0, fixed_x = 0;
+  u32 clob_g = (u32)pm_inline_clobber_mask(clob, ncl, 0);
+  u32 clob_x = (u32)pm_inline_clobber_mask(clob, ncl, 1);
+  for (u32 i = 0; i < nops; i++) {
+    PmInlineOp* op = &ops[i];
+    if (op->match) continue;
+    if (op->fixed && !op->is_xmm) fixed_g |= 1u << (op->fixed_reg & 31);
+    if (op->fixed && op->is_xmm) fixed_x |= 1u << (op->fixed_reg & 31);
+  }
+  for (u32 i = 0; i < nops; i++) {
+    PmInlineOp* op = &ops[i];
+    if (op->match) {
+      PmInlineOp* tied = &ops[op->match - 1];
+      op->reg = tied->reg;
+      if (tied->mem) { op->mem = 1; op->slot = tied->slot; }
+      continue;
+    }
+    if (op->imm) continue;
+    if (op->mem || op->fixed || (op->out && !op->is_xmm)) {
+      int r = -1;
+      u32 forbid = op->is_xmm ? clob_x : clob_g;
+      if (op->fixed) {
+        r = op->fixed_reg;
+        if ((op->is_xmm && (used_x & (1u << r)))
+            || (!op->is_xmm && (used_g & (1u << r)))) {
+          pm_inline_fail(p, mark, "two asm operands require the same register");
+          return;
+        }
+      } else if (op->out && !op->is_xmm) {
+        r = pm_inline_pool_pick(used_g, clob_g | fixed_g, 0);
+      } else {                         // memory address needs a GPR
+        r = pm_inline_pool_pick(used_g, clob_g | fixed_g, 0);
+      }
+      if (r < 0) {
+        pm_inline_fail(p, mark, "no register is available for an asm operand");
+        return;
+      }
+      op->reg = r;
+      if (op->is_xmm) used_x |= 1u << r;
+      else used_g |= 1u << r;
+    } else if (op->is_xmm) {
+      int r = pm_inline_pool_pick(used_x, clob_x | fixed_x, 1);
+      if (r < 0) {
+        pm_inline_fail(p, mark, "no XMM register is available for an asm operand");
+        return;
+      }
+      op->reg = r;
+      used_x |= 1u << r;
+    } else {
+      // A Q constraint asks the legacy byte-register group for the 16-bit
+      // swap forms.  RAX gives both %al and %ah spellings.
+      int r = pm_inline_pool_pick(used_g, clob_g | fixed_g,
+                                  op->is_xmm ? 1 : 0);
+      if (r < 0 && op->out) {
+        pm_inline_fail(p, mark, "no register is available for an asm operand");
+        return;
+      }
+      if (r < 0) {
+        pm_inline_fail(p, mark, "no register is available for an asm operand");
+        return;
+      }
+      op->reg = r;
+      used_g |= 1u << r;
+    }
+  }
+
+  // Save every nonvolatile register this block uses or clobbers.  Volatile
+  // scratch registers need no save.  RBP/RSP clobbers were rejected above.
+  u32 volatile_g = (1u << X_AX) | (1u << X_CX) | (1u << X_DX)
+                   | (1u << X_8) | (1u << X_9) | (1u << X_10) | (1u << X_11);
+  u32 save_g = (used_g | clob_g) & ~volatile_g
+               & ~(1u << X_SP) & ~(1u << X_BP);
+  u32 save_x = clob_x & ~0x3fu;       // Windows nonvolatile XMM6-XMM15
+  // Keep stack alignment if the template can make calls.  Win64 functions run
+  // the body with RSP 16-byte aligned.
+  int nsave = 0;
+  for (int r = 0; r < 16; r++) if (save_g & (1u << r)) nsave++;
+  int pad = (nsave & 1) ? 8 : 0;
+  if (pad) x_sub_ri(tbuf(p), X_SP, pad);
+  for (int r = 0; r < 16; r++)
+    if (save_g & (1u << r)) x_push(tbuf(p), r);
+  for (int r = 6; r < 16; r++) {
+    if (!(save_x & (1u << r))) continue;
+    x_sub_ri(tbuf(p), X_SP, 16);
+    x_movdqu_mr(tbuf(p), X_SP, 0, r);
+  }
+
+  // Address registers for memory operands.
+  for (u32 i = 0; i < nops; i++) {
+    PmInlineOp* op = &ops[i];
+    if (op->mem) {
+      gen_load_temp(p, op->slot, 0, op->reg);
+    }
+  }
+  // Inputs that carry values.
+  for (u32 i = nout; i < nops; i++) {
+    PmInlineOp* op = &ops[i];
+    if (op->imm || op->mem) continue;
+    gen_load_temp(p, op->slot, op->is_xmm ? 1 : 0, op->reg);
+  }
+  // `+` outputs begin with their lvalue's old value.  A tied input has already
+  // loaded the same value; load the address only for an untied read/write.
+  for (u32 i = 0; i < nout; i++) {
+    PmInlineOp* op = &ops[i];
+    if (!op->rw || op->mem) continue;
+    int tied = 0;
+    for (u32 k = nout; k < nops; k++)
+      if (ops[k].match == i + 1) tied = 1;
+    if (tied) continue;
+    gen_load_temp(p, op->slot, 0, X_CX);
+    gen_load(p, op->type, X_CX);
+    if (op->is_xmm) x_movsd_rr(tbuf(p), op->reg, 0);
+    else x_mov_rr(tbuf(p), op->reg, X_AX);
+  }
+
+  PmBuf expanded;
+  pm_buf_init(&expanded, p->c->arena, 0, 0);
+  pm_inline_subst(p, &expanded, (cstr)tmpl.p, ops, nout, nops);
+  u32 acline = 0;
+  cstr aerr = 0;
+  if (!pm_gas_emit_inline(p->obj, expanded.p, expanded.n, &acline, &aerr)) {
+    char* msg = (char*)pm_alloc(p->c->arena, 256, 1);
+    u32 k = 0;
+    for (cstr s = "inline assembly could not be assembled: "; *s && k < 240; s++)
+      msg[k++] = *s;
+    for (cstr s = aerr ? aerr : "syntax error"; *s && k < 255; s++)
+      msg[k++] = *s;
+    msg[k] = 0;
+    pm_inline_fail(p, mark, msg);
+    return;
+  }
+
+  // Store register outputs through the ordinary typed store path.
+  for (u32 i = 0; i < nout && !p->failed; i++) {
+    PmInlineOp* op = &ops[i];
+    if (op->mem) continue;
+    if (op->is_xmm) x_movsd_rr(tbuf(p), 0, op->reg);
+    else x_mov_rr(tbuf(p), X_AX, op->reg);
+    gen_load_temp(p, op->slot, 0, X_CX);
+    gen_store(p, op->type, X_CX, op->is_xmm ? 1 : 0);
+  }
+  for (int r = 15; r >= 6; r--) {
+    if (!(save_x & (1u << r))) continue;
+    x_movdqu_rm(tbuf(p), r, X_SP, 0);
+    x_add_ri(tbuf(p), X_SP, 16);
+  }
+  for (int r = 15; r >= 0; r--)
+    if (save_g & (1u << r)) x_pop(tbuf(p), r);
+  if (pad) x_add_ri(tbuf(p), X_SP, pad);
+  while (p->temp_depth > mark) pm_temp_pop(p);
+}
+
+// File-scope `asm("...");`.  The fragment is assembled into the translation
+// unit's module at the point it appears, so it can define functions, objects,
+// sections, aligned data, and symbolic aliases that the rest of the program
+// references.
+static void pm_gen_file_asm(PmP* p) {
+  tk_next(p);                         // asm / __asm__ / __asm
+  for (;;) {
+    if (tk_kw(p, PM_KW_VOLATILE) || tk_kw(p, PM_KW_INLINE)
+        || tk_ident(p, "__volatile__") || tk_ident(p, "__inline__")) {
+      tk_next(p);
+      continue;
+    }
+    break;
+  }
+  expect_punct(p, PM_PP_LPAREN, "expected '(' after file-scope asm");
+  if (p->failed) return;
+  PmBuf source;
+  pm_buf_init(&source, p->c->arena, 0, 0);
+  if (!pm_inline_strings(p, &source)) {
+    pm_perr(p, "file-scope asm needs a string template");
+    return;
+  }
+  expect_punct(p, PM_PP_RPAREN, "expected ')' after file-scope asm");
+  expect_punct(p, PM_PP_SEMI, "expected ';' after file-scope asm");
+  if (p->failed) return;
+  u32 line = 0;
+  cstr aerr = 0;
+  if (!pm_gas_emit_inline(p->obj, source.p, source.n, &line, &aerr)) {
+    char* msg = (char*)pm_alloc(p->c->arena, 256, 1);
+    u32 k = 0;
+    for (cstr s = "file-scope assembly could not be assembled: ";
+         *s && k < 240; s++) msg[k++] = *s;
+    for (cstr s = aerr ? aerr : "syntax error"; *s && k < 255; s++)
+      msg[k++] = *s;
+    msg[k] = 0;
+    pm_perr(p, msg);
+  }
 }
 
 static void gen_stmt_inner(PmP* p) {
@@ -24449,6 +25018,8 @@ static int pm_placement_implicit_copy(PmP* p, u32 slot, PmType* ty, PmVal* v) {
   u32 open = p->at;
   u64 save_n = tb->n;
   u32 save_rel = p->obj->nrel;
+  u32 save_rec = pm_rec_mark_n();
+  u64 save_rec_fn = pm_rec_mark_fn();
   u32 save_temp = p->temp_depth;
   u32 save_nt = p->ntemps;
   u32 save_nc = p->ncleanups;
@@ -24500,6 +25071,7 @@ static int pm_placement_implicit_copy(PmP* p, u32 slot, PmType* ty, PmVal* v) {
   if (!matched) {
     tb->n = save_n;
     p->obj->nrel = save_rel;
+    pm_rec_restore(save_rec, save_rec_fn);
     p->temp_depth = save_temp;
     p->ntemps = save_nt;
     p->ncleanups = save_nc;
@@ -26725,6 +27297,8 @@ static int gen_temp_construct(PmP* p, PmType* ct, PmVal* v) {
     PmBuf* tb = tbuf(p);
     u64 save_n = tb->n;
     u32 save_rel = p->obj->nrel;
+    u32 save_rec = pm_rec_mark_n();
+    u64 save_rec_fn = pm_rec_mark_fn();
     u32 save_temp = p->temp_depth;
     u32 save_nt = p->ntemps;
     u32 save_nc = p->ncleanups;
@@ -26759,6 +27333,7 @@ static int gen_temp_construct(PmP* p, PmType* ct, PmVal* v) {
     }
     tb->n = save_n;
     p->obj->nrel = save_rel;
+    pm_rec_restore(save_rec, save_rec_fn);
     p->temp_depth = save_temp;
     p->ntemps = save_nt;
     p->ncleanups = save_nc;
@@ -28058,6 +28633,8 @@ static PmType* pm_probe_generic_expr(PmP* p) {
   PmBuf* tb = tbuf(p);
   u64 save_n = tb->n;
   u32 save_rel = p->obj->nrel;
+  u32 save_rec = pm_rec_mark_n();
+  u64 save_rec_fn = pm_rec_mark_fn();
   u32 save_temp = p->temp_depth;
   u32 save_nt = p->ntemps;
   u32 save_nc = p->ncleanups;
@@ -28084,6 +28661,7 @@ static PmType* pm_probe_generic_expr(PmP* p) {
 
   tb->n = save_n;
   p->obj->nrel = save_rel;
+  pm_rec_restore(save_rec, save_rec_fn);
   p->temp_depth = save_temp;
   p->ntemps = save_nt;
   p->ncleanups = save_nc;
@@ -32281,6 +32859,8 @@ static int pm_emit_ctor_init(PmP* p, PmSym* fn) {
             PmBuf* ptb = tbuf(p);
             u64 save_n = ptb->n;
             u32 save_rel = p->obj->nrel;
+            u32 save_rec = pm_rec_mark_n();
+            u64 save_rec_fn = pm_rec_mark_fn();
             u32 save_temp = p->temp_depth;
             u32 save_nt = p->ntemps;
             u32 save_nc = p->ncleanups;
@@ -32297,6 +32877,7 @@ static int pm_emit_ctor_init(PmP* p, PmSym* fn) {
                            && pm_record_assignable(sub, pm_strip_ref(probe.type)));
             ptb->n = save_n;
             p->obj->nrel = save_rel;
+            pm_rec_restore(save_rec, save_rec_fn);
             p->temp_depth = save_temp;
             p->ntemps = save_nt;
             p->ncleanups = save_nc;
@@ -32415,6 +32996,9 @@ static PmType* pm_probe_return(PmP* p, PmSym* fn, PmType* ftype, int push_scope)
   u8 save_ra = ftype->ret_auto;
   u8 save_rda = ftype->ret_decltype_auto;
   PmType* save_ret = ftype->ret;
+  PmRec* save_rec = pm_rec_active;
+  u32 save_rec_n = save_rec ? save_rec->n : 0;
+  u64 save_rec_fn = save_rec ? save_rec->next_fn : 0;
 
   p->probe_ret = 1;
   p->auto_ret = 0;
@@ -32473,6 +33057,8 @@ static PmType* pm_probe_return(PmP* p, PmSym* fn, PmType* ftype, int push_scope)
   ftype->ret_auto = save_ra;
   ftype->ret_decltype_auto = save_rda;
   ftype->ret = save_ret;
+  pm_rec_active = save_rec;
+  if (save_rec) { save_rec->n = save_rec_n; save_rec->next_fn = save_rec_fn; }
   p->at = body_at;
   return got;
 }
@@ -32956,7 +33542,7 @@ static void pm_function_body(PmP* p, PmSym* fn, PmType* ftype, int push_scope) {
   x_call_sym(p->obj, pm_sym_index(p, "_pm_eh_unwind"));
   u64 pad_end = b->n;
   int compacted = 0;
-  if (!function_needs_eh && fs.neh_pop_guards < 120) {
+  if (!function_needs_eh && !pm_rec_on && fs.neh_pop_guards < 120) {
     PmOptCut cuts[128];
     u32 ncuts = 0;
     if (fs.eh_entry_guard && fs.eh_entry_end > fs.eh_entry_guard) {
@@ -38055,6 +38641,12 @@ static void pm_parse_unit(PmP* p) {
     if (!p->in_func && !p->declare_only && !p->ce) p->tmpl_env = 0;
     u32 before = p->at;
     if (tk_punct(p, PM_PP_SEMI)) { tk_next(p); continue; }
+    if (tk_kw(p, PM_KW_ASM)
+        || (tk(p)->kind == PM_TK_IDENT
+            && (tk_ident(p, "__asm__") || tk_ident(p, "__asm")))) {
+      pm_gen_file_asm(p);
+      continue;
+    }
     // The '}' that closes the innermost open namespace.
     if (tk_punct(p, PM_PP_RBRACE) && p->ns_depth > 0) {
       p->ns_depth--;
@@ -39618,15 +40210,13 @@ static void pm_emit_runtime(PmP* p) {
       s->offset = b->n;
       s->defined = 1;
       s->is_func = 1;
-      pm_emit_byte(b, 0x55);
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x89); pm_emit_byte(b, 0xE5);
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xEC);
-      pm_emit_byte(b, 64);
+      x_push(b, X_BP);
+      x_mov_rr(b, X_BP, X_SP);
+      x_sub_ri(b, X_SP, 64);
       x_call_sym(o, pm_sym_index(p, "TlsAlloc"));
       x_mov_mr_sym(o, p->eh_tls_sym, 0, X_AX);
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
-      pm_emit_byte(b, 64);
-      pm_emit_byte(b, 0x5D);
+      x_add_ri(b, X_SP, 64);
+      x_pop(b, X_BP);
       x_ret(b);
       s->size = (u32)(b->n - s->offset);
     }
@@ -39640,8 +40230,7 @@ static void pm_emit_runtime(PmP* p) {
       s->is_func = 1;
       PmFnState fs;
       x_fn_init(&fs, b->n, p->c->arena);
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xEC);
-      pm_emit_byte(b, 40);
+      x_sub_ri(b, X_SP, 40);
       x_mov_rm_sym(o, X_CX, p->eh_tls_sym, 0);
       x_call_sym(o, pm_sym_index(p, "TlsGetValue"));
       x_test_rr(b, X_AX, X_AX);
@@ -39653,8 +40242,7 @@ static void pm_emit_runtime(PmP* p) {
       x_mov_rm_sym(o, X_CX, p->eh_tls_sym, 0);
       x_call_sym(o, pm_sym_index(p, "TlsSetValue"));
       x_bind(o, &fs, l_ready);
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
-      pm_emit_byte(b, 40);
+      x_add_ri(b, X_SP, 40);
       x_ret(b);
       x_finish_jumps(o, &fs);
       s->size = (u32)(b->n - s->offset);
@@ -39673,11 +40261,9 @@ static void pm_emit_runtime(PmP* p) {
       // Runtime EH API stubs call this slot helper without a full prologue, so
       // align the private frame explicitly instead of assuming the ordinary
       // function-entry stack phase.
-      pm_emit_byte(b, 0x49); pm_emit_byte(b, 0x89); pm_emit_byte(b, 0xE3); // mov r11,rsp
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xE4);
-      pm_emit_byte(b, 0xF0);                                           // and rsp,-16
-      pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xEC);
-      pm_emit_byte(b, 80);
+      x_mov_rr(b, X_11, X_SP);
+      x_and_ri(b, X_SP, -16);
+      x_sub_ri(b, X_SP, 80);
       x_mov_mr(b, X_SP, 64, X_11);                    // saved caller rsp
       x_mov_mr(b, X_SP, 8, X_CX);                     // the requested offset
       x_mov_rm_sym(o, X_CX, p->eh_tls_sym, 0);
@@ -39696,7 +40282,7 @@ static void pm_emit_runtime(PmP* p) {
       x_mov_rm(b, X_CX, X_SP, 8);
       x_add_rr(b, X_AX, X_CX);
       x_mov_rm(b, X_11, X_SP, 64);
-      pm_emit_byte(b, 0x4C); pm_emit_byte(b, 0x89); pm_emit_byte(b, 0xDC); // mov rsp,r11
+      x_mov_rr(b, X_SP, X_11);
       x_ret(b);
       x_finish_jumps(o, &fs);
       s->size = (u32)(b->n - s->offset);
@@ -39716,23 +40302,26 @@ static void pm_emit_runtime(PmP* p) {
     x_test_rr(b, X_AX, X_AX);
     x_jcc_label(o, &fs, XC_E, l_unhandled);
     x_mov_rr(b, X_8, X_AX);                           // survives the TLS call
-    x_rex(b, 1, X_CX, 0, 0);
-    pm_emit_byte(b, 0x8B); x_modrm(b, 0, X_CX, X_8); // rcx = frame.prev
+    x_mov_rm(b, X_CX, X_8, 0);                       // rcx = frame.prev
     eh_store_sym(p, p->eh_top_sym, X_CX);             // top = frame.prev
-    x_rex(b, 1, X_SP, 0, X_8);
-    pm_emit_byte(b, 0x8B); x_modrm(b, 1, X_SP, X_8); pm_emit_byte(b, 8);
-    x_rex(b, 1, X_BP, 0, X_8);
-    pm_emit_byte(b, 0x8B); x_modrm(b, 1, X_BP, X_8); pm_emit_byte(b, 16);
-    x_rex(b, 1, X_15, 0, X_8);
-    pm_emit_byte(b, 0x8B); x_modrm(b, 1, X_15, X_8); pm_emit_byte(b, 32);
-    x_rex(b, 1, X_BX, 0, X_8);
-    pm_emit_byte(b, 0x8B); x_modrm(b, 1, X_BX, X_8); pm_emit_byte(b, 40);
-    x_rex(b, 0, 0, 0, X_8);
-    pm_emit_byte(b, 0xFF); x_modrm(b, 1, 4, X_8); pm_emit_byte(b, 24);
+    x_mov_rm(b, X_SP, X_8, 8);
+    x_mov_rm(b, X_BP, X_8, 16);
+    x_mov_rm(b, X_15, X_8, 32);
+    x_mov_rm(b, X_BX, X_8, 40);
+    {
+      u64 at = b->n;
+      x_rex(b, 0, 0, 0, X_8);
+      pm_emit_byte(b, 0xFF); x_modrm(b, 1, 4, X_8); pm_emit_byte(b, 24);
+      x_rec_text(b, at, "jmp *24(%r8)");
+    }
     x_bind(o, &fs, l_unhandled);
     x_mov_ri32(b, X_CX, (i32)0xE0000001);             // unhandled: end here
     x_call_sym(o, pm_sym_index(p, "ExitProcess"));
-    pm_emit_byte(b, 0xCC);
+    {
+      u64 at = b->n;
+      pm_emit_byte(b, 0xCC);
+      x_rec_text(b, at, "int3");
+    }
     x_finish_jumps(o, &fs);
   }
 
@@ -39928,10 +40517,9 @@ static void pm_emit_runtime(PmP* p) {
           PmFnState fs; x_fn_init(&fs, b->n, p->c->arena);
           u32 l_done = x_label(&fs);
           u32 l_dtor_done = x_label(&fs);
-          pm_emit_byte(b, 0x55);
-          pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x89); pm_emit_byte(b, 0xE5);
-          pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xEC);
-          pm_emit_byte(b, 64);
+          x_push(b, X_BP);
+          x_mov_rr(b, X_BP, X_SP);
+          x_sub_ri(b, X_SP, 64);
           x_test_rr(b, X_CX, X_CX);
           x_jcc_label(o, &fs, XC_E, l_done);
           x_mov_mr(b, X_BP, -8, X_CX);
@@ -39950,9 +40538,8 @@ static void pm_emit_runtime(PmP* p) {
           x_call_sym(o, pm_sym_index(p, "_pm_free"));
           x_mov_rm(b, X_AX, X_BP, -8);
           x_bind(o, &fs, l_done);
-          pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
-          pm_emit_byte(b, 64);
-          pm_emit_byte(b, 0x5D);
+          x_add_ri(b, X_SP, 64);
+          x_pop(b, X_BP);
           x_ret(b);
           x_finish_jumps(o, &fs);
         }
@@ -40006,11 +40593,9 @@ static void pm_emit_runtime(PmP* p) {
       x_mov_ri32(b, X_8, 0x3000);
       x_mov_ri32(b, X_9, 4);
     }
-    pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xEC);
-    pm_emit_byte(b, 0x28);                   // sub rsp, 40
+    x_sub_ri(b, X_SP, 40);
     x_call_sym(o, pm_sym_index(p, p->user_delete ? "calloc" : "VirtualAlloc"));
-    pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
-    pm_emit_byte(b, 0x28);                   // add rsp, 40
+    x_add_ri(b, X_SP, 40);
     x_ret(b);
     }
   }
@@ -40027,11 +40612,9 @@ static void pm_emit_runtime(PmP* p) {
       x_xor_rr32(b, X_DX, X_DX);
       x_mov_ri32(b, X_8, 0x8000);
     }
-    pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xEC);
-    pm_emit_byte(b, 0x28);
+    x_sub_ri(b, X_SP, 40);
     x_call_sym(o, pm_sym_index(p, p->user_delete ? "free" : "VirtualFree"));
-    pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
-    pm_emit_byte(b, 0x28);
+    x_add_ri(b, X_SP, 40);
     x_ret(b);
     }
   }

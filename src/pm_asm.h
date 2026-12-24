@@ -1,13 +1,12 @@
-// pmini - assembly text export and import.
+// pmini - assembly text serialization.
 //
 // The compiler's native output is a module of raw section bytes, symbols, and
-// relocations.  `-S` serializes that module as a byte-exact assembly text:
-// section directives, labels, `.byte` data, and symbolic relocations.  The
-// assembler below reads the same vocabulary back into a PmObj, so a C or C++
-// translation unit can travel source -> assembly -> object/executable without
-// losing its relocations.  Instruction mnemonics are a later front end over
-// the same object model; this layer deliberately keeps the first round trip
-// exact and inspectable.
+// relocations.  `-Sbytes` serializes that module as a byte-exact assembly
+// vocabulary: section directives, labels, `.byte` data, and symbolic
+// relocations.  `-S` instead reads the opt-in instruction recorder and writes
+// AT&T mnemonics; the mnemonic runner lives at the end of this file, while the
+// GAS reader/assembler itself is pm_gas.h.  The legacy reader below is kept
+// only as a self-contained reference for the byte vocabulary and is not called.
 
 static int pm_asm_is_name_char(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -234,7 +233,7 @@ static void pm_asm_write_reloc(PmBuf* b, PmObj* o, PmReloc* r) {
   pm_emit_byte(b, '\n');
 }
 
-static int pm_obj_write_asm(PmObj* o, cstr path, cstr* err_out) {
+static int pm_obj_write_asm_bytes(PmObj* o, cstr path, cstr* err_out) {
   *err_out = 0;
   PmBuf b;
   pm_buf_init(&b, o->arena, 0, 0);
@@ -791,8 +790,8 @@ static int pm_asm_parse_line(PmAsm* a) {
   return 1;
 }
 
-static int pm_obj_assemble(PmObj* o, const u8* data, u64 len, cstr path,
-                           u32* err_line, cstr* err_out) {
+static int pm_obj_assemble_legacy(PmObj* o, const u8* data, u64 len, cstr path,
+                                  u32* err_line, cstr* err_out) {
   (void)path;
   if (err_line) *err_line = 0;
   *err_out = 0;
@@ -837,6 +836,249 @@ static int pm_obj_assemble(PmObj* o, const u8* data, u64 len, cstr path,
       return 0;
     }
     a.at = next_line;
+  }
+  return 1;
+}
+
+// --- mnemonic assembly output from the emitter's instruction recorder ------
+
+static int pm_asm_rec_before(PmRecEnt* a, PmRecEnt* b) {
+  if (a->at != b->at) return a->at < b->at;
+  if (a->kind != b->kind) return a->kind == PM_REC_LABEL;
+  return a->seq < b->seq;
+}
+
+static void pm_asm_sort_rec(PmRecEnt* a, u32 n) {
+  for (u32 i = 1; i < n; i++) {
+    PmRecEnt v = a[i];
+    u32 j = i;
+    while (j && pm_asm_rec_before(&v, &a[j - 1])) {
+      a[j] = a[j - 1];
+      j--;
+    }
+    a[j] = v;
+  }
+}
+
+static int pm_asm_text_has(cstr text, cstr needle) {
+  if (!text || !needle || !needle[0]) return 0;
+  for (u64 i = 0; text[i]; i++) {
+    if (text[i] != needle[0]) continue;
+    u64 k = 0;
+    while (needle[k] && text[i + k] == needle[k]) k++;
+    if (!needle[k]) return 1;
+  }
+  return 0;
+}
+
+static void pm_asm_write_sec_switch(PmBuf* b, u32 section) {
+  cstr secname = pm_asm_section_name(section);
+  pm_emit_byte(b, '\n');
+  if (section == PM_SEC_RSRC || section == PM_SEC_DRECTVE) {
+    pm_asm_put(b, ".section ");
+    pm_asm_put(b, secname);
+    pm_asm_put(b, ",\"r\"\n");
+  } else {
+    pm_asm_put(b, secname);
+    pm_emit_byte(b, '\n');
+  }
+}
+
+static int pm_obj_write_asm_mnemonic(PmObj* o, cstr path, cstr* err_out) {
+  *err_out = 0;
+  PmRec* r = o ? (PmRec*)o->asm_rec : 0;
+  if (!r || r->err) {
+    *err_out = r && r->err ? r->err : "no instruction recording is active";
+    return 0;
+  }
+  PmBuf b;
+  pm_buf_init(&b, o->arena, 0, 0);
+  pm_asm_put(&b, "# pmini AT&T assembly output\n");
+  pm_asm_put(&b, "# Mnemonics recorded while the x64 emitter wrote each instruction.\n");
+
+  u32 ns = 0;
+  for (u32 i = 0; i < o->nsyms; i++) {
+    PmOutSym* s = o->syms[i];
+    if (s->defined && s->section >= 1 && s->section < PM_SEC_MAX) ns++;
+  }
+  PmOutSym** syms = (PmOutSym**)pm_alloc0(
+      o->arena, (ns ? ns : 1) * sizeof(PmOutSym*), 8);
+  PmOutSym** symtmp = (PmOutSym**)pm_alloc0(
+      o->arena, (ns ? ns : 1) * sizeof(PmOutSym*), 8);
+  if (!syms || !symtmp) {
+    *err_out = "out of memory writing mnemonic assembly";
+    return 0;
+  }
+  u32 sk = 0;
+  for (u32 i = 0; i < o->nsyms; i++) {
+    PmOutSym* s = o->syms[i];
+    if (s->defined && s->section >= 1 && s->section < PM_SEC_MAX) syms[sk++] = s;
+  }
+  pm_asm_sort_syms(syms, symtmp, ns);
+
+  PmRecEnt* ev = (PmRecEnt*)pm_alloc0(
+      o->arena, (r->n ? r->n : 1) * sizeof(PmRecEnt), 8);
+  if (!ev) {
+    *err_out = "out of memory writing mnemonic assembly";
+    return 0;
+  }
+  for (u32 i = 0; i < r->n; i++) ev[i] = r->v[i];
+  pm_asm_sort_rec(ev, r->n);
+
+  u32 si = 0, ei = 0;
+  for (u32 section = PM_SEC_TEXT; section < PM_SEC_MAX; section++) {
+    u64 len = o->sec[section].n;
+    int text = section == PM_SEC_TEXT;
+    if (!text) {
+      if (!len) {
+        while (si < ns && syms[si]->section == section)
+          pm_asm_write_symbol_header(&b, syms[si++]);
+        continue;
+      }
+    }
+    pm_asm_write_sec_switch(&b, section);
+    if (!text) {
+      u32 nr = 0;
+      for (u32 i = 0; i < o->nrel; i++)
+        if (o->rel[i].section == section) nr++;
+      PmReloc* rels = (PmReloc*)pm_alloc0(
+          o->arena, (nr ? nr : 1) * sizeof(PmReloc), 8);
+      PmReloc* reltmp = (PmReloc*)pm_alloc0(
+          o->arena, (nr ? nr : 1) * sizeof(PmReloc), 8);
+      if (!rels || !reltmp) {
+        *err_out = "out of memory writing mnemonic assembly";
+        return 0;
+      }
+      u32 rk = 0;
+      for (u32 i = 0; i < o->nrel; i++)
+        if (o->rel[i].section == section) rels[rk++] = o->rel[i];
+      pm_asm_sort_rels(rels, reltmp, nr);
+      u64 at = 0;
+      u32 rp = 0;
+      for (;;) {
+        while (si < ns && syms[si]->section == section
+               && syms[si]->offset == at)
+          pm_asm_write_symbol_header(&b, syms[si++]);
+        if (at >= len) break;
+        if (rp < nr && rels[rp].at == at) {
+          u32 width = pm_asm_rel_width(rels[rp].kind);
+          if (!width) {
+            *err_out = "unknown relocation kind in assembly output";
+            return 0;
+          }
+          pm_asm_write_reloc(&b, o, &rels[rp++]);
+          at += width;
+          continue;
+        }
+        u64 next = len;
+        if (si < ns && syms[si]->section == section
+            && syms[si]->offset < next) next = syms[si]->offset;
+        if (rp < nr && rels[rp].at < next) next = rels[rp].at;
+        if (next > at + 16) next = at + 16;
+        if (section == PM_SEC_BSS) {
+          pm_asm_put(&b, ".zero ");
+          pm_asm_put_u64(&b, next - at);
+          pm_emit_byte(&b, '\n');
+        } else {
+          pm_asm_put(&b, ".byte ");
+          for (u64 i = at; i < next; i++) {
+            if (i != at) pm_asm_put(&b, ", ");
+            pm_asm_put_hex_byte(&b, o->sec[section].p[i]);
+          }
+          pm_emit_byte(&b, '\n');
+        }
+        at = next;
+      }
+      while (si < ns && syms[si]->section == section)
+        pm_asm_write_symbol_header(&b, syms[si++]);
+      continue;
+    }
+
+    // Text is driven by the recorded instruction stream.  Anything the direct
+    // emitter wrote without a high-level helper (a tiny runtime stub or a data
+    // island inside .text) appears as an exact .byte gap, so the result stays
+    // complete and round-trippable.
+    u64 at = 0;
+    u64 ev_bytes = 0;
+    for (; ev_bytes < r->n && ev[ev_bytes].at < len; ev_bytes++) {
+      if (ev[ev_bytes].at + ev[ev_bytes].len > len) {
+        *err_out = "recorded instruction lies outside .text";
+        return 0;
+      }
+    }
+    while (at < len || si < ns || ei < ev_bytes) {
+      while (si < ns && syms[si]->section == section
+             && syms[si]->offset == at)
+        pm_asm_write_symbol_header(&b, syms[si++]);
+      while (ei < ev_bytes && ev[ei].at == at && ev[ei].kind == PM_REC_LABEL) {
+        pm_asm_put(&b, ev[ei].text);
+        pm_asm_put(&b, ":\n");
+        ei++;
+      }
+      if (at >= len) break;
+      if (ei < ev_bytes && ev[ei].at == at && ev[ei].kind == PM_REC_INSN) {
+        // Relocations named by this recorded operand are produced by the
+        // assembler when it encodes the instruction.  Every x64 text emission
+        // path funnels through a helper that includes the symbol.
+        pm_asm_put(&b, ev[ei].text);
+        pm_emit_byte(&b, '\n');
+        u64 next = at + ev[ei].len;
+        if (next > len) next = len;
+        at = next;
+        ei++;
+        continue;
+      }
+      // Raw gap: stop at the next symbol, label/instruction, or relocation.
+      u64 next = len;
+      if (si < ns && syms[si]->section == section
+          && syms[si]->offset > at && syms[si]->offset < next)
+        next = syms[si]->offset;
+      if (ei < ev_bytes && ev[ei].at > at && ev[ei].at < next)
+        next = ev[ei].at;
+      for (u32 q = 0; q < o->nrel; q++) {
+        PmReloc* rr = &o->rel[q];
+        if (rr->section == section && rr->at >= at && rr->at < next)
+          next = rr->at;
+      }
+      if (next > at + 16) next = at + 16;
+      if (next > at) {
+        pm_asm_put(&b, ".byte ");
+        for (u64 i = at; i < next; i++) {
+          if (i != at) pm_asm_put(&b, ", ");
+          pm_asm_put_hex_byte(&b, o->sec[section].p[i]);
+        }
+        pm_emit_byte(&b, '\n');
+        at = next;
+        continue;
+      }
+      // A relocation in an unrecorded gap is emitted in the byte vocabulary.
+      int emitted = 0;
+      for (u32 q = 0; q < o->nrel; q++) {
+        PmReloc* rr = &o->rel[q];
+        if (rr->section != section || rr->at != at) continue;
+        u32 width = pm_asm_rel_width(rr->kind);
+        if (!width) {
+          *err_out = "unknown relocation kind in assembly output";
+          return 0;
+        }
+        pm_asm_write_reloc(&b, o, rr);
+        at += width;
+        emitted = 1;
+        break;
+      }
+      if (!emitted) {
+        *err_out = "assembly recorder lost track of .text";
+        return 0;
+      }
+    }
+  }
+  if (b.overflow) {
+    *err_out = "out of memory writing mnemonic assembly";
+    return 0;
+  }
+  if (!pm_write_file(path, b.p, b.n)) {
+    *err_out = "cannot write the assembly file";
+    return 0;
   }
   return 1;
 }

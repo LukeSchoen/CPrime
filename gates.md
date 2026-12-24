@@ -59,7 +59,7 @@ is exposed by the pmini command line.
 | `-Gate pp` | G1.1 |
 | `-Gate tokens` | G1.2 |
 | `-Gate c` | G2.1 |
-| `-Gate asm` | G2.5 assembly text export and assembly input |
+| `-Gate asm` | G2.5 mnemonic export, assembler, preprocessing, inline asm, mixed linking |
 | `-Gate abi` | G2.3 |
 | `-Gate obj` | G2.4 |
 | `-Gate clang` | G2.6 standard C99 Clang host build and speed |
@@ -108,9 +108,13 @@ size; `-Gate list` prints the implemented command list.
 - G2.2: `pmini -run` returns the program exit code and output.
 - G2.3: every ABI vector matches the host ABI golden.
 - G2.4: repeated object builds and compiler rebuilds produce identical objects.
-- G2.5: C++ emits byte-exact section/relocation assembly text, that text
-  reassembles through `.s`/`.asm` inputs to an object and executable, and a
-  hand-written assembly file links and runs.
+- G2.5: `-S` emits mnemonic AT&T assembly from the instruction-emission path
+  and a wide C++ shape corpus reassembles and runs; `-Sbytes` round-trips
+  section bytes exactly; a mnemonic `.s` file links and runs; a representative
+  assembler regression covers directives, expressions, relaxation, RIP-relative
+  addressing, GPR/scalar/MMX/SSE, and prefixes; `.S` macros, conditionals, and
+  includes are preprocessed; C++ and assembly inputs link together as modules;
+  general inline and file-scope asm use the assembler and pass regressions.
 - G2.6: the same `src/pm.c` builds as freestanding C99 with Clang/lld, emits
   byte-identical objects to the CPrime-built compiler, runs a round-tripped
   program, and reports a faster self-compile median.

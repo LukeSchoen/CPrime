@@ -128,6 +128,7 @@ struct Pp {
   PpError  err;
   int      wants_tokens_only;      // reserved: the caller decides what to print
   int      builtins_prelude;       // compile mode: publish hosted typedefs
+  int      asm_mode;               // `.S`: '$' is an immediate delimiter, not an identifier byte
   // A translation unit handed over as a *buffer* rather than a file, which is
   // what the runtime-code-generation library compiles (`pmini_compile_string`).
   // `pp_file` uses the buffer where it would have read `given_name` from disk,
@@ -1752,6 +1753,34 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
   } else if (!pm_read_file(key, &src)) {
     pp_error(pp, "PM0018", "cannot read file", 0, 0);
     return;
+  }
+
+  if (pp->asm_mode && src.len) {
+    // C treats `$` as an identifier-start byte in this lexer, while GAS uses it
+    // as the immediate prefix.  In assembly mode separate `$name` into two
+    // tokens in every source and include so macro lookup sees `name`.
+    u8* separated = (u8*)pm_alloc(pp->arena, src.len * 2 + 1, 1);
+    if (!separated) { pp_error(pp, "PM0011", "out of memory", 0, 0); return; }
+    u64 n = 0;
+    char quote = 0;
+    for (u64 i = 0; i < src.len; i++) {
+      u8 c = src.data[i];
+      separated[n++] = c;
+      if (quote) {
+        if (c == '\\' && i + 1 < src.len) separated[n++] = src.data[++i];
+        else if (c == quote) quote = 0;
+        continue;
+      }
+      if (c == '"' || c == '\'') { quote = (char)c; continue; }
+      if (c == '$' && i + 1 < src.len) {
+        char x = (char)src.data[i + 1];
+        if ((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z')
+            || x == '_' || x == '$') separated[n++] = ' ';
+      }
+    }
+    src.data = separated;
+    src.len = n;
+    src.cap = n;
   }
 
   // The main input's own length bounds its token count - one token per byte is

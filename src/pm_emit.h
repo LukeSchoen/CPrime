@@ -250,6 +250,7 @@ struct PmObj {
 
   u32        entry_sym;    // the symbol the image starts at
   void*      inline_cache; // small frameless bodies keyed by symbol index
+  void*      asm_rec;      // PmRec while -S records mnemonics; null otherwise
 };
 
 static void pm_obj_init(PmObj* o, PmArena* a) {
@@ -269,6 +270,7 @@ static void pm_obj_init(PmObj* o, PmArena* a) {
   o->archive_files = 0;
   o->entry_sym = 0;
   o->inline_cache = 0;
+  o->asm_rec = 0;
 }
 
 static u32 pm_obj_hash(cstr s) {
