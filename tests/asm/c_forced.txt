@@ -1,0 +1,5 @@
+// Force C mode with `-x c`; the `.txt` extension would otherwise be treated as
+// a binary/link input.
+int main(void) {
+  return 42;
+}

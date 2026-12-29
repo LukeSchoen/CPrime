@@ -83,6 +83,10 @@ build\pmini.exe -Sbytes -o build\bytes.s tests\asm\roundtrip.cpp
 build\pmini.exe tests\asm\hello.s -o build\hello.exe
 build\pmini.exe tests\asm\mixed_main.cpp tests\asm\mixed_add.s -o build\mixed.exe
 build\pmini.exe tests\asm\macros_main.cpp tests\asm\macros.S -o build\macros.exe
+build\pmini.exe -E tests\asm\macros.S -o build\macros.i
+build\pmini.exe -S tests\asm\macros.S -o build\macros.s
+build\pmini.exe -x a tests\asm\typed_add.src -x n tests\asm\mixed_main.cpp -o build\typed.exe
+type tests\asm\hello.s | build\pmini.exe -x a - -o build\stdin.exe
 ```
 
 `-S` records mnemonics directly in the x64 instruction-emission path and emits
@@ -92,9 +96,12 @@ trips. The built-in x86-64 assembler handles GPR, scalar/x87/SSE/MMX operands,
 prefixes, branch relaxation, RIP-relative addressing, labels and expressions,
 and the directives used by real assembly sources. `.s`/`.asm` are raw
 assembly, while `.S` runs through pmini's preprocessor for macros,
-conditionals, and includes. The driver compiles C/C++ and assembly inputs as
-separate modules and links them together; GNU inline and file-scope asm use the
-same assembler.
+conditionals, and includes. `-E` preprocesses source and assembly inputs to
+stdout or `-o <file>` (`-o -` keeps stdout). `-x c|a|b|n` selects C,
+preprocessed assembly, binary/link input, or extension detection for the inputs
+that follow; `-` reads an input from stdin. The driver compiles C/C++ and
+assembly inputs as separate modules and links them together; GNU inline and
+file-scope asm use the same assembler.
 
 `-Record` deliberately replaces a golden and is not part of normal testing.
 

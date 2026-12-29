@@ -12,9 +12,36 @@ struct PmStrVec {
   u32   cap;
 };
 
+typedef struct PmTypeVec PmTypeVec;
+struct PmTypeVec {
+  u8* v;
+  u32 n;
+  u32 cap;
+};
+
+// Per-input language override from `-x`.  `PM_X_AUTO` returns to extension
+// detection; `PM_X_ASMPP` is the conventional preprocessed-assembly type.
+enum {
+  PM_X_AUTO = 0,
+  PM_X_C = 1,
+  PM_X_ASMPP = 2,
+  PM_X_BIN = 3
+};
+
+// Effective input kind after combining `-x` with the file name.
+enum {
+  PM_IK_C = 0,
+  PM_IK_CPP = 1,
+  PM_IK_ASM_RAW = 2,
+  PM_IK_ASM_PP = 3,
+  PM_IK_LINK = 4
+};
+
 struct PmArgs {
   PmArena* arena;
   PmStrVec inputs;
+  PmTypeVec input_types;
+  u8 input_force;
   cstr input;
   cstr output;
   int  help;
@@ -46,6 +73,9 @@ struct PmArgs {
   cstr entry_name;     // -Wl,-e=<name>
   u32  opt_level;      // accepted build-project optimization switch
   int  warnings_as_error;
+  PmBytes stdin_bytes;
+  int  stdin_loaded;
+  int  stdin_failed;
 };
 
 static void pm_usage(handle h) {
@@ -72,7 +102,9 @@ static void pm_usage(handle h) {
   pm_ws(h, "  -l <name> add an import library\r\n");
   pm_ws(h, "  -r        merge COFF inputs into one object\r\n");
   pm_ws(h, "  -ar rcs <archive> <objects...>  write a COFF archive\r\n");
-  pm_ws(h, "  input       .c/.cpp/.cc/.cxx compile, .s/.asm assemble, .obj/.lib link\r\n");
+  pm_ws(h, "  -x c|a|b|n  set input type: C, preprocessed asm, binary, auto\r\n");
+  pm_ws(h, "  input       .c/.cpp/.cc/.cxx compile, .s/.S/.asm assemble,\r\n");
+  pm_ws(h, "              .obj/.lib link, or - for stdin\r\n");
   pm_ws(h, "  -pack <dir>  copy the image with <dir>'s tree appended as its payload,\r\n");
   pm_ws(h, "               which a packed pmini unpacks under %LOCALAPPDATA% on first use\r\n");
   pm_ws(h, "  -print-search-dirs  print the include and library layout and exit\r\n");
@@ -152,9 +184,50 @@ static int pm_arg_push(PmArgs* a, PmStrVec* list, cstr s) {
   return 1;
 }
 
+static int pm_type_push(PmArgs* a, u8 type) {
+  PmTypeVec* list = &a->input_types;
+  if (list->n == list->cap) {
+    u32 cap = list->cap ? list->cap * 2 : 16;
+    u8* grown = (u8*)pm_alloc(a->arena, cap, 1);
+    if (!grown) return 0;
+    for (u32 i = 0; i < list->n; i++) grown[i] = list->v[i];
+    list->v = grown;
+    list->cap = cap;
+  }
+  list->v[list->n++] = type;
+  return 1;
+}
+
+static int pm_input_push(PmArgs* a, cstr path) {
+  if (!pm_arg_push(a, &a->inputs, path)) return 0;
+  if (!pm_type_push(a, a->input_force)) {
+    a->inputs.n--;
+    return 0;
+  }
+  return 1;
+}
+
+static int pm_set_input_type(PmArgs* a, cstr value) {
+  if (!value || !value[0] || value[1]) {
+    a->bad = 1;
+    a->bad_opt = "-x expects one of c, a, b, or n";
+    return 0;
+  }
+  if (value[0] == 'c') a->input_force = PM_X_C;
+  else if (value[0] == 'a') a->input_force = PM_X_ASMPP;
+  else if (value[0] == 'b') a->input_force = PM_X_BIN;
+  else if (value[0] == 'n') a->input_force = PM_X_AUTO;
+  else {
+    a->bad = 1;
+    a->bad_opt = "-x expects one of c, a, b, or n";
+    return 0;
+  }
+  return 1;
+}
+
 enum { PM_PEND_NONE = 0, PM_PEND_OUT, PM_PEND_INC, PM_PEND_DEF, PM_PEND_UNDEF,
        PM_PEND_MAP, PM_PEND_PACK, PM_PEND_LIB_DIR, PM_PEND_LIB, PM_PEND_DEP,
-       PM_PEND_FORCE_INC };
+       PM_PEND_FORCE_INC, PM_PEND_X };
 
 static void pm_parse_args_text(PmArgs* a, cstr text, u32 depth) {
   cstr line = text;
@@ -191,6 +264,12 @@ static void pm_parse_args_text(PmArgs* a, cstr text, u32 depth) {
       else if (pending == PM_PEND_LIB_DIR) ok = pm_arg_push(a, &a->lib_dirs, buf);
       else if (pending == PM_PEND_LIB) ok = pm_arg_push(a, &a->libs, buf);
       else if (pending == PM_PEND_FORCE_INC) ok = pm_arg_push(a, &a->forced_includes, buf);
+      else if (pending == PM_PEND_X) {
+        if (!pm_set_input_type(a, buf)) {
+          pending = PM_PEND_NONE;
+          continue;
+        }
+      }
       if (!ok) {
         a->bad = 1;
         a->bad_opt = "out of memory while parsing the command line";
@@ -226,6 +305,12 @@ static void pm_parse_args_text(PmArgs* a, cstr text, u32 depth) {
       else if (pm_eq(o, "-o"))                        pending = PM_PEND_OUT;
       else if (pm_eq(o, "-map"))                      pending = PM_PEND_MAP;
       else if (pm_eq(o, "-pack"))                     pending = PM_PEND_PACK;
+      else if (pm_eq(o, "-x"))                        pending = PM_PEND_X;
+      else if (o[1] == 'x') {
+        cstr value = o + 2;
+        if (*value == '=') value++;
+        pm_set_input_type(a, value);
+      }
       else if (o[1] == 'I') {
         if (o[2]) { if (!pm_arg_push(a, &a->inc_dirs, o + 2)) a->bad = 1; }
         else pending = PM_PEND_INC;
@@ -254,12 +339,12 @@ static void pm_parse_args_text(PmArgs* a, cstr text, u32 depth) {
       continue;
     } else if (!a->input) {
       a->input = pm_arg_str(a, buf);
-      if (!a->input || !pm_arg_push(a, &a->inputs, buf)) {
+      if (!a->input || !pm_input_push(a, buf)) {
         a->bad = 1;
         a->bad_opt = "out of memory while parsing the command line";
       }
     } else {
-      if (!pm_arg_push(a, &a->inputs, buf)) {
+      if (!pm_input_push(a, buf)) {
         a->bad = 1;
         a->bad_opt = "out of memory while parsing the command line";
       }
@@ -381,7 +466,9 @@ static void pm_print_preprocessed(Pp* pp, handle o) {
       last_line = t->line;
       first_on_line = 1;
     } else if (!first_on_line && prev) {
-      if (pp_need_space(prev, t)) pp_puts(" ");
+      if (pp_need_space(prev, t)
+          && !(pp->asm_mode && prev->len == 1 && prev->text[0] == '$'))
+        pp_puts(" ");
     }
     if (t->len) pp_put(t->text, t->len);
     prev = t;
@@ -418,7 +505,9 @@ static int pm_render_preprocessed(Pp* pp, PmBuf* b) {
       first_on_line = 1;
       prev = 0;
     } else if (!first_on_line && prev) {
-      if (pp_need_space(prev, t)) pm_emit_byte(b, ' ');
+      if (pp_need_space(prev, t)
+          && !(pp->asm_mode && prev->len == 1 && prev->text[0] == '$'))
+        pm_emit_byte(b, ' ');
     }
     if (t->len) {
       for (u64 k = 0; k < t->len; k++) pm_emit_byte(b, (u8)t->text[k]);
@@ -432,7 +521,9 @@ static int pm_render_preprocessed(Pp* pp, PmBuf* b) {
 
 // Shared include path setup for the driver's preprocessor, used by both C/C++
 // translation units and uppercase `.S` files.
-static int pm_pp_prepare_paths(PmArgs* a, Pp* pp, PmArena* arena) {
+static int pm_pp_prepare_paths(PmArgs* a, Pp* pp, PmArena* arena,
+                               cstr* diag_out) {
+  *diag_out = 0;
   static char exe[1024];
   static char dir[1024];
   static char sub[1024];
@@ -458,7 +549,10 @@ static int pm_pp_prepare_paths(PmArgs* a, Pp* pp, PmArena* arena) {
   cstr pack_diag = 0;
   cstr install_inc = pm_install_include(&pack_diag);
   if (install_inc) pp_add_include_dir(pp, install_inc);
-  else if (pack_diag) return 0;
+  else if (pack_diag) {
+    *diag_out = pack_diag;
+    return 0;
+  }
   for (u32 i = 0; i < a->inc_dirs.n; i++)
     pp_add_include_dir(pp, a->inc_dirs.v[i]);
   (void)arena;
@@ -573,12 +667,6 @@ static void pm_write_source_dep(PmArgs* a, Pp* pp) {
   pm_write_file(dep, b.p, b.n);
 }
 
-static int pm_source_input(cstr path) {
-  return pm_path_has_ext_ci(path, ".c") || pm_path_has_ext_ci(path, ".cc") ||
-         pm_path_has_ext_ci(path, ".cpp") || pm_path_has_ext_ci(path, ".cxx") ||
-         pm_path_has_ext_ci(path, ".c++");
-}
-
 static int pm_wants_asm(PmArgs* a) {
   return a->emit_asm || a->emit_asm_bytes;
 }
@@ -593,18 +681,76 @@ static int pm_path_ends_exact(cstr path, cstr ext) {
   return 1;
 }
 
-// `.s` (and `.asm`) are raw GAS input.  Uppercase `.S` is the conventional
-// preprocessed assembly spelling and goes through pmini's C preprocessor.
-static int pm_asm_raw_input(cstr path) {
-  return pm_path_ends_exact(path, ".s") || pm_path_has_ext_ci(path, ".asm");
+static int pm_path_has_extension(cstr path) {
+  int dot = 0;
+  for (u64 i = 0; path && path[i]; i++) {
+    if (path[i] == '/' || path[i] == '\\') dot = 0;
+    else if (path[i] == '.') dot = 1;
+  }
+  return dot;
 }
 
-static int pm_asm_pre_input(cstr path) {
-  return pm_path_ends_exact(path, ".S");
+// `.s` (and the extra `.asm` spelling this compiler accepts) are raw GAS
+// input.  Uppercase `.S` is the conventional preprocessed assembly spelling.
+// `-x` overrides the extension for the inputs that follow it, matching cpc's
+// per-file filetype state.
+static u8 pm_input_kind(cstr path, u8 forced) {
+  if (forced == PM_X_C) return PM_IK_C;
+  if (forced == PM_X_ASMPP) return PM_IK_ASM_PP;
+  if (forced == PM_X_BIN) return PM_IK_LINK;
+  if (!path || pm_eq(path, "-")) return PM_IK_C;
+  if (pm_path_ends_exact(path, ".S")) return PM_IK_ASM_PP;
+  if (pm_path_ends_exact(path, ".s") || pm_path_has_ext_ci(path, ".asm"))
+    return PM_IK_ASM_RAW;
+  if (pm_path_has_ext_ci(path, ".cc") || pm_path_has_ext_ci(path, ".cpp") ||
+      pm_path_has_ext_ci(path, ".cxx") || pm_path_has_ext_ci(path, ".c++"))
+    return PM_IK_CPP;
+  if (pm_path_has_ext_ci(path, ".c") || pm_path_has_ext_ci(path, ".h") ||
+      pm_path_has_ext_ci(path, ".i") || !pm_path_has_extension(path))
+    return PM_IK_C;
+  return PM_IK_LINK;
 }
 
-static int pm_asm_input(cstr path) {
-  return pm_asm_raw_input(path) || pm_asm_pre_input(path);
+static u8 pm_input_kind_at(PmArgs* a, u32 i) {
+  cstr path = i < a->inputs.n ? a->inputs.v[i] : a->input;
+  u8 forced = i < a->input_types.n ? a->input_types.v[i] : PM_X_AUTO;
+  return pm_input_kind(path, forced);
+}
+
+static int pm_kind_source(u8 kind) {
+  return kind == PM_IK_C || kind == PM_IK_CPP;
+}
+
+static int pm_kind_asm(u8 kind) {
+  return kind == PM_IK_ASM_RAW || kind == PM_IK_ASM_PP;
+}
+
+static int pm_args_stdin(PmArgs* a, PmBytes* out) {
+  if (!a->stdin_loaded) {
+    a->stdin_loaded = 1;
+    if (!pm_read_stdin(&a->stdin_bytes)) a->stdin_failed = 1;
+  }
+  if (a->stdin_failed) return 0;
+  *out = a->stdin_bytes;
+  return 1;
+}
+
+static void pm_output_path(cstr input, cstr output, cstr ext,
+                           char* path, u64 cap) {
+  if (output) {
+    u64 i = 0;
+    for (; output[i] && i + 1 < cap; i++) path[i] = output[i];
+    path[i] = 0;
+    return;
+  }
+  if (pm_eq(input, "-")) {
+    u64 n = 0;
+    if (n + 1 < cap) path[n++] = 'a';
+    for (u64 i = 0; ext[i] && n + 1 < cap; i++) path[n++] = ext[i];
+    path[n] = 0;
+    return;
+  }
+  pm_path_set_ext(input, ext, path, cap);
 }
 
 static int pm_find_library(PmArgs* a, cstr name, char* out, u64 cap) {
@@ -731,13 +877,8 @@ static u32 pm_run_link_inputs(PmArgs* a, handle out, handle err, PmArena* arena)
   }
 
   char path[1024];
-  if (a->output) {
-    u64 i = 0;
-    for (; a->output[i] && i + 1 < sizeof(path); i++) path[i] = a->output[i];
-    path[i] = 0;
-  } else {
-    pm_path_set_ext(a->input, a->resource_only ? ".obj" : ".exe", path, sizeof(path));
-  }
+  pm_output_path(a->input, a->output, a->resource_only ? ".obj" : ".exe",
+                 path, sizeof(path));
   if (a->resource_only) {
     if (!pm_obj_write_coff(obj, path, &lerr)) {
       pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "cannot write the object");
@@ -796,34 +937,24 @@ static u32 pm_exec_image(cstr path, handle err) {
   return code;
 }
 
-static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a, handle out, handle err) {
+static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a,
+                                    const u8* asm_text, u64 asm_len,
+                                    handle out, handle err) {
   char path[1024];
-  if (a->output) {
-    u64 i = 0;
-    for (; a->output[i] && i + 1 < sizeof(path); i++) path[i] = a->output[i];
-    path[i] = 0;
-  } else if (pm_wants_asm(a)) {
-    pm_path_set_ext(a->input, ".s", path, sizeof(path));
-  } else if (a->compile_only || a->resource_only) {
-    pm_path_set_ext(a->input, ".obj", path, sizeof(path));
-  } else {
-    pm_path_set_ext(a->input, ".exe", path, sizeof(path));
-  }
+  pm_output_path(a->input, a->output,
+                 pm_wants_asm(a) ? ".s"
+                 : (a->compile_only || a->resource_only) ? ".obj" : ".exe",
+                 path, sizeof(path));
   cstr lerr = 0;
   if (a->emit_asm) {
-    // An assembly input is already in the mnemonic vocabulary.  With no -o its
-    // default output is the input itself; with -o, copy it without routing an
-    // executable through a `.s` path.
-    if (a->output && !pm_eq(a->output, a->input)) {
-      PmBytes text;
-      text.data = 0;
-      if (!pm_read_file(a->input, &text) ||
-          !pm_write_file(path, text.data, text.len)) {
-        if (text.data) VirtualFree(text.data, 0, PM_MEM_RELEASE);
+    // A raw `.s` input already has its default output name.  A preprocessed
+    // `.S`, an `.asm`, stdin, or an explicit -o writes the exact text the
+    // assembler consumed.
+    if (!pm_eq(path, a->input)) {
+      if (!asm_text || !pm_write_file(path, asm_text, asm_len)) {
         pm_diag(err, "PM0031", path, 0, 0, "cannot write assembly");
         return PM_E_INTERNAL;
       }
-      VirtualFree(text.data, 0, PM_MEM_RELEASE);
     }
     pm_ws(out, "pmini: wrote ");
     pm_ws(out, path);
@@ -889,10 +1020,10 @@ static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a, handle out, handle er
 // one pass, so mixed C, C++, `.s`, `.S`, objects, and archives behave like one
 // linker invocation.
 
-static u32 pm_compile_source_module(PmArgs* a, cstr input, PmArena* arena,
-                                    PmObj** out_obj, handle err) {
-  *out_obj = 0;
-  if (!pm_file_exists(input)) {
+static u32 pm_pp_source_run(PmArgs* a, cstr input, u8 kind, int builtins,
+                            PmArena* arena, Pp** out_pp, handle err) {
+  *out_pp = 0;
+  if (!pm_eq(input, "-") && !pm_file_exists(input)) {
     pm_diag(err, "PM0003", input, 0, 0, "cannot read input file");
     return PM_E_FILE;
   }
@@ -902,28 +1033,46 @@ static u32 pm_compile_source_module(PmArgs* a, cstr input, PmArena* arena,
     return PM_E_INTERNAL;
   }
   pp_init(pp, arena);
-  int c_input = pm_path_has_ext_ci(input, ".c");
-  pp->builtins_prelude = c_input ? 0 : 1;
-  {
-    u64 n = pm_len(input);
-    if (n >= 2 && input[n - 2] == '.'
-        && (input[n - 1] == 'c' || input[n - 1] == 'C'))
-      pp_undef(pp, "__cplusplus", 11);
-  }
-  if (!pm_pp_prepare_paths(a, pp, arena)) {
+  int c_input = kind == PM_IK_C;
+  pp->builtins_prelude = builtins;
+  if (c_input) pp_undef(pp, "__cplusplus", 11);
+  cstr path_diag = 0;
+  if (!pm_pp_prepare_paths(a, pp, arena, &path_diag)) {
     pm_diag(err, "PM0035", pm_self_path(), 0, 0,
-            "could not resolve the shipped include directories");
+            path_diag ? path_diag : "could not resolve the shipped include directories");
     return PM_E_FILE;
   }
   for (u32 i = 0; i < a->defs.n; i++) pp_define_cmdline(pp, a->defs.v[i]);
   for (u32 i = 0; i < a->undefs.n; i++)
     pp_undef(pp, a->undefs.v[i], (u32)pm_len(a->undefs.v[i]));
+  if (pm_eq(input, "-")) {
+    PmBytes in;
+    if (!pm_args_stdin(a, &in)) {
+      pm_diag(err, "PM0003", input, 0, 0, "cannot read standard input");
+      return PM_E_FILE;
+    }
+    pp->given = in.data;
+    pp->given_len = in.len;
+    pp->given_name = input;
+  }
   if (!pp_run_with_forced(pp, input, a->forced_includes.v,
                           a->forced_includes.n)) {
     pm_diag(err, pp->err.code, pp->err.file, pp->err.line, pp->err.col,
             pp->err.msg);
     return PM_E_LEX;
   }
+  *out_pp = pp;
+  return PM_OK;
+}
+
+static u32 pm_compile_source_module(PmArgs* a, cstr input, u8 kind,
+                                    PmArena* arena,
+                                    PmObj** out_obj, handle err) {
+  *out_obj = 0;
+  int c_input = kind == PM_IK_C;
+  Pp* pp = 0;
+  u32 rc = pm_pp_source_run(a, input, kind, c_input ? 0 : 1, arena, &pp, err);
+  if (rc != PM_OK) return rc;
 
   PmComp* comp = (PmComp*)pm_alloc0(arena, sizeof(PmComp), 8);
   PmObj* obj = (PmObj*)pm_alloc0(arena, sizeof(PmObj), 8);
@@ -964,7 +1113,88 @@ static u32 pm_compile_source_module(PmArgs* a, cstr input, PmArena* arena,
   return PM_OK;
 }
 
-static u32 pm_assemble_file_module(PmArgs* a, cstr input, PmArena* arena,
+static u32 pm_pp_asm_run(PmArgs* a, cstr input, PmArena* arena,
+                         Pp** out_pp, handle err) {
+  *out_pp = 0;
+  Pp* pp = (Pp*)pm_alloc0(arena, sizeof(Pp), 8);
+  if (!pp) {
+    pm_diag(err, "PM0004", input, 0, 0, "preprocessor could not start");
+    return PM_E_INTERNAL;
+  }
+  pp_init(pp, arena);
+  pp->builtins_prelude = 0;
+  pp->asm_mode = 1;
+  pp_undef(pp, "__cplusplus", 11);
+  pp_define_number(pp, "__ASSEMBLER__", 1);
+  cstr path_diag = 0;
+  if (!pm_pp_prepare_paths(a, pp, arena, &path_diag)) {
+    pm_diag(err, "PM0035", pm_self_path(), 0, 0,
+            path_diag ? path_diag : "could not resolve the shipped include directories");
+    return PM_E_FILE;
+  }
+  for (u32 i = 0; i < a->defs.n; i++) pp_define_cmdline(pp, a->defs.v[i]);
+  for (u32 i = 0; i < a->undefs.n; i++)
+    pp_undef(pp, a->undefs.v[i], (u32)pm_len(a->undefs.v[i]));
+  if (pm_eq(input, "-")) {
+    PmBytes in;
+    if (!pm_args_stdin(a, &in)) {
+      pm_diag(err, "PM0003", input, 0, 0, "cannot read standard input");
+      return PM_E_FILE;
+    }
+    pp->given = in.data;
+    pp->given_len = in.len;
+    pp->given_name = input;
+  }
+  if (!pp_run_with_forced(pp, input, a->forced_includes.v,
+                          a->forced_includes.n)) {
+    pm_diag(err, pp->err.code, pp->err.file, pp->err.line, pp->err.col,
+            pp->err.msg);
+    return PM_E_LEX;
+  }
+  *out_pp = pp;
+  return PM_OK;
+}
+
+static u32 pm_asm_text(PmArgs* a, cstr input, u8 kind, PmArena* arena,
+                       PmBuf* pre, PmBytes* raw, const u8** src_out,
+                       u64* len_out, handle err) {
+  raw->data = 0;
+  raw->len = raw->cap = 0;
+  pm_buf_init(pre, arena, 0, 0);
+  if (kind == PM_IK_ASM_PP) {
+    Pp* pp = 0;
+    u32 rc = pm_pp_asm_run(a, input, arena, &pp, err);
+    if (rc != PM_OK) return rc;
+    if (!pm_render_preprocessed(pp, pre)) {
+      pm_diag(err, "PM0004", input, 0, 0,
+              "out of memory rendering preprocessed assembly");
+      return PM_E_INTERNAL;
+    }
+    *src_out = pre->p;
+    *len_out = pre->n;
+    return PM_OK;
+  }
+  if (pm_eq(input, "-")) {
+    PmBytes in;
+    if (!pm_args_stdin(a, &in)) {
+      pm_diag(err, "PM0003", input, 0, 0, "cannot read standard input");
+      return PM_E_FILE;
+    }
+    *src_out = in.data;
+    *len_out = in.len;
+    return PM_OK;
+  }
+  if (!pm_read_file(input, raw)) {
+    pm_diag(err, "PM0003", input, 0, 0, "cannot read input file");
+    return PM_E_FILE;
+  }
+  *src_out = raw->data;
+  *len_out = raw->len;
+  return PM_OK;
+}
+
+static u32 pm_assemble_file_module(PmArgs* a, cstr input, u8 kind,
+                                   PmArena* arena,
                                    PmObj** out_obj, handle err) {
   *out_obj = 0;
   PmObj* obj = (PmObj*)pm_alloc0(arena, sizeof(PmObj), 8);
@@ -977,46 +1207,8 @@ static u32 pm_assemble_file_module(PmArgs* a, cstr input, PmArena* arena,
   u64 len = 0;
   PmBytes raw;
   PmBuf pre;
-  pm_buf_init(&pre, arena, 0, 0);
-  if (pm_asm_pre_input(input)) {
-    Pp* pp = (Pp*)pm_alloc0(arena, sizeof(Pp), 8);
-    if (!pp) {
-      pm_diag(err, "PM0004", input, 0, 0, "preprocessor could not start");
-      return PM_E_INTERNAL;
-    }
-    pp_init(pp, arena);
-    pp->builtins_prelude = 0;
-    pp->asm_mode = 1;
-    pp_undef(pp, "__cplusplus", 11);
-    pp_define_number(pp, "__ASSEMBLER__", 1);
-    if (!pm_pp_prepare_paths(a, pp, arena)) {
-      pm_diag(err, "PM0035", pm_self_path(), 0, 0,
-              "could not resolve the shipped include directories");
-      return PM_E_FILE;
-    }
-    for (u32 i = 0; i < a->defs.n; i++) pp_define_cmdline(pp, a->defs.v[i]);
-    for (u32 i = 0; i < a->undefs.n; i++)
-      pp_undef(pp, a->undefs.v[i], (u32)pm_len(a->undefs.v[i]));
-    if (!pp_run_with_forced(pp, input, a->forced_includes.v,
-                            a->forced_includes.n)) {
-      pm_diag(err, pp->err.code, pp->err.file, pp->err.line, pp->err.col,
-              pp->err.msg);
-      return PM_E_LEX;
-    }
-    if (!pm_render_preprocessed(pp, &pre)) {
-      pm_diag(err, "PM0004", input, 0, 0, "out of memory rendering preprocessed assembly");
-      return PM_E_INTERNAL;
-    }
-    src = pre.p;
-    len = pre.n;
-  } else {
-    if (!pm_read_file(input, &raw)) {
-      pm_diag(err, "PM0003", input, 0, 0, "cannot read input file");
-      return PM_E_FILE;
-    }
-    src = raw.data;
-    len = raw.len;
-  }
+  u32 rc = pm_asm_text(a, input, kind, arena, &pre, &raw, &src, &len, err);
+  if (rc != PM_OK) return rc;
   u32 line = 0;
   cstr aerr = 0;
   int ok = pm_obj_assemble(obj, src, len, input, &line, &aerr);
@@ -1106,12 +1298,13 @@ static u32 pm_build_combined(PmArgs* a, PmArena* arena,
   pm_obj_init(all, arena);
   for (u32 i = 0; i < a->inputs.n; i++) {
     cstr input = a->inputs.v[i];
+    u8 kind = pm_input_kind_at(a, i);
     PmObj* mod = 0;
     u32 rc = PM_OK;
-    if (pm_source_input(input)) {
-      rc = pm_compile_source_module(a, input, arena, &mod, err);
-    } else if (pm_asm_input(input)) {
-      rc = pm_assemble_file_module(a, input, arena, &mod, err);
+    if (pm_kind_source(kind)) {
+      rc = pm_compile_source_module(a, input, kind, arena, &mod, err);
+    } else if (pm_kind_asm(kind)) {
+      rc = pm_assemble_file_module(a, input, kind, arena, &mod, err);
     } else {
       cstr lerr = 0;
       if (!pm_obj_load_link_file(all, input, !a->resource_only, &lerr)) {
@@ -1153,14 +1346,9 @@ static u32 pm_build_combined(PmArgs* a, PmArena* arena,
   }
 
   char path[1024];
-  if (a->output) {
-    u64 i = 0;
-    for (; a->output[i] && i + 1 < sizeof(path); i++) path[i] = a->output[i];
-    path[i] = 0;
-  } else {
-    pm_path_set_ext(a->input, (a->compile_only || a->resource_only) ? ".obj" : ".exe",
-                    path, sizeof(path));
-  }
+  pm_output_path(a->input, a->output,
+                 (a->compile_only || a->resource_only) ? ".obj" : ".exe",
+                 path, sizeof(path));
   cstr lerr = 0;
   if (a->compile_only || a->resource_only) {
     if (!pm_obj_write_coff(all, path, &lerr)) {
@@ -1197,6 +1385,48 @@ static u32 pm_build_combined(PmArgs* a, PmArena* arena,
     return PM_OK;
   }
   return pm_exec_image(path, err);
+}
+
+static u32 pm_preprocess_only(PmArgs* a, handle out, handle err,
+                              PmArena* arena) {
+  handle oh = out;
+  int close_output = 0;
+  if (a->output && !pm_eq(a->output, "-")) {
+    oh = CreateFileA(a->output, PM_ACCESS_WRITE, 0, 0, PM_CREATE_ALWAYS,
+                     PM_ATTR_NORMAL, 0);
+    if ((u64)oh == PM_INVALID_HANDLE) {
+      pm_diag(err, "PM0031", a->output, 0, 0, "cannot write preprocessed output");
+      return PM_E_INTERNAL;
+    }
+    close_output = 1;
+  }
+
+  for (u32 i = 0; i < a->inputs.n; i++) {
+    cstr input = a->inputs.v[i];
+    u8 kind = pm_input_kind_at(a, i);
+    if (kind == PM_IK_LINK) continue;
+    Pp* pp = 0;
+    u32 rc = pm_kind_asm(kind)
+             ? pm_pp_asm_run(a, input, arena, &pp, err)
+             : pm_pp_source_run(a, input, kind, 0, arena, &pp, err);
+    if (rc != PM_OK) {
+      if (close_output) CloseHandle(oh);
+      return rc;
+    }
+    pm_print_preprocessed(pp, oh);
+    pp_flush();
+    if (a->tokens) {
+      PmUnit u;
+      u.toks = pp->out.v;
+      u.ntoks = pp->out.n;
+      u.at = 0;
+      u.decls = u.stmts = u.exprs = u.directives = u.blocks = 0;
+      pm_stmt(&u);
+      pm_print_tokens(&u);
+    }
+  }
+  if (close_output) CloseHandle(oh);
+  return PM_OK;
 }
 
 static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
@@ -1241,14 +1471,29 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     return PM_OK;
   }
 
+  if (a->pre) {
+    pm_arena_init(arena, 64 * 1024);
+    if (pm_arena_full(arena)) {
+      pm_diag(err, "PM0004", a->input, 0, 0, "arena could not be allocated");
+      return PM_E_INTERNAL;
+    }
+    return pm_preprocess_only(a, out, err, arena);
+  }
+
+  if (pm_wants_asm(a) && a->inputs.n != 1) {
+    pm_diag(err, "PM0001", a->input, 0, 0,
+            "assembly text output requires exactly one input file");
+    return PM_E_USAGE;
+  }
+
   // Translation-unit compilation and linking: any assembly input, or more than
   // one input, takes the module pipeline.  A literal-looking `-S`/`-Sbytes`
   // request remains a single-unit export because one output text file cannot
   // represent several independent section streams without ambiguity.
-  if (!a->archive && !a->pre && !a->tokens && !a->why && !pm_wants_asm(a)) {
+  if (!a->archive && !a->tokens && !a->why && !pm_wants_asm(a)) {
     int has_asm = 0;
     for (u32 i = 0; i < a->inputs.n; i++)
-      if (pm_asm_input(a->inputs.v[i])) has_asm = 1;
+      if (pm_kind_asm(pm_input_kind_at(a, i))) has_asm = 1;
     if (has_asm || a->inputs.n > 1) {
       pm_arena_init(arena, 64 * 1024);
       if (pm_arena_full(arena)) {
@@ -1259,8 +1504,9 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     }
   }
 
-  if (!a->archive && a->input && pm_asm_input(a->input)) {
-    if (a->pre || a->tokens || a->why) {
+  u8 first_kind = a->input ? pm_input_kind_at(a, 0) : PM_IK_LINK;
+  if (!a->archive && a->input && pm_kind_asm(first_kind)) {
+    if (a->tokens || a->why) {
       pm_diag(err, "PM0001", a->input, 0, 0,
               "this analysis option is not supported for assembly input");
       return PM_E_USAGE;
@@ -1277,40 +1523,26 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
       return PM_E_INTERNAL;
     }
     pm_obj_init(obj, &asm_arena);
-    for (u32 i = 0; i < a->inputs.n; i++) {
-      cstr input = a->inputs.v[i];
-      if (pm_asm_input(input)) {
-        PmBytes src;
-        if (!pm_read_file(input, &src)) {
-          pm_diag(err, "PM0003", input, 0, 0, "cannot read input file");
-          return PM_E_FILE;
-        }
-        u32 line = 0;
-        cstr aerr = 0;
-        int ok = pm_obj_assemble(obj, src.data, src.len, input, &line, &aerr);
-        VirtualFree(src.data, 0, PM_MEM_RELEASE);
-        if (!ok) {
-          pm_diag(err, "PM0030", input, line, 1,
-                  aerr ? aerr : "assembly could not be read");
-          return PM_E_LEX;
-        }
-      } else if (pm_source_input(input)) {
-        pm_diag(err, "PM0001", input, 0, 0,
-                "mixed inputs cannot be exported as a single assembly file");
-        return PM_E_USAGE;
-      } else {
-        cstr lerr = 0;
-        if (!pm_obj_load_link_file(obj, input, !a->resource_only, &lerr)) {
-          pm_diag(err, "PM0031", input, 0, 0,
-                  lerr ? lerr : "cannot read link input");
-          return PM_E_INTERNAL;
-        }
-      }
+    PmBuf pre;
+    PmBytes raw;
+    const u8* src = 0;
+    u64 len = 0;
+    u32 rc = pm_asm_text(a, a->input, first_kind, &asm_arena,
+                         &pre, &raw, &src, &len, err);
+    if (rc != PM_OK) return rc;
+    u32 line = 0;
+    cstr aerr = 0;
+    int ok = pm_obj_assemble(obj, src, len, a->input, &line, &aerr);
+    if (raw.data) VirtualFree(raw.data, 0, PM_MEM_RELEASE);
+    if (!ok) {
+      pm_diag(err, "PM0030", a->input, line, 1,
+              aerr ? aerr : "assembly could not be read");
+      return PM_E_LEX;
     }
-    return pm_write_assembled_image(obj, a, out, err);
+    return pm_write_assembled_image(obj, a, src, len, out, err);
   }
 
-  if (a->archive || (a->input && !pm_source_input(a->input))) {
+  if (a->archive || (a->input && !pm_kind_source(first_kind))) {
     PmArena link_arena;
     pm_arena_init(&link_arena, 64 * 1024);
     if (pm_arena_full(&link_arena)) {
@@ -1320,7 +1552,7 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     return pm_run_link_inputs(a, out, err, &link_arena);
   }
 
-  if (!pm_file_exists(a->input)) {
+  if (!pm_eq(a->input, "-") && !pm_file_exists(a->input)) {
     pm_diag(err, "PM0003", a->input, 0, 0, "cannot read input file");
     return PM_E_FILE;
   }
@@ -1333,83 +1565,14 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     return PM_E_INTERNAL;
   }
 
-  Pp* pp = (Pp*)pm_alloc0(arena, sizeof(Pp), 8);
-  if (!pp) {
-    pm_diag(err, "PM0004", a->input, 0, 0, "preprocessor could not start");
-    return PM_E_INTERNAL;
-  }
-  pp_init(pp, arena);
-  int c_input = a->input && pm_path_has_ext_ci(a->input, ".c");
-  pp->builtins_prelude =
-    !c_input && (a->compile_only || pm_wants_asm(a) || a->run
-                 || a->output || a->why) ? 1 : 0;
-  {
-    u64 input_len = pm_len(a->input);
-    if (input_len >= 2 && a->input[input_len - 2] == '.'
-        && (a->input[input_len - 1] == 'c' || a->input[input_len - 1] == 'C')) {
-      pp_undef(pp, "__cplusplus", 11);
-    }
-  }
-  // The compiler ships a small named header set (compatibility.md).  It is
-  // found next to the running image and one level up, so a build works whether
-  // pmini is run from this tree or from a directory with the compiler on PATH.
-  {
-    // Static, not automatic: these four buffers are past a page and the
-    // bootstrap link set carries no stack probe.
-    static char exe[1024];
-    static char dir[1024];
-    static char sub[1024];
-    static char up[1024];
-    u32 n = GetModuleFileNameA(0, exe, sizeof(exe));
-    if (n && n < sizeof(exe)) {
-      pm_path_dir(exe, dir, sizeof(dir));
-      pm_path_join(dir, "include", sub, sizeof(sub));
-      pp_add_include_dir(pp, pm_arg_str(a, sub));
-      {
-        // One directory up from the image's directory: a compiler that lives in
-        // a build directory finds the shipped headers beside `src/`.
-        u64 dn = pm_len(dir);
-        while (dn > 0 && (dir[dn - 1] == '\\' || dir[dn - 1] == '/')) dn--;
-        while (dn > 0 && dir[dn - 1] != '\\' && dir[dn - 1] != '/') dn--;
-        while (dn > 0 && (dir[dn - 1] == '\\' || dir[dn - 1] == '/')) dn--;
-        if (dn >= sizeof(up)) dn = sizeof(up) - 1;
-        for (u64 i = 0; i < dn; i++) up[i] = dir[i];
-        up[dn] = 0;
-      }
-      pm_path_join(up, "include", sub, sizeof(sub));
-      pp_add_include_dir(pp, pm_arg_str(a, sub));
-    }
-    pp_add_include_dir(pp, "include");
-    // A packed image carries its own headers.  They are unpacked on first use
-    // and searched with the other system directories, so a pmini copied to a
-    // machine that has never seen this tree compiles a program that includes
-    // any shipped header with no -I at all.
-    cstr pack_diag = 0;
-    cstr install_inc = pm_install_include(&pack_diag);
-    if (install_inc) {
-      pp_add_include_dir(pp, install_inc);
-    } else if (pack_diag) {
-      pm_diag(err, "PM0035", pm_self_path(), 0, 0, pack_diag);
-      return PM_E_FILE;
-    }
-  }
-  for (u32 i = 0; i < a->inc_dirs.n; i++) pp_add_include_dir(pp, a->inc_dirs.v[i]);
-  if (pp->err.set) {
-    pm_diag(err, pp->err.code, pp->err.file, pp->err.line, pp->err.col, pp->err.msg);
-    return PM_E_LEX;
-  }
-  for (u32 i = 0; i < a->defs.n; i++) pp_define_cmdline(pp, a->defs.v[i]);
-  for (u32 i = 0; i < a->undefs.n; i++)
-    pp_undef(pp, a->undefs.v[i], (u32)pm_len(a->undefs.v[i]));
-
-  if (!pp_run_with_forced(pp, a->input, a->forced_includes.v,
-                          a->forced_includes.n)) {
-    pm_diag(err, pp->err.code, pp->err.file, pp->err.line, pp->err.col, pp->err.msg);
-    return PM_E_LEX;
-  }
+  int c_input = first_kind == PM_IK_C;
+  int builtins = !c_input && (a->compile_only || pm_wants_asm(a) || a->run
+                              || a->output || a->why) ? 1 : 0;
+  Pp* pp = 0;
+  u32 pp_rc = pm_pp_source_run(a, a->input, first_kind, builtins,
+                               arena, &pp, err);
+  if (pp_rc != PM_OK) return pp_rc;
   QueryPerformanceCounter(&t_b);
-
-  if (a->pre) pm_print_preprocessed(pp, out);
 
   if (a->compile_only || pm_wants_asm(a) || a->run || a->output || a->why) {
     // The front end runs over the preprocessed stream and emits as it goes.
@@ -1510,17 +1673,10 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     if (!wants_artifact) return PM_OK;   // -why-expr: evidence, no artifact
 
     char path[1024];
-    if (a->output) {
-      u64 i = 0;
-      for (; a->output[i] && i + 1 < sizeof(path); i++) path[i] = a->output[i];
-      path[i] = 0;
-    } else if (pm_wants_asm(a)) {
-      pm_path_set_ext(a->input, ".s", path, sizeof(path));
-    } else if (a->compile_only || a->resource_only) {
-      pm_path_set_ext(a->input, ".obj", path, sizeof(path));
-    } else {
-      pm_path_set_ext(a->input, ".exe", path, sizeof(path));
-    }
+    pm_output_path(a->input, a->output,
+                   pm_wants_asm(a) ? ".s"
+                   : (a->compile_only || a->resource_only) ? ".obj" : ".exe",
+                   path, sizeof(path));
 
   pm_emit_link_directives(obj, pp);
   PmLink k;
@@ -1612,6 +1768,11 @@ static u32 pm_run(PmArgs* a) {
   arena.failed = 0;
   u32 result = pm_run_inner(a, &arena);
   if (arena.head) pm_arena_free(&arena);
+  if (a->stdin_bytes.data) {
+    VirtualFree(a->stdin_bytes.data, 0, PM_MEM_RELEASE);
+    a->stdin_bytes.data = 0;
+    a->stdin_bytes.len = a->stdin_bytes.cap = 0;
+  }
   return result;
 }
 
@@ -1640,6 +1801,8 @@ static u32 pm_run_batch(cstr path, int keep_going, int markers) {
     pm_arena_init(&job_arena, 64 * 1024);
     job.arena = &job_arena;
     job.inputs.v = 0; job.inputs.n = job.inputs.cap = 0;
+    job.input_types.v = 0; job.input_types.n = job.input_types.cap = 0;
+    job.input_force = PM_X_AUTO;
     job.input = 0; job.output = 0;
     job.help = job.pre = job.tokens = job.compile_only = job.run = 0;
     job.emit_asm = job.emit_asm_bytes = 0;
@@ -1655,6 +1818,9 @@ static u32 pm_run_batch(cstr path, int keep_going, int markers) {
     job.pack_dir = 0; job.search_dirs = 0;
     job.resource_only = job.archive = job.dependency = job.warnings_as_error = 0;
     job.dep_file = 0; job.subsystem = 0; job.entry_name = 0; job.opt_level = 0;
+    job.stdin_bytes.data = 0;
+    job.stdin_bytes.len = job.stdin_bytes.cap = 0;
+    job.stdin_loaded = job.stdin_failed = 0;
     pm_parse_args_text(&job, line, 0);
     handle e = GetStdHandle(PM_STD_ERR);
     u64 started = GetTickCount64();
@@ -1713,6 +1879,8 @@ void _start(void) {
   pm_arena_init(&args_arena, 64 * 1024);
   a.arena = &args_arena;
   a.inputs.v = 0; a.inputs.n = a.inputs.cap = 0;
+  a.input_types.v = 0; a.input_types.n = a.input_types.cap = 0;
+  a.input_force = PM_X_AUTO;
   a.input = 0;
   a.output = 0;
   a.help = a.pre = a.tokens = a.compile_only = a.emit_asm = 0;
@@ -1732,6 +1900,9 @@ void _start(void) {
   a.subsystem = 0;
   a.entry_name = 0;
   a.opt_level = 0;
+  a.stdin_bytes.data = 0;
+  a.stdin_bytes.len = a.stdin_bytes.cap = 0;
+  a.stdin_loaded = a.stdin_failed = 0;
   pm_parse_args(&a);
   // `-anchor`: print where this image's entry point actually is, so a sampling
   // profiler can turn an instruction pointer into a map offset without knowing

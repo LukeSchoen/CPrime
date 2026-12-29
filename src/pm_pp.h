@@ -507,7 +507,7 @@ static int pp_paste(Pp* pp, const PmTok* a, const PmTok* b, PmTok out[4]) {
   // thousand pastes (test_identifier_table_growth.c) committed gigabytes and
   // left the machine with no commit for anything else.
   PmLexSink sk; pm_lex_flat(&sk, tmp, 16, sizeof(PmTok));
-  u64 got = pm_lex(s, n, &sk, pp->arena, &e);
+  u64 got = pm_lex(s, n, &sk, pp->arena, &e, 0);
   u64 count = got ? got - 1 : 0;
   if (count == 0) { out[0] = *a; return 1; }
   if (count > 4) count = 4;
@@ -1588,6 +1588,9 @@ static void pp_directive(Pp* pp, PpTok* line) {
   PpTok* d = line->next;
   if (!d) return;                       // a null directive
   if (d->t.kind != PM_TK_IDENT && d->t.kind != PM_TK_KEYWORD) {
+    // In GAS assembly, `#` begins a comment (and preprocessed line markers use
+    // `# 1 "file"`).  C keeps rejecting malformed directives.
+    if (pp->asm_mode) return;
     pp_error(pp, "PM0019", "unknown preprocessing directive", d->t.line, d->t.col);
     return;
   }
@@ -1766,6 +1769,13 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     for (u64 i = 0; i < src.len; i++) {
       u8 c = src.data[i];
       separated[n++] = c;
+      // A quote in a GAS `#` comment does not escape the line.  Leave a
+      // backslash-newline splice intact for a real continued literal, but end
+      // all other line-local quote state before the next `$name` is split.
+      if (c == '\n' || c == '\r') {
+        if (i == 0 || src.data[i - 1] != '\\') quote = 0;
+        continue;
+      }
       if (quote) {
         if (c == '\\' && i + 1 < src.len) separated[n++] = src.data[++i];
         else if (c == quote) quote = 0;
@@ -1815,7 +1825,8 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     return;
   }
   PmLexError le;
-  u64 ntoks = pm_lex((const char*)src.data, src.len, &sink, pp->arena, &le);
+  u64 ntoks = pm_lex((const char*)src.data, src.len, &sink, pp->arena, &le,
+                     pp->asm_mode);
   if (le.set) {
     pp->err.set = 1;
     pp->err.code = le.code;
@@ -2059,7 +2070,7 @@ static void pp_define_cmdline(Pp* pp, cstr spec) {
   }
   PmLexError le;
   PmLexSink sk; pm_lex_flat(&sk, bt, vl + 2, sizeof(PmTok));
-  u64 got = pm_lex(value, vl, &sk, pp->arena, &le);
+  u64 got = pm_lex(value, vl, &sk, pp->arena, &le, 0);
   if (le.set) {
     pp->err.set = 1;
     pp->err.code = le.code;

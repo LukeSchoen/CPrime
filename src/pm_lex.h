@@ -135,6 +135,8 @@ struct PmLexer {
   int         overflow;
   int         spliced;    // a backslash-newline was removed while scanning this
                           // token, so its spelling is not the bytes as written
+  int         asm_mode;   // GAS `#` comments, except on directive lines
+  int         asm_directive_line;
   PmLexError* err;
 };
 
@@ -158,6 +160,8 @@ static void pm_lex_init(PmLexer* L, const char* s, u64 n, PmLexSink* sink,
   L->count = 0;
   L->overflow = 0;
   L->spliced = 0;
+  L->asm_mode = 0;
+  L->asm_directive_line = 0;
   L->err = err;
   err->set = 0;
   err->code = "";
@@ -182,10 +186,12 @@ static void pm_lex_adv_slow(PmLexer* L) {
     L->line++;
     L->line_start = L->i;
     L->bol = 1;
+    L->asm_directive_line = 0;
   } else if (c == '\n') {
     L->line++;
     L->line_start = L->i;
     L->bol = 1;
+    L->asm_directive_line = 0;
   }
 }
 
@@ -457,6 +463,42 @@ static u32 pm_scan_header_name(const char* s, u64 n, u64 i) {
 
 // --- the leaf --------------------------------------------------------------
 
+// In GAS assembly, `#` starts a line comment unless the line is a real
+// preprocessing directive.  Keep `#`/`##` available on directive lines (for
+// stringification and paste), and skip every other `#...` run before C token
+// rules can reject an apostrophe or quote inside an assembly comment.
+static int pm_lex_asm_hash(PmLexer* L) {
+  if (L->asm_directive_line) return 1;
+  u64 skip = L->i + 1;
+  if (!L->bol) {
+    while (skip < L->n && L->s[skip] != '\n' && L->s[skip] != '\r') skip++;
+    L->i = skip;
+    return 0;
+  }
+  while (skip < L->n && (L->s[skip] == ' ' || L->s[skip] == '\t')) skip++;
+  u64 start = skip;
+  while (skip < L->n &&
+         ((L->s[skip] >= 'a' && L->s[skip] <= 'z') ||
+          (L->s[skip] >= 'A' && L->s[skip] <= 'Z') ||
+          (L->s[skip] >= '0' && L->s[skip] <= '9') ||
+          L->s[skip] == '_')) skip++;
+  u64 len = skip - start;
+  static const cstr directives[] = {
+    "define", "undef", "include", "include_next", "if", "ifdef", "ifndef",
+    "elif", "else", "endif", "line", "pragma", "error", "warning"
+  };
+  for (u32 i = 0; i < sizeof(directives) / sizeof(directives[0]); i++) {
+    u64 dl = pm_len(directives[i]);
+    if (dl == len && pm_eq_n(L->s + start, directives[i], dl)) {
+      L->asm_directive_line = 1;
+      return 1;
+    }
+  }
+  while (skip < L->n && L->s[skip] != '\n' && L->s[skip] != '\r') skip++;
+  L->i = skip;
+  return 0;
+}
+
 // Whitespace, comments and splices.  Returns 0 at end of input.
 static int pm_lex_skip(PmLexer* L) {
   for (;;) {
@@ -464,6 +506,10 @@ static int pm_lex_skip(PmLexer* L) {
     if (L->i >= L->n) return 0;
     char c = L->s[L->i];
 
+    if (L->asm_mode && c == '#') {
+      if (!pm_lex_asm_hash(L)) continue;
+      return 1;
+    }
     if (c == ' ' || c == '\t' || c == '\v' || c == '\f') {
       // A run of blanks, advanced in one loop with no call per byte.  A splice
       // cannot start with a blank, so the run is safe to take whole and the top
@@ -544,9 +590,10 @@ static int pm_lex_skip(PmLexer* L) {
 // The main scan.  Returns the token count; the last token is always END, so the
 // loop that consumes the stream never needs a bounds check of its own.
 static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
-                  PmLexError* err) {
+                  PmLexError* err, int asm_mode) {
   PmLexer L;
   pm_lex_init(&L, s, n, sink, arena, err);
+  L.asm_mode = asm_mode;
   PmLexSink* pm_lex_sink_ = sink;
   // The keyword and punctuator tables are indexed once per process; asking for
   // that once here keeps a flag test out of the per-token path.
@@ -563,11 +610,16 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
       while (i < L.n) {
         char d = L.s[i];
         if (d == ' ' || d == '\t' || d == '\v' || d == '\f') { i++; continue; }
-        if (d == '\n') { i++; L.line++; L.line_start = i; L.bol = 1; continue; }
+        if (d == '\n') {
+          i++; L.line++; L.line_start = i; L.bol = 1;
+          L.asm_directive_line = 0;
+          continue;
+        }
         if (d == '\r') {
           i++;
           if (i < L.n && L.s[i] == '\n') i++;
           L.line++; L.line_start = i; L.bol = 1;
+          L.asm_directive_line = 0;
           continue;
         }
         break;
@@ -577,6 +629,7 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
     if (L.i >= L.n) break;
     {
       char d0 = L.s[L.i];
+      if (d0 == '#' && L.asm_mode && !pm_lex_asm_hash(&L)) continue;
       if (d0 == '/' || d0 == '\\') {
         // The function takes splices, comments and whatever whitespace follows
         // them.  If it stops on a '/' that is a division operator it has

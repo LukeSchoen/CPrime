@@ -1,0 +1,12 @@
+# Forced ASMPP input: `-x a` preprocesses this file even though its extension
+# is not one the driver recognizes on its own.
+#define TYPED_ANSWER 42
+# GAS comments beginning with '#' must not look like malformed directives,
+# even when the comment contains an unmatched apostrophe: modelist' label.
+.text
+.globl asm_add42
+.type asm_add42,@function
+asm_add42:
+  mov $TYPED_ANSWER, %eax
+  ret
+.size asm_add42, .-asm_add42

@@ -47,6 +47,10 @@ typedef const char*        cstr;
 #define PM_MEM_RELEASE    0x00008000u
 #define PM_PAGE_READWRITE 0x00000004u
 #define PM_INVALID_HANDLE 0xFFFFFFFFFFFFFFFFull
+#define PM_ERROR_ACCESS_DENIED      5u
+#define PM_ERROR_HANDLE_EOF   38u
+#define PM_ERROR_SHARING_VIOLATION 32u
+#define PM_ERROR_BROKEN_PIPE 109u
 
 // --- the imports -----------------------------------------------------------
 
@@ -54,6 +58,7 @@ PM_EXTERN_C_BEGIN
 handle GetStdHandle(u32 which);
 int    WriteFile(handle h, const void* buf, u32 n, u32* wrote, void* ov);
 int    ReadFile(handle h, void* buf, u32 n, u32* got, void* ov);
+u32    GetLastError(void);
 handle CreateFileA(cstr name, u32 access, u32 share, void* sa, u32 disp,
                    u32 flags, handle proto);
 int    CloseHandle(handle h);
@@ -326,6 +331,58 @@ static int pm_read_file(cstr path, PmBytes* out) {
   return 1;
 }
 
+// Reads stdin to EOF into a growing allocation.  Command-line tools use `-` as
+// the input spelling; the stream has no size to query, so start small and
+// double through VirtualAlloc as data arrives.
+static int pm_read_stdin(PmBytes* out) {
+  out->data = 0;
+  out->len = 0;
+  out->cap = 0;
+
+  handle h = GetStdHandle(PM_STD_IN);
+  if ((u64)h == PM_INVALID_HANDLE) return 0;
+
+  static u8 chunk[8192];
+  for (;;) {
+    u32 got = 0;
+    if (!ReadFile(h, chunk, sizeof(chunk), &got, 0)) {
+      u32 e = GetLastError();
+      if (e == PM_ERROR_BROKEN_PIPE || e == PM_ERROR_HANDLE_EOF) break;
+      if (out->data) VirtualFree(out->data, 0, PM_MEM_RELEASE);
+      out->data = 0;
+      out->len = 0;
+      out->cap = 0;
+      return 0;
+    }
+    if (!got) break;
+    if (out->len + got > out->cap) {
+      u64 cap = out->cap ? out->cap * 2 : 65536;
+      while (cap < out->len + got) cap *= 2;
+      u8* grown = (u8*)VirtualAlloc(0, cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                                    PM_PAGE_READWRITE);
+      if (!grown) {
+        if (out->data) VirtualFree(out->data, 0, PM_MEM_RELEASE);
+        out->data = 0;
+        out->len = 0;
+        out->cap = 0;
+        return 0;
+      }
+      for (u64 i = 0; i < out->len; i++) grown[i] = out->data[i];
+      if (out->data) VirtualFree(out->data, 0, PM_MEM_RELEASE);
+      out->data = grown;
+      out->cap = cap;
+    }
+    for (u32 i = 0; i < got; i++) out->data[out->len++] = chunk[i];
+  }
+  if (!out->data) {
+    out->data = (u8*)VirtualAlloc(0, 1, PM_MEM_COMMIT | PM_MEM_RESERVE,
+                                  PM_PAGE_READWRITE);
+    if (!out->data) return 0;
+    out->cap = 1;
+  }
+  return 1;
+}
+
 // A cheap "is there a file here": opening and closing is enough, and the caller
 // only needs to decide whether to report a readable-file diagnostic.
 static int pm_file_exists(cstr path) {
@@ -340,8 +397,19 @@ static int pm_file_exists(cstr path) {
 // an object file, an executable image, and the preprocessed text, so one
 // straight loop over the bytes is the whole requirement.
 static int pm_write_file(cstr path, const void* data, u64 n) {
-  handle h = CreateFileA(path, PM_ACCESS_WRITE, 0, 0, PM_CREATE_ALWAYS,
-                         PM_ATTR_NORMAL, 0);
+  handle h = (handle)PM_INVALID_HANDLE;
+  // A just-written image can briefly be held by a Windows scanner or client.
+  // Retry only the two transient lock errors for a bounded 100 ms total; a
+  // genuinely read-only or invalid path still fails immediately.
+  for (u32 attempt = 0; attempt < 50; attempt++) {
+    h = CreateFileA(path, PM_ACCESS_WRITE, 0, 0, PM_CREATE_ALWAYS,
+                    PM_ATTR_NORMAL, 0);
+    if ((u64)h != PM_INVALID_HANDLE) break;
+    u32 e = GetLastError();
+    if (e != PM_ERROR_SHARING_VIOLATION && e != PM_ERROR_ACCESS_DENIED) return 0;
+    u64 until = GetTickCount64() + 2;
+    while (GetTickCount64() < until) { }
+  }
   if ((u64)h == PM_INVALID_HANDLE) return 0;
   const u8* b = (const u8*)data;
   u64 done = 0;

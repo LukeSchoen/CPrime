@@ -957,7 +957,16 @@ static int gate_asm(void) {
     "build/asm-hello.exe", "build/asm-features.exe", "build/asm-mixed.exe",
     "build/asm-macros.exe", "build/asm-inline.exe", "build/asm-inline.s",
     "build/asm-inline.obj", "build/asm-inline.rt.exe",
-    "build/asm-global.exe", "build/asm-bswap.exe"
+    "build/asm-global.exe", "build/asm-bswap.exe",
+    "build/asm-macros.i", "build/asm-macros-text.s",
+    "build/asm-macros-text.obj", "build/asm-macros-text.exe",
+    "build/asm-macros-direct.obj", "build/asm-macros-bytes.s",
+    "build/asm-macros-bytes.obj", "build/asm-macros-bytes.exe",
+    "build/asm-pre-c.i", "build/asm-pre-c.obj", "build/asm-pre-c.exe",
+    "build/asm-typed.exe", "build/asm-c-forced.exe",
+    "build/asm-blink.obj", "build/asm-blink.exe",
+    "build/asm-stdin-a.exe", "build/asm-stdin-c.exe", "build/asm-pipe-a.exe",
+    "build/asm-multi.s"
   };
   for (u32 i = 0; i < sizeof(clean) / sizeof(clean[0]); i++)
     DeleteFileA(clean[i]);
@@ -1153,9 +1162,190 @@ static int gate_asm(void) {
   text_line(&t, bswap_inline ? "GNU byte-swap inline regressions: yes"
                              : "GNU byte-swap inline regressions: FAIL");
 
+  int pre_stdout = 0, pre_file = 0, pre_s_comments = 0, pre_multi = 0;
+  int pre_dash = 0, pre_c = 0;
+  if (pm_spawn("build/pmini.exe -E tests/asm/macros.S", &p)) {
+    pre_stdout = p.exit == 0
+                 && pm_contains(p.out, p.out_len, "movl $42, %eax")
+                 && !pm_contains(p.out, p.out_len, "ASM_ANSWER")
+                 && !pm_contains(p.out, p.out_len, "#if");
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe -E tests/asm/macros.S -o build/asm-macros.i", &p)) {
+    PmBytes f;
+    f.data = 0;
+    if (p.exit == 0 && pm_read_file("build/asm-macros.i", &f)) {
+      pre_file = pm_contains(f.data, f.len, "movl $42, %eax")
+                 && !pm_contains(f.data, f.len, "ASM_ANSWER");
+      VirtualFree(f.data, 0, PM_MEM_RELEASE);
+    }
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe -E tests/asm/hello.s", &p)) {
+    pre_s_comments = p.exit == 0
+                     && pm_contains(p.out, p.out_len, "main:")
+                     && pm_contains(p.out, p.out_len, "movl $42, %eax");
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe -E tests/asm/hello.s tests/asm/macros.S", &p)) {
+    pre_multi = p.exit == 0
+                && pm_contains(p.out, p.out_len, "main:")
+                && pm_contains(p.out, p.out_len, "asm_pre_answer:");
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe -E -o - tests/asm/macros.S", &p)) {
+    pre_dash = p.exit == 0 && pm_contains(p.out, p.out_len, "movl $42, %eax");
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("build/pmini.exe -E tests/c/basics.c -o build/asm-pre-c.i", &p)) {
+    pre_c = p.exit == 0 && pm_file_exists("build/asm-pre-c.i")
+            && !pm_file_exists("build/asm-pre-c.obj")
+            && !pm_file_exists("build/asm-pre-c.exe");
+    pm_proc_free(&p);
+  }
+  text_line(&t, pre_stdout && pre_file && pre_s_comments && pre_multi
+                   && pre_dash && pre_c
+                    ? "-E assembly and -o file/stdout: yes"
+                    : "-E assembly and -o file/stdout: FAIL");
+
+  int pp_text = 0;
+  if (pm_spawn("build/pmini.exe -S tests/asm/macros.S -o build/asm-macros-text.s", &p)) {
+    PmBytes f;
+    f.data = 0;
+    if (p.exit == 0 && pm_read_file("build/asm-macros-text.s", &f)) {
+      pp_text = pm_contains(f.data, f.len, "movl $42, %eax")
+                && !pm_contains(f.data, f.len, "ASM_ANSWER")
+                && !pm_contains(f.data, f.len, "#if");
+      VirtualFree(f.data, 0, PM_MEM_RELEASE);
+    }
+    pm_proc_free(&p);
+  }
+  if (pp_text && pm_spawn("build/pmini.exe -c build/asm-macros-text.s -o build/asm-macros-text.obj", &p)) {
+    pp_text = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (pp_text && pm_spawn("build/pmini.exe tests/asm/macros_main.cpp build/asm-macros-text.obj -o build/asm-macros-text.exe", &p)) {
+    pp_text = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (pp_text && pm_spawn("build/asm-macros-text.exe", &p)) {
+    pp_text = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, pp_text ? "-S .S preprocessed text reassembles and runs: yes"
+                        : "-S .S preprocessed text reassembles and runs: FAIL");
+
+  int pp_bytes = 0;
+  if (pm_spawn("build/pmini.exe -c tests/asm/macros.S -o build/asm-macros-direct.obj", &p)) {
+    pp_bytes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (pp_bytes && pm_spawn("build/pmini.exe -Sbytes tests/asm/macros.S -o build/asm-macros-bytes.s", &p)) {
+    pp_bytes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (pp_bytes && pm_spawn("build/pmini.exe -c build/asm-macros-bytes.s -o build/asm-macros-bytes.obj", &p)) {
+    pp_bytes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  pp_bytes = pp_bytes
+             && coff_sections_equal("build/asm-macros-direct.obj",
+                                    "build/asm-macros-bytes.obj");
+  if (pp_bytes && pm_spawn("build/pmini.exe tests/asm/macros_main.cpp build/asm-macros-bytes.obj -o build/asm-macros-bytes.exe", &p)) {
+    pp_bytes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (pp_bytes && pm_spawn("build/asm-macros-bytes.exe", &p)) {
+    pp_bytes = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, pp_bytes ? "-Sbytes .S matches direct object and runs: yes"
+                         : "-Sbytes .S matches direct object and runs: FAIL");
+
+  int typed = 0, forced_c = 0, forced_bin = 0;
+  if (pm_spawn("build/pmini.exe -x a tests/asm/typed_add.src -x n tests/asm/mixed_main.cpp -o build/asm-typed.exe", &p)) {
+    typed = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (typed && pm_spawn("build/asm-typed.exe", &p)) {
+    typed = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  text_line(&t, typed ? "-x a preprocesses arbitrary input; -x n restores auto: yes"
+                      : "-x a preprocesses arbitrary input; -x n restores auto: FAIL");
+
+  if (pm_spawn("build/pmini.exe -x c tests/asm/c_forced.txt -o build/asm-c-forced.exe", &p)) {
+    forced_c = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (forced_c && pm_spawn("build/asm-c-forced.exe", &p)) {
+    forced_c = p.exit == 42;
+    pm_proc_free(&p);
+  }
+  text_line(&t, forced_c ? "-x c compiles a non-C extension: yes"
+                         : "-x c compiles a non-C extension: FAIL");
+
+  if (pm_spawn("build/pmini.exe -c tests/asm/hello.s -o build/asm-blink.obj", &p)) {
+    forced_bin = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (forced_bin && pm_spawn("build/pmini.exe -x b build/asm-blink.obj -o build/asm-blink.exe", &p)) {
+    forced_bin = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (forced_bin && pm_spawn("build/asm-blink.exe", &p)) {
+    forced_bin = p.exit == 42;
+    pm_proc_free(&p);
+  }
+  text_line(&t, forced_bin ? "-x b links an explicitly typed binary input: yes"
+                           : "-x b links an explicitly typed binary input: FAIL");
+
+  int stdin_asm = 0, stdin_c = 0, stdin_pipe = 0;
+  if (pm_spawn("cmd /d /c \"build/pmini.exe -x a - -o build/asm-stdin-a.exe < tests/asm/hello.s\"", &p)) {
+    stdin_asm = p.exit == 0 && pm_file_exists("build/asm-stdin-a.exe");
+    pm_proc_free(&p);
+  }
+  if (stdin_asm && pm_spawn("build/asm-stdin-a.exe", &p)) {
+    stdin_asm = p.exit == 42;
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("cmd /d /c \"build/pmini.exe -x c - -o build/asm-stdin-c.exe < tests/asm/c_forced.txt\"", &p)) {
+    stdin_c = p.exit == 0 && pm_file_exists("build/asm-stdin-c.exe");
+    pm_proc_free(&p);
+  }
+  if (stdin_c && pm_spawn("build/asm-stdin-c.exe", &p)) {
+    stdin_c = p.exit == 42;
+    pm_proc_free(&p);
+  }
+  if (pm_spawn("cmd /d /c \"type tests/asm/hello.s | build/pmini.exe -x a - -o build/asm-pipe-a.exe\"", &p)) {
+    stdin_pipe = p.exit == 0 && pm_file_exists("build/asm-pipe-a.exe");
+    pm_proc_free(&p);
+  }
+  if (stdin_pipe && pm_spawn("build/asm-pipe-a.exe", &p)) {
+    stdin_pipe = p.exit == 42;
+    pm_proc_free(&p);
+  }
+  text_line(&t, stdin_asm && stdin_c && stdin_pipe
+                    ? "stdin assembly/C from file and pipe compile and run: yes"
+                    : "stdin assembly/C from file and pipe compile and run: FAIL");
+
+  int multi_s_rejected = 0;
+  if (pm_spawn("build/pmini.exe -S tests/asm/roundtrip.cpp tests/asm/roundtrip_shapes.cpp -o build/asm-multi.s", &p)) {
+    multi_s_rejected = p.exit != 0
+                       && pm_contains(p.out, p.out_len, "PM0001")
+                       && !pm_file_exists("build/asm-multi.s");
+    pm_proc_free(&p);
+  }
+  text_line(&t, multi_s_rejected ? "multiple -S inputs reject instead of dropping one: yes"
+                                 : "multiple -S inputs reject instead of dropping one: FAIL");
+
   int pass = emitted && text_ok && assembled && linked && ran && shapes
              && bytes_exact && hand && features && mixed && macros
-             && inline_ok && inline_rt && global_asm && bswap_inline;
+             && inline_ok && inline_rt && global_asm && bswap_inline
+             && pre_stdout && pre_file && pre_s_comments && pre_multi
+             && pre_dash && pre_c && pp_text && pp_bytes && typed
+             && forced_c && forced_bin && stdin_asm && stdin_c && stdin_pipe
+             && multi_s_rejected;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g2-asm.txt", t.p, t.n);
   pm_write(o, t.p, t.n);
@@ -2701,13 +2891,28 @@ static int gate_lib() {
     static char cmd[2048];
     pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/lib_hdr.exe build/lib_hdr.cpp");
     PmProc p;
-    if (!pm_spawn(cmd, &p)) { not_compiled++; continue; }
+    if (!pm_spawn(cmd, &p)) {
+      text_line(&t, "  could not start the compiler for the header");
+      not_compiled++;
+      continue;
+    }
     u32 pexit = p.exit;
-    pm_proc_free(&p);
     if (pexit != 0) {
       text_str(&t, "  does not compile alone: "); text_line(&t, listed[i]);
+      text_str(&t, "    exit "); text_u64(&t, pexit); text_str(&t, ": ");
+      u64 n = p.out_len < 200 ? p.out_len : 200;
+      for (u64 q = 0; q < n; q++) {
+        u8 ch = p.out[q];
+        if (ch == '\r' || ch == '\n') {
+          if (t.n + 1 < t.cap) t.p[t.n++] = ' ';
+        } else if (ch >= 32 && ch < 127) {
+          if (t.n + 1 < t.cap) t.p[t.n++] = ch;
+        }
+      }
+      if (t.n + 1 < t.cap) t.p[t.n++] = '\n';
       not_compiled++;
     }
+    pm_proc_free(&p);
   }
   // Nothing in `include/` beyond the list.
   {
