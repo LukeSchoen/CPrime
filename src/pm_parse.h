@@ -2889,6 +2889,11 @@ static void gen_lvalue_addr(PmP* p, PmVal* v) { gen_addr(p, v); }
 // at address 5).  A cast to any other type materializes the operand first.
 static void gen_cast(PmP* p, PmVal* v, PmType* to) {
   PmType* fromt = v->type;
+  // Only an integer *literal* zero (or nullptr/__null) is a null pointer
+  // constant.  A casted zero has the target type and loses that category:
+  // `(void*)0` must not become `const char*`, and `(char)0` must prefer bool
+  // over a pointer or a user-defined conversion.
+  v->null_lit = 0;
   if (to && (to->kind == PM_TY_LREF || to->kind == PM_TY_RREF)) {
     if (v->type && (v->type->kind == PM_TY_LREF || v->type->kind == PM_TY_RREF)) {
       gen_lvalue_addr(p, v);          // a reference variable names its referent
@@ -22876,9 +22881,12 @@ static u32 pm_rank_one(PmP* p, PmType* A, PmType* P, int a_null) {
       // and `f(int*)` accepted a `const int*` argument (`build/ic1.cpp`).
       u32 af = Ab->base ? (Ab->base->flags & (PM_TF_CONST | PM_TF_VOLATILE)) : 0;
       u32 pf = P->base ? (P->base->flags & (PM_TF_CONST | PM_TF_VOLATILE)) : 0;
-      // (the direction test is parked while a *pack* parameter of the shape
-      // `const T*...` loses its own qualification on replay - probes pp9/pp10)
-      return PM_RK_CONV;
+      if ((af & ~pf) == 0) return PM_RK_CONV;
+      // A pack parameter of the shape `const T*...` can lose its own
+      // qualification during replay (probes pp9/pp10); keep that replay
+      // viable while rejecting genuine const-dropping conversions.
+      if (P->base && P->base->is_tpack) return PM_RK_CONV;
+      return PM_RK_NONE;
     }
     if (Ab->base && P->base && Ab->base->kind == PM_TY_FUNC
         && P->base->kind == PM_TY_FUNC) {
@@ -22928,6 +22936,14 @@ static u32 pm_rank_one(PmP* p, PmType* A, PmType* P, int a_null) {
   if (Ab->kind == PM_TY_FUNC && P->kind == PM_TY_PTR && P->base
       && P->base->kind == PM_TY_FUNC) {
     return pm_types_same(Ab, P->base) ? PM_RK_EXACT : PM_RK_NONE;
+  }
+  // A pointer, member pointer or null pointer converts to bool by a boolean
+  // conversion ([conv.bool]).  This is a standard conversion, not an exact
+  // match, and it must be seen before the pointer veto below.
+  if (P->kind == PM_TY_BOOL
+      && (Ab->kind == PM_TY_PTR || Ab->kind == PM_TY_MEMBERPTR
+          || Ab->kind == PM_TY_NULLPTR)) {
+    return PM_RK_CONV;
   }
   if (Ab->kind == PM_TY_PTR || P->kind == PM_TY_PTR) return PM_RK_NONE;
   // Distinct enumeration types do not implicitly convert into each other.  An
@@ -23314,9 +23330,21 @@ static int pm_rank_cand(PmP* p, PmType** argt, const u8* argnull, const u8* argl
   if (nargs > ft->nparams && !ft->variadic) return 0;
   u32 lo = 0;
   for (u32 i = 0; i < nargs; i++) {
-    if (i < ft->nparams
-        && !pm_ref_bind_ok(ft->params[i], arglv ? arglv[i] : 0, argt[i])) {
-      return 0;
+    if (i < ft->nparams) {
+      PmType* param = ft->params[i];
+      int binds = pm_ref_bind_ok(param, arglv ? arglv[i] : 0, argt[i]);
+      // An rvalue reference can bind a temporary produced by a standard
+      // conversion of an lvalue (`bool&&` from `int*` or `nullptr`): the
+      // converted value is a prvalue even though the source is an lvalue.
+      if (!binds && param && param->kind == PM_TY_RREF && argt[i]) {
+        PmType* from = pm_strip_cv(pm_strip_ref(argt[i]));
+        PmType* to = param->base ? pm_strip_cv(param->base) : 0;
+        if (from && to && !pm_types_same_cv(from, to)
+            && pm_rank_one(p, argt[i], param->base,
+                           argnull ? argnull[i] : 0) > PM_RK_NONE)
+          binds = 1;
+      }
+      if (!binds) return 0;
     }
     u32 r = (i < ft->nparams) ? pm_rank_one(p, argt[i], ft->params[i],
                                             argnull ? argnull[i] : 0)
@@ -23535,6 +23563,33 @@ static int pm_cand_better(PmP* p, const u32* ra, const u32* rb, u32 n, PmSym* a,
       if (pm_is_base_of(rarec, rbrec)) return 1;      // b's base is a base of a's: a nearer
       if (pm_is_base_of(rbrec, rarec)) return 0;
     }
+  }
+  // Equal conversion rows for a pointer argument: a parameter naming a
+  // specific pointee is better than generic `void*`.
+  if (argt) for (u32 i = 0; i < n; i++) {
+    if (!argt[i] || pm_strip_cv(pm_strip_ref(argt[i]))->kind != PM_TY_PTR)
+      continue;
+    PmType* pa = (a->type && i < a->type->nparams) ? a->type->params[i] : 0;
+    PmType* pb = (b->type && i < b->type->nparams) ? b->type->params[i] : 0;
+    int av = pm_param_is_voidptr(pa), bv = pm_param_is_voidptr(pb);
+    // A pointer parameter names a direct pointer conversion; CPrime ranks it
+    // above the boolean conversion used for a bool parameter.
+    PmType* as = pa ? pm_strip_cv(pm_strip_ref(pa)) : 0;
+    PmType* bs = pb ? pm_strip_cv(pm_strip_ref(pb)) : 0;
+    int ap = as && as->kind == PM_TY_PTR;
+    int bp = bs && bs->kind == PM_TY_PTR;
+    if (ap && bs && bs->kind == PM_TY_BOOL) return 1;
+    if (bp && as && as->kind == PM_TY_BOOL) return 0;
+    if (av != bv) return bv;
+  }
+  // Equal conversion rows: CPrime prefers the overload whose written parameter
+  // count matches the call over one that must fill a trailing default.
+  if (a->is_member && b->is_member
+      && a->type && b->type && a->type->kind == PM_TY_FUNC
+      && b->type->kind == PM_TY_FUNC) {
+    int a_exact = a->type->nparams == n;
+    int b_exact = b->type->nparams == n;
+    if (a_exact != b_exact) return a_exact;
   }
   // Equal rows: a non-template beats a template; otherwise ambiguous.
   int at = ta ? 1 : 0, bt = tb ? 1 : 0;
@@ -28576,7 +28631,7 @@ static int pm_sync_emit(PmP* p, PmVal* v) {
 // --- the GNU va_* builtins on the Microsoft x64 ABI ------------------------
 //
 // Fixed arguments arrive in the first GPR/XMM positions; a variadic callee may
-// spill the remaining GPRs into the caller-provided home area at [rbp+16].
+// spill the remaining GPRs into the caller-provided home area at [rbp+24].
 // `va_list` is therefore a byte pointer into that sequence of eight-byte slots.
 static int pm_va_named(PmP* p, cstr name) {
   const PmTok* t = tk(p);
@@ -28647,15 +28702,6 @@ static int pm_va_emit(PmP* p, PmVal* v) {
     x_mov_rm(tbuf(p), X_AX, X_CX, 0);
     x_mov_rr(tbuf(p), X_11, X_AX);
     x_add_ri(tbuf(p), X_AX, 8);
-    // The register-home area ends at rbp+40 on this host; the first outgoing
-    // stack argument begins at rbp+56 (the caller's alignment slot occupies
-    // rbp+48).  A byte cursor therefore skips that one slot when leaving home.
-    u32 after_home = x_label(p->fn);
-    x_lea(tbuf(p), X_9, X_BP, 40);
-    x_cmp_rr(tbuf(p), X_11, X_9);
-    x_jcc_label(p->obj, p->fn, XC_NE, after_home);
-    x_add_ri(tbuf(p), X_AX, 8);
-    x_bind(p->obj, p->fn, after_home);
     x_mov_mr(tbuf(p), X_CX, 0, X_AX);
     if (pm_ty_is_float(ty)) {
       if (ty->kind == PM_TY_FLOAT) x_movss_rm(tbuf(p), 0, X_11, 0);
@@ -28681,7 +28727,7 @@ static int pm_va_emit(PmP* p, PmVal* v) {
   u32 first = pm_va_first_gpr(p);
   i32 stack_shift = (p->fn && p->fn->saved_rbx) ? 8 : 0;
   if (first < 4)
-    x_lea(tbuf(p), X_AX, X_BP, (i32)(stack_shift + 16 + 8 * (i32)first));
+    x_lea(tbuf(p), X_AX, X_BP, (i32)(stack_shift + 24 + 8 * (i32)first));
   else
     x_lea(tbuf(p), X_AX, X_BP, 56 + stack_shift);
   pm_atomic_load_addr(p, X_CX, ap_slot);
@@ -33381,7 +33427,7 @@ static void pm_function_body(PmP* p, PmSym* fn, PmType* ftype, int push_scope) {
   // va_start points into this caller-provided home area.
   if (ftype->variadic) {
     for (u32 i = nslot; i < 4; i++) {
-      x_mov_mr(b, X_BP, (i32)(stack_shift + 16 + 8 * (i32)i), k_gpr[i]);
+      x_mov_mr(b, X_BP, (i32)(stack_shift + 24 + 8 * (i32)i), k_gpr[i]);
     }
   }
 
