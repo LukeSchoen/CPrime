@@ -96,7 +96,7 @@ The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
 ## Current measured coverage
 
 The current census has 2183 CPrime pass-test rows. The current measurement is
-1607 compiles and 1519 links, with zero timeouts and zero crashes. The retained
+1641 compiles and 1552 links, with zero timeouts and zero crashes. The retained
 zero-loss baseline is:
 
 - compile column: 1471 translation units.
@@ -126,29 +126,29 @@ fenced cases under `tests/cl` remain the normal regression surface.
 
 The largest current first-diagnostic groups are:
 
-- 36: no function template or overload matches a call.
-- 36: expected `;` after a declaration.
-- 35: no overload matches a call.
-- 33: expected an expression.
-- 27: a type name used in an expression.
-- 24: malformed declarator.
-- 23: failed static assertion.
-- 21: unknown type name, excluding the separately counted C++20 coroutine rows.
-- 19: unresolved `decltype`.
-- 18: no conversion from a class to the target type.
-- 17: ambiguous overload call.
-- 16: constant expression expected.
-- 16: expected `)` in a parameter list.
-- 15: range has no `begin()`/`end()`.
-- 14: member lookup failure.
-- 13: no conversion to a class type.
-- 13: expected `<` after template.
-- 12: class template declared but not defined.
-- 11: expected `>` after a template parameter list.
-- 10: expected `]` in a lambda.
-- 10: expected a template parameter name.
-- 10: cannot bind a reference to a non-lvalue.
-- 10: only function templates are built.
+- 30: no overload matches a call.
+- 30: expected `;` after a declaration.
+- 27: expected an expression.
+- 22: failed static assertion.
+- 17: expected a constant expression.
+- 16: unknown type name.
+- 15: no function template or overload matches a call.
+- 14: malformed declarator.
+- 14: no conversion from a class to the target type.
+- 11: no member with that name.
+- 9: a type name used in an expression.
+- 9: C++20 coroutine constructs outside the C++17 target.
+- 8: no conversion to a class type.
+- 8: ambiguous overload call.
+- 7: no constructor matches an initializer.
+- 7: expected `;` after a member declaration.
+- 7: expected `)` in a parameter list.
+- 7: not a constant operator.
+- 7: expected `>` after a template parameter list.
+- 6: expected a constant member.
+- 6: `sizeof` of an expression is not constant here.
+- 5: unresolved `decltype`.
+- 5: template arguments do not name a function.
 
 Named narrow gaps still requiring dedicated mechanisms and fences include:
 
