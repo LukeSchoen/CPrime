@@ -966,7 +966,7 @@ static int gate_asm(void) {
     "build/asm-typed.exe", "build/asm-c-forced.exe",
     "build/asm-blink.obj", "build/asm-blink.exe",
     "build/asm-stdin-a.exe", "build/asm-stdin-c.exe", "build/asm-pipe-a.exe",
-    "build/asm-multi.s"
+    "build/asm-named-variadic.exe", "build/asm-multi.s"
   };
   for (u32 i = 0; i < sizeof(clean) / sizeof(clean[0]); i++)
     DeleteFileA(clean[i]);
@@ -1208,6 +1208,29 @@ static int gate_asm(void) {
                     ? "-E assembly and -o file/stdout: yes"
                     : "-E assembly and -o file/stdout: FAIL");
 
+  int line_macros = 0;
+  if (pm_spawn("build/pmini.exe -E tests/asm/line_macros.S", &p)) {
+    line_macros = p.exit == 0
+                  && pm_contains(p.out, p.out_len, "\r\n20\r\n")
+                  && pm_contains(p.out, p.out_len, "\r\n40\r\n")
+                  && pm_contains(p.out, p.out_len, "\r\n60 \"line_after.h\"");
+    pm_proc_free(&p);
+  }
+  text_line(&t, line_macros ? "-E expands #line file and line macros: yes"
+                            : "-E expands #line file and line macros: FAIL");
+
+  int named_variadic = 0;
+  if (pm_spawn("build/pmini.exe tests/asm/named_variadic.S -o build/asm-named-variadic.exe", &p)) {
+    named_variadic = p.exit == 0;
+    pm_proc_free(&p);
+  }
+  if (named_variadic && pm_spawn("build/asm-named-variadic.exe", &p)) {
+    named_variadic = p.exit == 42;
+    pm_proc_free(&p);
+  }
+  text_line(&t, named_variadic ? "GNU named variadic .S macro expands and runs: yes"
+                               : "GNU named variadic .S macro expands and runs: FAIL");
+
   int pp_text = 0;
   if (pm_spawn("build/pmini.exe -S tests/asm/macros.S -o build/asm-macros-text.s", &p)) {
     PmBytes f;
@@ -1345,7 +1368,7 @@ static int gate_asm(void) {
              && pre_stdout && pre_file && pre_s_comments && pre_multi
              && pre_dash && pre_c && pp_text && pp_bytes && typed
              && forced_c && forced_bin && stdin_asm && stdin_c && stdin_pipe
-             && multi_s_rejected;
+             && line_macros && named_variadic && multi_s_rejected;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g2-asm.txt", t.p, t.n);
   pm_write(o, t.p, t.n);

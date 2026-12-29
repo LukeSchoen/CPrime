@@ -788,6 +788,11 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
       case PM_PP_BI_LINE: gen.kind = PM_TK_NUMBER; {
         char* s = (char*)pm_alloc(pp->arena, 16, 1);
         u64 v = t->t.line;
+        u32 fid = t->t.file;
+        if (fid < pp->nfiles && pp->files[fid].bias) {
+          i64 logical = (i64)v + pp->files[fid].bias;
+          v = logical > 0 ? (u64)logical : 0;
+        }
         u64 i = 16;
         if (!v) s[--i] = '0';
         while (v) { s[--i] = (char)('0' + (u32)(v % 10)); v /= 10; }
@@ -1473,6 +1478,19 @@ static void pp_do_define(Pp* pp, PpTok* rest) {
         n++;
         at_param_start = 0;
         p = p->next;
+        if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_ELLIPSIS) {
+          // GNU named variadic form (`args...`): the identifier already in
+          // this slot receives the entire remaining argument list.
+          variadic = 1;
+          p = p->next;
+          if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN) {
+            p = p->next;
+            break;
+          }
+          pp_error(pp, "PM0016", "variadic parameter must end the list",
+                   name->line, name->col);
+          return;
+        }
         if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_COMMA) {
           p = p->next;
           at_param_start = 1;
@@ -1679,16 +1697,17 @@ static void pp_directive(Pp* pp, PpTok* line) {
     return;
   }
   if (pm_eq_n(n, "line", nl) && nl == 4) {
-    if (rest && rest->t.kind == PM_TK_NUMBER) {
+    PpTok* args = rest ? pp_expand(pp, pp_copy_list(pp, rest)) : 0;
+    if (args && args->t.kind == PM_TK_NUMBER) {
       u64 v = 0;
-      if (pe_number(rest->t.text, rest->t.len, &v)) {
+      if (pe_number(args->t.text, args->t.len, &v)) {
         PpFile* f = &pp->files[pp->cur_file];
         u32 phys = 0;
         PpTok* q = line;
         while (q) { phys = q->t.line; q = q->next; }
         f->bias = (i64)v - (i64)(phys + 1);
       }
-      PpTok* nf = rest->next;
+      PpTok* nf = args->next;
       if (nf && nf->t.kind == PM_TK_STRING && nf->t.len >= 2) {
         char tmp[512];
         u64 m = nf->t.len - 2;

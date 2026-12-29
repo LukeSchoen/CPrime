@@ -114,10 +114,11 @@ size; `-Gate list` prints the implemented command list.
   assembler regression covers directives, expressions, relaxation, RIP-relative
   addressing, GPR/scalar/MMX/SSE, and prefixes; `.S` macros, conditionals, and
   includes are preprocessed and support `-E` output, `-S` text, and `-Sbytes`;
-  `.s` comments and unsuffixed mnemonics are accepted; `-x c|a|b|n`, stdin
-  files/pipes, and rejecting multiple `-S` inputs are covered; C++ and assembly
-  inputs link together as modules; general inline and file-scope asm use the
-  assembler and pass regressions.
+  GAS comments, unsuffixed mnemonics, GNU named variadic macros, and `#line`
+  macro expansion are accepted; `-x c|a|b|n`, stdin files/pipes, and rejecting
+  multiple `-S` inputs are covered; C++ and assembly inputs link together as
+  modules; general inline and file-scope asm use the assembler and pass
+  regressions.
 - G2.6: the same `src/pm.c` builds as freestanding C99 with Clang/lld, emits
   byte-identical objects to the CPrime-built compiler, runs a round-tripped
   program, and reports a faster self-compile median.

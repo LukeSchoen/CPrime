@@ -3,7 +3,7 @@ int a = 1;
 int b = 2;
 int c = 3;
 # 100 "elsewhere.cpp"
-int d =15;
+int d =100;
 int e =0;
 int f =1;
 KEYWORD 10:1 int
@@ -24,7 +24,7 @@ PUNCT 12:10 semi ;
 KEYWORD 100:1 int
 IDENT 100:5 d
 PUNCT 100:7 assign =
-NUMBER 100:9 15
+NUMBER 100:9 100
 PUNCT 100:17 semi ;
 KEYWORD 101:1 int
 IDENT 101:5 e
