@@ -1,7 +1,7 @@
 // Both spellings of the C headers.  The standard keeps `<stdlib.h>` and
 // `<cstdlib>` (and the same for the other C headers), and real code - including
 // most of CPrime's conformance corpus - includes the C one.  cprime shipped only
-// the C++ spellings until the G8.3 census showed 101 files failing on the `.h`
+// the C++ spellings until the G8.2 census showed 101 files failing on the `.h`
 // ones, so this case is the proof that both work and that they are the same
 // declarations.
 #include <stddef.h>

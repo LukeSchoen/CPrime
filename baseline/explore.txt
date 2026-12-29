@@ -1,4 +1,4 @@
-# cprime exploration of CPrime's C++17 conformance corpus (G8.3).
+# cprime exploration of CPrime's C++17 conformance corpus (G8.2).
 #
 # Each line is `<verdict> <path> <clause>`.
 #   pass  the file must compile with `cprime -c`; the gate fails if it does not.

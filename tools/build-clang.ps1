@@ -11,11 +11,11 @@ $repo = Split-Path -Parent $PSScriptRoot
 $rootArg = if ($repo) { $repo } else { (Get-Location).Path }
 
 if (-not $Clang) {
-  $candidate = Join-Path $rootArg "..\cprime_old\src\third-party\clang\bin\clang.exe"
-  if (Test-Path -LiteralPath $candidate) { $Clang = $candidate }
+  $onPath = Get-Command clang.exe -ErrorAction SilentlyContinue
+  if ($onPath) { $Clang = $onPath.Path }
 }
 if (-not $Clang -or -not (Test-Path -LiteralPath $Clang)) {
-  throw "clang.exe was not found. Pass -Clang <path>."
+  throw "clang.exe was not found on PATH. Install LLVM/Clang or pass -Clang <path>."
 }
 $Clang = (Resolve-Path -LiteralPath $Clang).Path
 
@@ -23,8 +23,12 @@ if (-not $LldLink) {
   $candidate = Join-Path (Split-Path -Parent $Clang) "lld-link.exe"
   if (Test-Path -LiteralPath $candidate) { $LldLink = $candidate }
 }
+if (-not $LldLink) {
+  $onPath = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+  if ($onPath) { $LldLink = $onPath.Path }
+}
 if (-not $LldLink -or -not (Test-Path -LiteralPath $LldLink)) {
-  throw "lld-link.exe was not found beside clang.exe. Pass -LldLink <path>."
+  throw "lld-link.exe was not found beside Clang or on PATH. Pass -LldLink <path>."
 }
 $LldLink = (Resolve-Path -LiteralPath $LldLink).Path
 
@@ -59,7 +63,7 @@ $libObjPath = [System.IO.Path]::ChangeExtension($outPath, ".lib.obj")
 Push-Location $rootArg
 try {
   & $Clang -std=c99 -pedantic-errors $Optimization -fno-builtin -ffreestanding -fno-stack-protector `
-    -nostdinc -I include -target x86_64-pc-windows-msvc `
+    -nostdinc -I include -target x86_64-pc-windows-msvc -DCPRIME_CLANG_HOST=1 `
     -c src\pm.c -o $objPath
   if ($LASTEXITCODE -ne 0) { throw "Clang compilation failed with exit $LASTEXITCODE." }
 

@@ -8,7 +8,5 @@ build/
 *.obj
 *.o
 
-# ...with one exception: TCC is the pinned bootstrap host, not generated cprime
-# output.  It travels with the source so the C bootstrap does not depend on
-# CPrime or on a compiler installed outside the repository (G8.2).
-!seed/tcc.exe
+# The root cpc.exe is the ready-to-use Clang/lld build for cloned checkouts.
+!/cpc.exe

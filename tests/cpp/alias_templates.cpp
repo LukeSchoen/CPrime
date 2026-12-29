@@ -1,7 +1,7 @@
 // Alias templates: `template <class T> using Ptr = T*;`.  A name that stands for
 // a *type* with parameters, replayed at each use - the shape modern C++ writes
 // its type functions in (`remove_const_t`, `enable_if_t`, `Ptr<T>`), and the
-// largest in-scope gap the G8.3 census found in CPrime's conformance corpus.
+// largest in-scope gap the G8.2 census found in CPrime's conformance corpus.
 extern "C" int printf(const char*, ...);
 
 // The plain shapes: pointer, reference, array, and a dependent nested type.

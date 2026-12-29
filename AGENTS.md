@@ -27,9 +27,13 @@ project history.
   or census work, not by inspection alone.
 - Run compiler and gate commands serially.
 - After compiler-source changes, run the affected tests, `-Gate core`,
-  `-Gate explore`, `-Gate selfhost`, and `-Gate seed`; also run
-  `-Gate pedantic`, `-Gate clang`, and `-Gate lib` when those host-toolchain
-  checks are available.
+  `-Gate explore`, and `-Gate selfhost`; also run `-Gate pedantic`,
+  `-Gate clang`, and `-Gate lib` when those host-toolchain checks are
+  available.
+- Keep the checked-in `cpc.exe` current. After compiler-source changes pass the
+  gates, rebuild it with `tools/build-clang.ps1` using Clang/lld and include it
+  in the same commit. `-Gate clang` verifies its host-build marker, self object,
+  round trip, and speed.
 - Keep a green cycle committed and pushed. After work is green, commit it and
   push `main` to `origin/main`; before handoff, verify the working tree is clean
   and the branch is synced. If work cannot proceed, name the single blocker
@@ -40,11 +44,19 @@ project history.
 Run from this directory:
 
 ```text
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\cprime.exe src\pm.c
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+.\cpc.exe -o build\cprime.exe src\pm.c
+.\cpc.exe -o build\run.exe tools\run.cpp
 ```
 
-The authoritative build, library, and seed commands are in
+The checked-in `cpc.exe` is a Clang/lld build. To rebuild it with a
+user-provided Clang and lld:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-clang.ps1 `
+  -Clang C:\LLVM\bin\clang.exe -LldLink C:\LLVM\bin\lld-link.exe -Out cpc.exe
+```
+
+The authoritative build and library commands are in
 `baseline/bootstrap.txt`.
 
 The README status image comes from the measures at the top of `tools/status.c`:
@@ -63,7 +75,6 @@ whenever tracked measures change.
 build\run.exe -Gate core
 build\run.exe -Gate explore
 build\run.exe -Gate selfhost
-build\run.exe -Gate seed
 ```
 
 Do not parallelize timing or compiler runs. `-Record` is only for deliberately

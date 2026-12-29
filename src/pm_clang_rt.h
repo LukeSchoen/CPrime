@@ -8,9 +8,9 @@
 #ifndef PM_CLANG_RT_H
 #define PM_CLANG_RT_H
 
-// Clang and TinyCC both lower some loop-shaped operations to these names.
-// Supplying them in the single translation unit keeps the seed and Clang host
-// builds on the same kernel32-only link contract.
+// Clang and CPrime's TCC-compatible front end both lower some loop-shaped
+// operations to these names.  Supplying them in the single translation unit
+// keeps self-hosted and Clang host builds on the same link contract.
 #if defined(__clang__) || defined(__TINYC__)
 
 #if defined(__has_attribute)

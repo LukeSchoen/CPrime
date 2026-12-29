@@ -80,6 +80,9 @@ struct PmArgs {
 
 static void pm_usage(handle h) {
   pm_ws(h, "cprime - a small, fast C++17 compiler\r\n");
+#ifdef CPRIME_CLANG_HOST
+  pm_ws(h, "host build: Clang/lld\r\n");
+#endif
   pm_ws(h, "usage: cprime [-h] [-E] [-tokens] [-stats] [-c] [-S] [-run] [-why-expr]\r\n");
   pm_ws(h, "             [-Idir] [-Dname[=value]] [-Uname] [-o out] file\r\n");
   pm_ws(h, "  -h         print this help and exit\r\n");

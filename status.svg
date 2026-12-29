@@ -1,26 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" role="img" aria-label="cprime compiler status">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-label="cprime compiler status">
 <style>text{font-family:'Segoe UI',Arial,sans-serif}</style>
-<rect x="0" y="0" width="1200" height="780" rx="0" fill="#0f172a" stroke="#0f172a" stroke-width="1"/>
+<rect x="0" y="0" width="1200" height="720" rx="0" fill="#0f172a" stroke="#0f172a" stroke-width="1"/>
 <text x="30" y="52" font-size="34" fill="#f8fafc" font-weight="700" text-anchor="start">cprime</text>
-<text x="165" y="50" font-size="17" fill="#94a3b8" font-weight="400" text-anchor="start">C and C++17 compiler for 64-bit Windows</text>
-<text x="1170" y="50" font-size="12" fill="#64748b" font-weight="600" text-anchor="end">CURRENT STATUS</text>
-<rect x="30" y="78" width="270" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="165" y="50" font-size="17" fill="#94a3b8" font-weight="400" text-anchor="start">C, C++17, assembler and linker for 64-bit Windows</text>
+<rect x="30" y="78" width="370" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
 <text x="50" y="103" font-size="12" fill="#94a3b8" font-weight="700" text-anchor="start">CORE GATES</text>
 <text x="50" y="139" font-size="29" fill="#4ade80" font-weight="700" text-anchor="start">PASS</text>
 <text x="50" y="162" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start">23 / 23 sections</text>
-<rect x="320" y="78" width="270" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
-<text x="340" y="103" font-size="12" fill="#94a3b8" font-weight="700" text-anchor="start">BEHAVIOR TESTS</text>
-<text x="340" y="139" font-size="29" fill="#f8fafc" font-weight="700" text-anchor="start">247 / 247</text>
-<text x="340" y="162" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start">100.0% pass rate</text>
-<rect x="610" y="78" width="270" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
-<text x="630" y="103" font-size="12" fill="#94a3b8" font-weight="700" text-anchor="start">CENSUS COVERAGE</text>
-<text x="630" y="139" font-size="26" fill="#60a5fa" font-weight="700" text-anchor="start">75.2% compile</text>
-<text x="630" y="162" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start">1552 / 2183 link (71.1%)</text>
-<rect x="900" y="78" width="270" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
-<text x="920" y="103" font-size="12" fill="#94a3b8" font-weight="700" text-anchor="start">STABILITY</text>
-<text x="920" y="139" font-size="27" fill="#4ade80" font-weight="700" text-anchor="start">0 timeouts</text>
-<text x="920" y="162" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start">0 crashes; 5 s limit</text>
+<rect x="415" y="78" width="370" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="435" y="103" font-size="12" fill="#94a3b8" font-weight="700" text-anchor="start">BEHAVIOR TESTS</text>
+<text x="435" y="139" font-size="29" fill="#f8fafc" font-weight="700" text-anchor="start">247 / 247</text>
+<text x="435" y="162" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start">100.0% pass rate</text>
+<rect x="800" y="78" width="370" height="104" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="820" y="103" font-size="12" fill="#94a3b8" font-weight="700" text-anchor="start">CENSUS COVERAGE</text>
+<text x="820" y="139" font-size="26" fill="#60a5fa" font-weight="700" text-anchor="start">75.2% compile</text>
+<text x="820" y="162" font-size="13" fill="#cbd5e1" font-weight="400" text-anchor="start">1552 / 2183 link (71.1%)</text>
 <rect x="30" y="204" width="555" height="330" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
 <text x="52" y="236" font-size="13" fill="#94a3b8" font-weight="700" text-anchor="start">GOALS</text>
 <text x="52" y="274" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">Correctness gates</text>
@@ -28,15 +23,15 @@
 <rect x="438" y="257" width="130" height="25" rx="12" fill="#123b2d" stroke="#123b2d" stroke-width="1"/>
 <text x="503" y="275" font-size="12" fill="#4ade80" font-weight="700" text-anchor="middle">DONE</text>
 <text x="52" y="317" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">Self-host fixpoint</text>
-<text x="52" y="335" font-size="12" fill="#94a3b8" font-weight="400" text-anchor="start">cprime2 == cprime3</text>
+<text x="52" y="335" font-size="12" fill="#94a3b8" font-weight="400" text-anchor="start">cpc -> cprime1 -> cprime2 == cprime3</text>
 <rect x="438" y="300" width="130" height="25" rx="12" fill="#123b2d" stroke="#123b2d" stroke-width="1"/>
 <text x="503" y="318" font-size="12" fill="#4ade80" font-weight="700" text-anchor="middle">DONE</text>
-<text x="52" y="360" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">TCC seed bootstrap</text>
-<text x="52" y="378" font-size="12" fill="#94a3b8" font-weight="400" text-anchor="start">TCC -> cprime1 -> cprime2</text>
+<text x="52" y="360" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">Bundled cpc.exe</text>
+<text x="52" y="378" font-size="12" fill="#94a3b8" font-weight="400" text-anchor="start">Clang/lld build in repository</text>
 <rect x="438" y="343" width="130" height="25" rx="12" fill="#123b2d" stroke="#123b2d" stroke-width="1"/>
 <text x="503" y="361" font-size="12" fill="#4ade80" font-weight="700" text-anchor="middle">DONE</text>
-<text x="52" y="403" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">Clang host build</text>
-<text x="52" y="421" font-size="12" fill="#94a3b8" font-weight="400" text-anchor="start">identical object; round trip passes</text>
+<text x="52" y="403" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">Built-in assembler</text>
+<text x="52" y="421" font-size="12" fill="#94a3b8" font-weight="400" text-anchor="start">GAS text, .s/.S, inline asm</text>
 <rect x="438" y="386" width="130" height="25" rx="12" fill="#123b2d" stroke="#123b2d" stroke-width="1"/>
 <text x="503" y="404" font-size="12" fill="#4ade80" font-weight="700" text-anchor="middle">DONE</text>
 <text x="52" y="446" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="start">C++17 compatibility</text>
@@ -49,41 +44,35 @@
 <text x="503" y="490" font-size="12" fill="#fbbf24" font-weight="700" text-anchor="middle">IN PROGRESS</text>
 <rect x="605" y="204" width="565" height="330" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
 <text x="630" y="236" font-size="13" fill="#94a3b8" font-weight="700" text-anchor="start">TEST PASS RATES</text>
-<text x="630" y="270" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">C behavior corpus</text>
-<text x="1150" y="270" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">15 / 15</text>
-<rect x="630" y="280" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="630" y="280" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
-<text x="1150" y="304" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
-<text x="630" y="323" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">C++ behavior corpus</text>
-<text x="1150" y="323" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">232 / 232</text>
-<rect x="630" y="333" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="630" y="333" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
-<text x="1150" y="357" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
-<text x="630" y="376" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">cpc oracle (220 verified, 12 N/A)</text>
-<text x="1150" y="376" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">220 / 220</text>
-<rect x="630" y="386" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="630" y="386" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
-<text x="1150" y="410" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
-<text x="630" y="429" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">CL regressions</text>
-<text x="1150" y="429" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">101 / 101</text>
-<rect x="630" y="439" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="630" y="439" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
-<text x="1150" y="463" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
-<text x="630" y="482" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">Core gate sections</text>
-<text x="1150" y="482" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">23 / 23</text>
-<rect x="630" y="492" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="630" y="492" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
-<text x="1150" y="516" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
-<rect x="30" y="554" width="1140" height="176" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+<text x="630" y="278" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">C behavior corpus</text>
+<text x="1150" y="278" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">15 / 15</text>
+<rect x="630" y="288" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
+<rect x="630" y="288" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
+<text x="1150" y="312" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
+<text x="630" y="340" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">C++ behavior corpus</text>
+<text x="1150" y="340" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">232 / 232</text>
+<rect x="630" y="350" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
+<rect x="630" y="350" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
+<text x="1150" y="374" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
+<text x="630" y="402" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">cpc oracle (220 verified, 12 N/A)</text>
+<text x="1150" y="402" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">220 / 220</text>
+<rect x="630" y="412" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
+<rect x="630" y="412" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
+<text x="1150" y="436" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
+<text x="630" y="464" font-size="14" fill="#f8fafc" font-weight="600" text-anchor="start">CL regressions</text>
+<text x="1150" y="464" font-size="14" fill="#cbd5e1" font-weight="600" text-anchor="end">101 / 101</text>
+<rect x="630" y="474" width="520" height="8" rx="4" fill="#334155" stroke="#334155" stroke-width="1"/>
+<rect x="630" y="474" width="520" height="8" rx="4" fill="#38bdf8" stroke="#38bdf8" stroke-width="1"/>
+<text x="1150" y="498" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="end">100.0%</text>
+<rect x="30" y="554" width="1140" height="150" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1"/>
 <text x="52" y="586" font-size="13" fill="#94a3b8" font-weight="700" text-anchor="start">SELF-COMPILE SPEED (MEDIAN, src/pm.c)</text>
-<rect x="280" y="612" width="620" height="16" rx="8" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="280" y="612" width="620" height="16" rx="8" fill="#2dd4bf" stroke="#2dd4bf" stroke-width="1"/>
-<text x="50" y="625" font-size="15" fill="#f8fafc" font-weight="600" text-anchor="start">cprime built by cprime_old</text>
-<text x="922" y="625" font-size="15" fill="#f8fafc" font-weight="700" text-anchor="start">1.663 s</text>
-<rect x="280" y="652" width="620" height="16" rx="8" fill="#334155" stroke="#334155" stroke-width="1"/>
-<rect x="280" y="652" width="408" height="16" rx="8" fill="#2dd4bf" stroke="#2dd4bf" stroke-width="1"/>
-<text x="50" y="665" font-size="15" fill="#f8fafc" font-weight="600" text-anchor="start">cprime built by Clang</text>
-<text x="922" y="665" font-size="15" fill="#f8fafc" font-weight="700" text-anchor="start">1.096 s</text>
-<text x="52" y="707" font-size="14" fill="#cbd5e1" font-weight="400" text-anchor="start">Clang-built cprime is 34.1% faster. Both host builds emit byte-identical objects.</text>
-<text x="30" y="762" font-size="11" fill="#64748b" font-weight="400" text-anchor="start">Source: required gates, tools/cltests.ps1 and -Gate clang. Regenerate: build/status.exe status.svg</text>
+<rect x="280" y="607" width="620" height="16" rx="8" fill="#334155" stroke="#334155" stroke-width="1"/>
+<rect x="280" y="607" width="620" height="16" rx="8" fill="#2dd4bf" stroke="#2dd4bf" stroke-width="1"/>
+<text x="50" y="620" font-size="15" fill="#f8fafc" font-weight="600" text-anchor="start">cpc-built cprime</text>
+<text x="922" y="620" font-size="15" fill="#f8fafc" font-weight="700" text-anchor="start">2.133 s</text>
+<rect x="280" y="645" width="620" height="16" rx="8" fill="#334155" stroke="#334155" stroke-width="1"/>
+<rect x="280" y="645" width="322" height="16" rx="8" fill="#2dd4bf" stroke="#2dd4bf" stroke-width="1"/>
+<text x="50" y="658" font-size="15" fill="#f8fafc" font-weight="600" text-anchor="start">Clang-built cpc.exe</text>
+<text x="922" y="658" font-size="15" fill="#f8fafc" font-weight="700" text-anchor="start">1.110 s</text>
+<text x="52" y="694" font-size="14" fill="#cbd5e1" font-weight="400" text-anchor="start">Clang-built cpc.exe is 47.9% faster; both emit byte-identical self objects.</text>
 </svg>

@@ -9,12 +9,13 @@ write project logs or maintain historical run records.
 From the repository root:
 
 ```text
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\cprime.exe src\pm.c
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+.\cpc.exe -o build\cprime.exe src\pm.c
+.\cpc.exe -o build\run.exe tools\run.cpp
 ```
 
-The exact compiler, flags, link set, library, and seed commands are pinned in
-`baseline/bootstrap.txt`.
+The exact compiler, link set, and library commands are pinned in
+`baseline/bootstrap.txt`. The checked-in `cpc.exe` is a Clang/lld build and
+uses itself as the bootstrap compiler.
 
 ## Required tiers
 
@@ -23,12 +24,14 @@ Run serially:
 ```text
 build\run.exe -Gate core
 build\run.exe -Gate explore
+build\run.exe -Gate selfhost
 ```
 
-After any compiler-source change also run:
+After any compiler-source change, also refresh the checked-in compiler with
+Clang/lld and run:
 
 ```text
-build\run.exe -Gate seed
+build\run.exe -Gate clang
 ```
 
 `core` covers the build, lexer, preprocessor, C/C++ behavior, templates, ABI,
@@ -77,8 +80,7 @@ is exposed by the cprime command line.
 | `-Gate size` | G7.3 |
 | `-Gate alloc` | G1.3 |
 | `-Gate selfhost` | G8.1 |
-| `-Gate seed` | G8.2 |
-| `-Gate explore` | G8.3 |
+| `-Gate explore` | G8.2 |
 | `-Gate pack` | G9.1 |
 | `-Gate libapi` | G9.2 |
 
@@ -120,8 +122,10 @@ size; `-Gate list` prints the implemented command list.
   modules; general inline and file-scope asm use the assembler and pass
   regressions.
 - G2.6: the same `src/pm.c` builds as freestanding C99 with Clang/lld, emits
-  byte-identical objects to the CPrime-built compiler, runs a round-tripped
-  program, and reports a faster self-compile median.
+  byte-identical objects to the cpc-built compiler, runs a round-tripped
+  program, and reports a faster self-compile median. The checked-in `cpc.exe`
+  identifies as a Clang/lld build, matches a fresh Clang self object, runs the
+  round trip, and self-compiles faster than the cpc-built compiler.
 
 ### G3 - C++ core
 
@@ -129,8 +133,9 @@ size; `-Gate list` prints the implemented command list.
 - G3.2: `-why-expr` rows match the decision goldens.
 - G3.3: every expected rejection exits nonzero with one coded, located
   diagnostic and no crash.
-- G3.5: every cpc-buildable behavior golden matches a fresh cpc run; cases cpc
-  cannot build are named as not verifiable, never silently passed.
+- G3.5: every `cprime_old`-buildable behavior golden matches a fresh
+  `cprime_old` run; cases it cannot build are named as not verifiable, never
+  silently passed.
 
 ### G4 - templates
 
@@ -163,18 +168,16 @@ size; `-Gate list` prints the implemented command list.
 
 ### G8 - bootstrap and coverage
 
-- G8.1: `cprime1` builds `cprime2`, `cprime2` builds `cprime3`,
-  `cprime2 == cprime3`, and the self-built compiler reproduces corpus goldens.
-- G8.2: the checked-in TCC host builds `cprime1` from `src/pm.c` without
-  invoking CPrime, `cprime1` builds `cprime2`, `cprime2` builds a byte-identical
-  `cprime3`, and `cprime2` reproduces both behavior corpora.
-- G8.3: the named CPrime subset compiles, divergences name their clause, the
+- G8.1: the checked-in `cpc.exe` builds `cprime1`, `cprime1` builds `cprime2`,
+  `cprime2` builds `cprime3`, `cprime2 == cprime3`, and the self-built compiler
+  reproduces corpus goldens.
+- G8.2: the named CPrime subset compiles, divergences name their clause, the
   census has no crashes, and neither coverage column drops below its zero-loss
   baseline.
 
 `-Gate core` includes G2.5. `-Gate clang` is an optional host-toolchain gate
-because it depends on an external Clang/lld installation; it is not part of
-the host-compiler-only required tiers.
+because it depends on a user-provided Clang/lld installation; it also verifies
+the checked-in Clang/lld `cpc.exe`.
 
 ### G9 - payload and API
 
@@ -189,5 +192,5 @@ the host-compiler-only required tiers.
 A behavior golden represents the authorized oracle, normally CPrime. A golden
 may not be replaced by this compiler's output to hide a disagreement. Every
 future compiler run is compared against the committed golden, and `-Gate
-goldens` independently validates every cpc-buildable C++ golden.
+goldens` independently validates every `cprime_old`-buildable C++ golden.
 

@@ -1333,7 +1333,7 @@ static int pm_obj_write_exe(PmLink* k, cstr path, cstr* libs, u32 nlibs,
   // RIP-relative, so it needs no loader fixups, and asking for ASLR with an
   // empty relocation section is a move the loader refuses.
   pe16(&h, 0x0100);                   // DllCharacteristics: NX_COMPAT
-  pe64(&h, 0x100000);                 // stack reserve
+  pe64(&h, 0x800000);                 // stack reserve (8 MB, Windows default)
   pe64(&h, 0x1000);                   // stack commit
   pe64(&h, 0x100000);                 // heap reserve
   pe64(&h, 0x1000);                   // heap commit

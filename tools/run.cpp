@@ -261,7 +261,7 @@ enum { PM_SPAWN_TIMEOUT = 0x7FFFFFF0u };   // a killed child's exit code
 
 // `timeout_ms` of 0 waits forever; otherwise the child is killed at the deadline
 // and `p->exit` is the sentinel below, which every caller already treats as
-// failure.  The G8.3 census needs this: CPrime ships a stress test cprime answers
+// failure.  The G8.2 census needs this: CPrime ships a stress test cprime answers
 // in 145 ms once and does not answer at all another time, and a census may not
 // hang on one input.
 static int pm_spawn_silent(cstr cmd, PmProc* p, u32 timeout_ms) {
@@ -1378,10 +1378,10 @@ static int gate_asm(void) {
 
 // --- G2.6: the standard C99 / Clang host build -------------------------------
 //
-// The compiler is built by CPrime in the normal gate path.  This optional gate
-// proves the same single translation unit also builds freestanding with Clang,
-// emits byte-identical objects, runs a round-tripped program, and is faster on
-// the compiler's own source.
+// The compiler is built by the checked-in cpc.exe in the normal gate path.
+// This optional gate proves the same single translation unit also builds
+// freestanding with Clang, emits byte-identical objects, runs a round-tripped
+// program, and is faster on the compiler's own source.
 static int gate_clang(void) {
   handle o = GetStdHandle(PM_STD_OUT);
   u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
@@ -1400,7 +1400,8 @@ static int gate_clang(void) {
   text_line(&t, built ? "Clang host build: yes" : "Clang host build: FAIL");
 
   int identity = 0, behaved = 0;
-  u64 s1 = 0, s2 = 0, d1 = 0, d2 = 0;
+  int bundled_marked = 0, bundled_identity = 0, bundled_behaved = 0;
+  u64 s1 = 0, s2 = 0, sb = 0, d1 = 0, d2 = 0, db = 0;
   if (built) {
     int ok1 = 0, ok2 = 0;
     if (pm_spawn("build/cprime.exe -c -o build/clang-cpc.obj src/pm.c", &p)) {
@@ -1426,16 +1427,47 @@ static int gate_clang(void) {
       pm_proc_free(&p);
     }
   }
-  text_line(&t, identity ? "CPrime- and Clang-built cprime emit identical objects: yes"
-                         : "CPrime- and Clang-built cprime emit identical objects: FAIL");
+  if (pm_file_exists("cpc.exe") && pm_spawn("cpc.exe -h", &p)) {
+    bundled_marked = p.exit == 0
+                     && pm_contains(p.out, p.out_len, "host build: Clang/lld");
+    pm_proc_free(&p);
+  }
+  if (pm_file_exists("cpc.exe")) {
+    int made = 0;
+    if (pm_spawn("cpc.exe -o build/clang-bundled-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
+      made = p.exit == 0 && pm_file_exists("build/clang-bundled-roundtrip.exe");
+      pm_proc_free(&p);
+    }
+    if (made && pm_spawn("build/clang-bundled-roundtrip.exe", &p)) {
+      bundled_behaved = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
+      pm_proc_free(&p);
+    }
+    if (pm_spawn("cpc.exe -c -o build/clang-bundled.obj src/pm.c", &p)) {
+      bundled_identity = built && p.exit == 0
+                         && pm_digest_file("build/clang-bundled.obj", &sb, &db)
+                         && s2 == sb && d2 == db;
+      pm_proc_free(&p);
+    }
+  }
+  text_line(&t, identity ? "cpc- and Clang-built cprime emit identical objects: yes"
+                         : "cpc- and Clang-built cprime emit identical objects: FAIL");
   text_line(&t, behaved ? "Clang-built cprime compiled and ran the round trip: yes"
                         : "Clang-built cprime compiled and ran the round trip: FAIL");
+  text_line(&t, bundled_marked ? "bundled cpc.exe identifies as Clang/lld build: yes"
+                               : "bundled cpc.exe identifies as Clang/lld build: FAIL");
+  text_line(&t, bundled_identity ? "bundled cpc.exe matches the fresh Clang self object: yes"
+                                 : "bundled cpc.exe matches the fresh Clang self object: FAIL");
+  text_line(&t, bundled_behaved ? "bundled cpc.exe compiled and ran the round trip: yes"
+                                : "bundled cpc.exe compiled and ran the round trip: FAIL");
 
   Timing base;
   Timing fast;
+  Timing bundled;
   base.median_us = -1; base.min_us = -1; base.exit = 0; base.runs = 0;
   fast = base;
+  bundled = base;
   int faster = 0;
+  int bundled_faster = 0;
   if (built) {
     base = pm_time_command(
       "build/cprime.exe -c -o build/clang-time-cpc.obj src/pm.c", 3);
@@ -1445,14 +1477,27 @@ static int gate_clang(void) {
              && base.median_us > 0 && fast.median_us > 0
              && fast.median_us < base.median_us;
   }
-  text_str(&t, "self-compile median us: CPrime-built ");
+  if (pm_file_exists("cpc.exe")) {
+    bundled = pm_time_command(
+      "cpc.exe -c -o build/clang-time-bundled.obj src/pm.c", 3);
+    bundled_faster = base.exit == 0 && bundled.exit == 0
+                     && base.median_us > 0 && bundled.median_us > 0
+                     && bundled.median_us < base.median_us;
+  }
+  text_str(&t, "self-compile median us: cpc-built ");
   text_u64(&t, base.median_us > 0 ? (u64)base.median_us : 0);
   text_str(&t, ", Clang-built ");
   text_u64(&t, fast.median_us > 0 ? (u64)fast.median_us : 0);
+  text_str(&t, ", bundled ");
+  text_u64(&t, bundled.median_us > 0 ? (u64)bundled.median_us : 0);
   text_line(&t, "");
   text_line(&t, faster ? "Clang-built cprime is faster: yes"
                        : "Clang-built cprime is faster: FAIL");
-  int pass = built && identity && behaved && faster;
+  text_line(&t, bundled_faster ? "bundled cpc.exe is faster than cpc-built cprime: yes"
+                               : "bundled cpc.exe is faster than cpc-built cprime: FAIL");
+  int pass = built && identity && behaved && faster
+             && bundled_marked && bundled_identity && bundled_behaved
+             && bundled_faster;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g2-clang.txt", t.p, t.n);
   pm_write(o, t.p, t.n);
@@ -1605,7 +1650,7 @@ static int gate_alloc(void) {
   return pass ? 0 : 1;
 }
 
-// --- G8.3: the CPrime exploration ------------------------------------------
+// --- G8.2: the CPrime exploration ------------------------------------------
 //
 // The plan's learning instrument: compile a named, growing subset of CPrime's
 // C++17 conformance tests with cprime, and file every divergence against a
@@ -1665,7 +1710,7 @@ static int gate_explore(void) {
                               PM_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
-  text_line(&t, "gate: G8.3 the CPrime exploration (named subset + census)");
+  text_line(&t, "gate: G8.2 the CPrime exploration (named subset + census)");
   PmBytes man;
   if (!pm_read_file("baseline/explore.txt", &man)) {
     text_line(&t, "  baseline/explore.txt is missing");
@@ -1895,7 +1940,7 @@ static int gate_explore(void) {
     text_line(&t, "census: CPrime's tree is not present on this machine");
   }
   // A named subset divergence and a crash are both a divergence with a name,
-  // and the named subset is what G8.3 is for; a crash is the louder of the two.
+  // and the named subset is what G8.2 is for; a crash is the louder of the two.
   // The link column is the one that may not fall below the floor: a `-c`
   // measurement must never be read as coverage.
   int pass = (npass > 0) && (bad_pass == 0) && (no_clause == 0) && (crashes == 0)
@@ -1939,9 +1984,21 @@ static int gate_selfhost(void) {
   text_line(&t, "gate: G8.1 the self-host fixpoint, and the compiler it produces");
   pm_mkdir("build");
 
-  u32 e1 = 0, e2 = 0;
+  u32 e0 = 0, e1 = 0, e2 = 0;
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/sh-p2.exe src/pm.c");
+  pm_copy(cmd, sizeof(cmd), "cpc.exe -o build/sh-p1.exe src/pm.c");
+  u32 s0 = (u32)sh_run(cmd, &e0);
+  text_str(&t, "  checked-in cpc builds cprime1: ");
+  text_line(&t, e0 == 0 ? "ok" : "FAILED");
+  if (e0 != 0) {
+    text_line(&t, "result: FAIL");
+    pm_write_file("build/g8-selfhost.txt", t.p, t.n);
+    pm_write(o, t.p, t.n);
+    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    return 1;
+  }
+
+  pm_copy(cmd, sizeof(cmd), "build/sh-p1.exe -o build/sh-p2.exe src/pm.c");
   u32 s1 = (u32)sh_run(cmd, &e1);
   text_str(&t, "  cprime1 builds cprime2: ");
   text_line(&t, e1 == 0 ? "ok" : "FAILED");
@@ -1969,7 +2026,7 @@ static int gate_selfhost(void) {
   text_line(&t, "");
   if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
   if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
-  (void)s1; (void)s2;
+  (void)s0; (void)s1; (void)s2;
 
   // The corpus, compiled by the self-hosted compiler.
   static CCase cases[512];
@@ -3387,7 +3444,7 @@ static int gate_obj() {
   {
     static char build2[1024];
     pm_copy(build2, sizeof(build2),
-            "../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/cprime_b.exe src/pm.c");
+            "cpc.exe -o build/cprime_b.exe src/pm.c");
     if (pm_spawn(build2, &b)) { built = (b.exit == 0); }
     pm_proc_free(&b);
   }
@@ -3925,162 +3982,6 @@ static int gate_libapi() {
   return pass ? 0 : 1;
 }
 
-// --- G8.2: the C bootstrap, with CPrime out of the loop ----------------------
-//
-// The implementation is C, so an independent chain starts at TCC:
-//
-//   TCC -> build/seed/cprime1.exe -> cprime2.exe -> cprime3.exe
-//
-// cprime1 must run, cprime2 must build a byte-identical cprime3, and cprime2 must
-// reproduce both behaviour corpora.  The TCC command comes from
-// baseline/bootstrap.txt (`seed-command:`); no part of this gate invokes CPrime.
-static int gate_seed() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
-  Text t;
-  text_init(&t, mem, 1 << 18);
-  text_line(&t, "gate: G8.2 TCC bootstraps cprime without CPrime");
-  pm_mkdir("build");
-  pm_mkdir("build/seed");
-
-  static char seed[1024], seed_cmd[2048], seed_src[1024], cmd[2048];
-  int have = pm_field("seed", seed, sizeof(seed));
-  int have_cmd = pm_field("seed-command", seed_cmd, sizeof(seed_cmd));
-  int have_src = pm_field("seed-source", seed_src, sizeof(seed_src));
-  text_str(&t, "seed: ");
-  text_line(&t, have ? seed : "(missing from baseline/bootstrap.txt)");
-  text_str(&t, "seed-source: ");
-  text_line(&t, have_src ? seed_src : "(missing from baseline/bootstrap.txt)");
-  text_str(&t, "seed-command: ");
-  text_line(&t, have_cmd ? seed_cmd : "(missing from baseline/bootstrap.txt)");
-
-  int present = have && pm_file_exists(seed);
-  text_line(&t, present ? "the seed is here" : "the seed is MISSING");
-  if (!present) {
-    text_line(&t, "result: FAIL");
-    pm_write_file("build/g8-seed.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
-    return 1;
-  }
-
-  int named_tcc = pm_contains((const u8*)seed, pm_len(seed), "tcc");
-  int names_cpc = have_cmd
-                  && pm_contains((const u8*)seed_cmd, pm_len(seed_cmd), "cpc");
-  int source_is_c = have_src && pm_eq(seed_src, "src/pm.c");
-  text_line(&t, named_tcc ? "seed is TCC: yes" : "seed is TCC: NO");
-  text_line(&t, names_cpc ? "seed-command names CPrime: YES"
-                          : "seed-command names CPrime: no");
-  text_line(&t, source_is_c ? "seed source is src/pm.c: yes"
-                            : "seed source is src/pm.c: NO");
-
-  // 1. TCC builds the first cprime from the C source.
-  u32 e1 = 1;
-  int built1 = 0;
-  if (have_cmd) {
-    u32 s1 = (u32)sh_run(seed_cmd, &e1);
-    built1 = e1 == 0 && pm_file_exists("build/seed/cprime1.exe");
-    (void)s1;
-  }
-  text_str(&t, "TCC builds cprime1: ");
-  text_line(&t, built1 ? "ok" : "FAILED");
-
-  // 2. cprime1 builds cprime2, then cprime2 reaches its own fixpoint.
-  u32 e2 = 1, e3 = 1;
-  if (built1) {
-    pm_copy(cmd, sizeof(cmd),
-            "build/seed/cprime1.exe -o build/seed/cprime2.exe src/pm.c");
-    sh_run(cmd, &e2);
-    pm_copy(cmd, sizeof(cmd),
-            "build/seed/cprime2.exe -o build/seed/cprime3.exe src/pm.c");
-    sh_run(cmd, &e3);
-  }
-  PmBytes a, b;
-  int have_a = pm_read_file("build/seed/cprime2.exe", &a);
-  int have_b = pm_read_file("build/seed/cprime3.exe", &b);
-  int fixpoint = e2 == 0 && e3 == 0 && have_a && have_b && a.len == b.len
-                 && bytes_eq(a.data, b.data, a.len);
-  text_str(&t, "cprime1 builds cprime2: ");
-  text_line(&t, e2 == 0 ? "ok" : "FAILED");
-  text_str(&t, "cprime2 builds cprime3: ");
-  text_line(&t, e3 == 0 ? "ok" : "FAILED");
-  text_line(&t, fixpoint ? "cprime2 == cprime3: yes" : "cprime2 == cprime3: NO");
-
-  // 3. The fixpoint is a compiler only if it reproduces both corpora.
-  static CCase cases[512];
-  u32 nc = 0;
-  pm_walk_inputs("tests/c", cases, &nc, 512);
-  pm_walk_inputs("tests/cpp", cases, &nc, 512);
-  u32 checked = 0, good = 0;
-  for (u32 i = 0; i < nc; i++) {
-    char exe[512], gpath[1024];
-    pm_copy(exe, sizeof(exe), "build/seed/t-");
-    pm_append(exe, sizeof(exe), cases[i].name);
-    pm_append(exe, sizeof(exe), ".exe");
-    pm_copy(cmd, sizeof(cmd), "build/seed/cprime2.exe -o ");
-    pm_append(cmd, sizeof(cmd), exe);
-    pm_append(cmd, sizeof(cmd), " ");
-    pm_append(cmd, sizeof(cmd), cases[i].path);
-    u32 be = 0;
-    sh_run(cmd, &be);
-    if (be != 0) { checked++; continue; }
-    PmProc r;
-    if (!pm_spawn(exe, &r)) { checked++; continue; }
-    u8* gm = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                               PM_PAGE_READWRITE);
-    Text g;
-    text_init(&g, gm, 1 << 18);
-    c_golden_text(r.exit, r.out, r.out_len, &g);
-    pm_proc_free(&r);
-    // Cases carry their corpus path, so derive the golden from its directory.
-    if (pm_contains((const u8*)cases[i].path, pm_len(cases[i].path), "tests/c/")) {
-      pm_copy(gpath, sizeof(gpath), "tests/golden/c/");
-      pm_append(gpath, sizeof(gpath), cases[i].name);
-      pm_append(gpath, sizeof(gpath), ".txt");
-    } else {
-      pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-      pm_append(gpath, sizeof(gpath), cases[i].name);
-      pm_append(gpath, sizeof(gpath), ".txt");
-    }
-    PmBytes gold;
-    if (pm_read_file(gpath, &gold)) {
-      if (golden_bytes_eq(gold.data, gold.len, g.p, g.n)) good++;
-      VirtualFree(gold.data, 0, PM_MEM_RELEASE);
-    }
-    VirtualFree(gm, 0, PM_MEM_RELEASE);
-    checked++;
-  }
-  text_str(&t, "cprime2 reproduces both corpora: ");
-  text_u64(&t, good); text_str(&t, "/"); text_u64(&t, checked);
-  text_line(&t, " cases match the goldens");
-
-  // cprime2 must be the compiler, not merely a file with the right size.
-  int identifies = 0;
-  {
-    PmProc h;
-    if (pm_spawn("build/seed/cprime2.exe -h", &h)) {
-      identifies = h.exit == 0
-                   && pm_contains(h.out, h.out_len,
-                                  "cprime - a small, fast C++17 compiler");
-      pm_proc_free(&h);
-    }
-    text_line(&t, identifies ? "cprime2 identifies itself as cprime: yes"
-                             : "cprime2 identifies itself as cprime: NO");
-  }
-  if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
-  if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
-
-  int pass = present && named_tcc && !names_cpc && source_is_c && built1
-             && e2 == 0 && e3 == 0 && fixpoint && identifies
-             && checked > 0 && good == checked;
-  text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g8-seed.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
-  return pass ? 0 : 1;
-}
-
 // `-Gate core` runs the behaviour guards: the corpus gates, which the census
 // cannot see, plus the cheap identity and size gates.
 static int gate_core(void) {
@@ -4162,7 +4063,6 @@ static int pm_tool_main(cstr* argv, u32 argc) {
     if (pm_eq(name, "explore")) return gate_explore();
     if (pm_eq(name, "pack")) return gate_pack();
     if (pm_eq(name, "libapi")) return gate_libapi();
-    if (pm_eq(name, "seed")) return gate_seed();
     if (pm_eq(name, "list")) {
       pm_ws(o, "built:    build\r\n");
       pm_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
@@ -4172,10 +4072,9 @@ static int pm_tool_main(cstr* argv, u32 argc) {
       pm_ws(o, "          clang (standard C99 host build)\r\n");
       pm_ws(o, "          selfhost\r\n");
       pm_ws(o, "          alloc (G1.3)\r\n");
-      pm_ws(o, "          explore (G8.3)\r\n");
+      pm_ws(o, "          explore (G8.2)\r\n");
       pm_ws(o, "          pack (G9.1: the payload)\r\n");
       pm_ws(o, "          libapi (G9.2: the runtime-code-generation library)\r\n");
-      pm_ws(o, "          seed (G8.2: the independent bootstrap)\r\n");
       pm_ws(o, "also:     -Calibrate, -CountLines\r\n");
       pm_ws(o, "in gates.md, not built yet: nothing - every command runs\r\n");
       return 0;
