@@ -1621,6 +1621,15 @@ static PmSym* pm_find(PmP* p, const PmTok* name) {
       return tm->sym;
     }
   }
+  // A function body has `class_sym`/`cls` but no scope carrying `owner`, so the
+  // fallback below is where its class lookup lands.  The injected-class-name
+  // must resolve to the class tag here.  A top-level class happened to find
+  // that tag in file scope; a nested class did not, leaving `Unit *p` inside
+  // `Outer::Unit::Update` to be parsed as an expression.
+  if (p->class_sym && pm_sym_is_own_name(p->class_sym, name->text, name->len)
+      && p->class_sym->type
+      && pm_strip_cv(p->class_sym->type)->kind == PM_TY_RECORD)
+    return p->class_sym;
   return pm_class_member_named(p->class_sym, name);
 }
 

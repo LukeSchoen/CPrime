@@ -3196,6 +3196,33 @@ static int gate_obj() {
   text_str(&t, ", identical across a rebuild: "); text_u64(&t, rebuild);
   text_str(&t, ", differing: "); text_u64(&t, failed);
   text_line(&t, "");
+
+  // `pmini @batch.txt` runs one job per line and is the path CL's project
+  // driver uses.  A batch job must emit the same COFF object as the same flags
+  // on the command line; an uninitialized output-mode field previously made
+  // the batch path emit assembly text while direct `-c` emitted an object.
+  static const cstr batch_args =
+      "\"-c\" \"tests/c/basics.c\" \"-o\" \"build/obj-batch.obj\"\r\n";
+  int batch_ok = 0;
+  pm_write_file("build/obj-batch.rsp", batch_args, pm_len(batch_args));
+  DeleteFileA("build/obj-batch.obj");
+  u64 batch_direct = 0, batch_hash = 0;
+  if (pm_obj_hash("build/pmini.exe", "tests/c/basics.c", &batch_direct)) {
+    PmProc bp;
+    pm_zero(&bp, sizeof(bp));
+    if (pm_spawn("build/pmini.exe @build/obj-batch.rsp", &bp) && bp.exit == 0) {
+      PmBytes bb;
+      if (pm_read_file("build/obj-batch.obj", &bb)) {
+        batch_hash = pm_fnv1a(bb.data, bb.len);
+        batch_ok = batch_hash == batch_direct;
+        VirtualFree(bb.data, 0, PM_MEM_RELEASE);
+      }
+    }
+    pm_proc_free(&bp);
+  }
+  text_line(&t, batch_ok ? "batch @file emits the direct object: PASS"
+                         : "batch @file emits the direct object: FAIL");
+
   // Separate compilation must carry dynamic initialization in every object,
   // including an archive member extracted through a reference from another
   // object.  The same program also keeps two function-template specializations
@@ -3278,7 +3305,7 @@ static int gate_obj() {
   }
   text_str(&t, "compiler link directive resolution: ");
   text_line(&t, link_directive_ok ? "PASS" : "FAIL");
-  int pass = (checked > 0) && (failed == 0) && (twice == checked)
+  int pass = (checked > 0) && (failed == 0) && (twice == checked) && batch_ok
              && (!built || rebuild == checked) && separate_init_ok
              && separate_names_ok && link_directive_ok;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");

@@ -1642,6 +1642,7 @@ static u32 pm_run_batch(cstr path, int keep_going, int markers) {
     job.inputs.v = 0; job.inputs.n = job.inputs.cap = 0;
     job.input = 0; job.output = 0;
     job.help = job.pre = job.tokens = job.compile_only = job.run = 0;
+    job.emit_asm = job.emit_asm_bytes = 0;
     job.why = job.stats = job.bad = 0;
     job.bad_opt = "";
     job.map_path = 0; job.anchor = 0;
