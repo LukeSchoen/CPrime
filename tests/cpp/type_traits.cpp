@@ -10,11 +10,39 @@
 // here are deliberately the intersection of the two headers - the point is that
 // both agree.
 #include <type_traits>
+#include <cstdint>
 extern "C" int printf(const char*, ...);
 
 enum class Code : unsigned char { value = 7 };
 union Union { int value; };
 struct Plain { int value; };
+struct RefMember { int &value; };
+
+static_assert(std::is_same<std::uintptr_t, unsigned long long>::value,
+              "std::uintptr_t alias");
+static_assert(std::is_same<std::intptr_t, long long>::value,
+              "std::intptr_t alias");
+static_assert(std::is_same<std::underlying_type_t<Code>, unsigned char>::value,
+              "underlying_type_t");
+static_assert(std::is_same<std::common_type<int, double>::type, double>::value,
+              "common_type");
+static_assert(std::is_same<std::common_type_t<int, double, float>, double>::value,
+              "common_type_t");
+static_assert(std::is_convertible_v<int, double>, "is_convertible_v");
+static_assert(std::is_trivially_destructible<Plain>::value,
+              "trivially destructible");
+static_assert(std::is_trivially_copy_constructible<Plain>::value,
+              "trivially copy constructible");
+static_assert(std::is_trivially_move_constructible<Plain>::value,
+              "trivially move constructible");
+static_assert(std::is_trivially_copy_assignable<Plain>::value,
+              "trivially copy assignable");
+static_assert(std::is_trivially_move_assignable<Plain>::value,
+              "trivially move assignable");
+static_assert(std::is_trivially_copyable<RefMember>::value,
+              "record with a reference member is trivially copyable");
+static_assert(!std::is_trivially_copyable<void()>::value,
+              "function types are not trivially copyable");
 
 int main() {
   printf("%d %d\n", (int)std::is_same<int, int>::value,

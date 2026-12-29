@@ -48,6 +48,7 @@ template <class T> struct is_reference<T&&> : true_type {};
 
 template <class T> struct is_array : false_type {};
 template <class T> struct is_array<T[]> : true_type {};
+template <class T, size_t N> struct is_array<T[N]> : true_type {};
 
 // --- function types, and the two kinds of pointer to member ---
 // The *member type* a pointer to member carries is the whole function type for a
@@ -115,6 +116,13 @@ template <class T> struct is_arithmetic
 template <class T> struct is_enum : integral_constant<bool, __is_enum(T)> {};
 template <class T> struct is_class : integral_constant<bool, __is_class(T)> {};
 template <class T> struct is_union : integral_constant<bool, __is_union(T)> {};
+template <class T, bool = is_enum<T>::value>
+struct pm_underlying_if_enum {};
+template <class T> struct pm_underlying_if_enum<T, true> {
+  typedef __underlying_type(T) type;
+};
+template <class T> struct underlying_type : pm_underlying_if_enum<T> {};
+template <class T> using underlying_type_t = typename underlying_type<T>::type;
 
 template <class T> struct is_signed : false_type {};
 template <> struct is_signed<char> : true_type {};
@@ -154,6 +162,10 @@ template <class T> struct remove_cv {
 template <class T> struct remove_pointer { typedef T type; };
 template <class T> struct remove_pointer<T*> { typedef T type; };
 
+template <class T> struct remove_extent { typedef T type; };
+template <class T> struct remove_extent<T[]> { typedef T type; };
+template <class T, size_t N> struct remove_extent<T[N]> { typedef T type; };
+
 template <class T> struct remove_reference { typedef T type; };
 template <class T> struct remove_reference<T&> { typedef T type; };
 template <class T> struct remove_reference<T&&> { typedef T type; };
@@ -172,8 +184,19 @@ template <> struct add_rvalue_reference<const volatile void> {
   typedef const volatile void type;
 };
 
-// --- decay: the reference-and-cv part the shipped subset supports ---
-template <class T> struct decay { typedef typename remove_reference<T>::type type; };
+template <bool B, class T, class F> struct conditional { typedef T type; };
+template <class T, class F> struct conditional<false, T, F> { typedef F type; };
+
+// --- decay: references, arrays, functions, and top-level cv ---
+template <class T> struct decay {
+  typedef typename remove_reference<T>::type U;
+  typedef typename conditional<
+      is_array<U>::value,
+      typename remove_extent<U>::type*,
+      typename conditional<is_function<U>::value,
+                           U*,
+                           typename remove_cv<U>::type>::type>::type type;
+};
 
 // --- convertible: an implicit conversion sequence exists ---
 //
@@ -197,18 +220,13 @@ struct is_convertible {
   static const bool value = sizeof(pm_test_to(pm_declval<From>())) == sizeof(pm_yes_type);
 };
 
-// The two-argument common type is the conditional-expression rule.  The
-// one- and three-or-more-argument forms add no new reduction here, while this
-// form is what chrono arithmetic and comparisons need.
-template <class T, class U>
-struct common_type {
-  typedef decltype(false ? pm_declval<T>() : pm_declval<U>()) type;
-};
-template <class T>
-struct common_type<T, T> { typedef T type; };
-
 template <class T> using remove_cv_t = typename remove_cv<T>::type;
+template <class T> using remove_const_t = typename remove_const<T>::type;
+template <class T> using remove_volatile_t = typename remove_volatile<T>::type;
 template <class T> using remove_pointer_t = typename remove_pointer<T>::type;
+template <class T> using remove_extent_t = typename remove_extent<T>::type;
+template <class T> using remove_reference_t = typename remove_reference<T>::type;
+template <class T> using decay_t = typename decay<T>::type;
 
 // --- enable_if / conditional: value parameters driving a partial's shape ---
 template <bool B, class T = void> struct enable_if {};
@@ -216,8 +234,28 @@ template <class T> struct enable_if<true, T> { typedef T type; };
 template <bool B, class T = void>
 using enable_if_t = typename enable_if<B, T>::type;
 
-template <bool B, class T, class F> struct conditional { typedef T type; };
-template <class T, class F> struct conditional<false, T, F> { typedef F type; };
+// The conditional-expression rule.  `common_type` keeps the proven two-argument
+// form; the three-argument alias selects a helper through the already-supported
+// conditional template rather than an enable_if-guarded partial specialization.
+struct pm_common_none {};
+template <class T, class U> struct common_type {
+  typedef decltype(false ? pm_declval<T>() : pm_declval<U>()) type;
+};
+template <class T, class U, class V>
+struct pm_common_three {
+  typedef typename common_type<T, U>::type first;
+  typedef decltype(false ? pm_declval<first>() : pm_declval<V>()) type;
+};
+template <class T, class U, class V = pm_common_none>
+struct pm_common_select {
+  typedef typename conditional<
+      is_same<V, pm_common_none>::value,
+      common_type<T, U>,
+      pm_common_three<T, U, V>>::type selected;
+  typedef typename selected::type type;
+};
+template <class T, class U, class V = pm_common_none>
+using common_type_t = typename pm_common_select<T, U, V>::type;
 
 // Raw storage with a requested extent and alignment.  The contained object is
 // started later with placement new; the byte array itself has no constructor
@@ -252,6 +290,24 @@ template <class T, class... Args>
 struct is_trivially_constructible
     : integral_constant<bool, __is_trivially_constructible(T, Args...)> {};
 template <class T>
+struct is_trivially_default_constructible
+    : integral_constant<bool, __is_trivially_constructible(T)> {};
+template <class T>
+struct is_trivially_copy_constructible
+    : integral_constant<bool, __is_trivially_constructible(T, const T&)> {};
+template <class T>
+struct is_trivially_move_constructible
+    : integral_constant<bool, __is_trivially_constructible(T, T&&)> {};
+template <class T>
+struct is_trivially_copy_assignable
+    : integral_constant<bool, __is_trivially_copy_assignable(T)> {};
+template <class T>
+struct is_trivially_move_assignable
+    : integral_constant<bool, __is_trivially_copy_assignable(T)> {};
+template <class T>
+struct is_trivially_destructible
+    : integral_constant<bool, __is_trivially_destructible(T)> {};
+template <class T>
 struct is_trivially_copyable : integral_constant<bool, __is_trivially_copyable(T)> {};
 template <class T>
 struct is_pod : integral_constant<bool, __is_pod(T)> {};
@@ -278,6 +334,8 @@ template <class T> constexpr bool is_class_v = is_class<T>::value;
 template <class T> constexpr bool is_union_v = is_union<T>::value;
 template <class T> constexpr bool is_signed_v = is_signed<T>::value;
 template <class T> constexpr bool is_unsigned_v = is_unsigned<T>::value;
+template <class From, class To>
+constexpr bool is_convertible_v = is_convertible<From, To>::value;
 // The *variadic* `_v` spellings (`is_constructible_v<T, Args...>`) are owed:
 // a variable template's initializer cannot expand a pack today, which is the
 // same gap as cycle (2)'s variable templates.  The variadic *struct* forms above
@@ -287,6 +345,24 @@ template <class T> constexpr bool is_copy_constructible_v = is_copy_constructibl
 template <class T> constexpr bool is_move_constructible_v = is_move_constructible<T>::value;
 template <class T> constexpr bool is_trivially_copyable_v = is_trivially_copyable<T>::value;
 template <class T> constexpr bool is_pod_v = is_pod<T>::value;
+template <class T>
+constexpr bool is_trivially_default_constructible_v =
+    is_trivially_default_constructible<T>::value;
+template <class T>
+constexpr bool is_trivially_copy_constructible_v =
+    is_trivially_copy_constructible<T>::value;
+template <class T>
+constexpr bool is_trivially_move_constructible_v =
+    is_trivially_move_constructible<T>::value;
+template <class T>
+constexpr bool is_trivially_copy_assignable_v =
+    is_trivially_copy_assignable<T>::value;
+template <class T>
+constexpr bool is_trivially_move_assignable_v =
+    is_trivially_move_assignable<T>::value;
+template <class T>
+constexpr bool is_trivially_destructible_v =
+    is_trivially_destructible<T>::value;
 
 }  // namespace std
 

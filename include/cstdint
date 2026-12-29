@@ -14,8 +14,13 @@ namespace std {
   typedef unsigned long long uint64_t;
   typedef long long          intmax_t;
   typedef unsigned long long uintmax_t;
+#ifdef __PMINI_HAS_BUILTIN_SIZE_T
+  using ::intptr_t;
+  using ::uintptr_t;
+#else
   typedef long long          intptr_t;
   typedef unsigned long long uintptr_t;
+#endif
   typedef signed char        int_least8_t;
   typedef unsigned char      uint_least8_t;
   typedef short              int_least16_t;

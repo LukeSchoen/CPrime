@@ -11617,6 +11617,7 @@ static i64 pm_query_trivially_copyable(PmType* ty) {
   if (!ty) return 0;
   if (ty->kind == PM_TY_ARRAY) return pm_query_trivially_copyable(ty->base);
   if (ty->kind == PM_TY_LREF || ty->kind == PM_TY_RREF) return 0;
+  if (ty->kind == PM_TY_FUNC || ty->kind == PM_TY_VOID) return 0;
   if (ty->kind != PM_TY_RECORD) return 1;
   if (pm_declares_user_special(ty, PM_NE_COPY_CTOR)) return 0;
   if (pm_declares_user_special(ty, PM_NE_MOVE_CTOR)) return 0;
@@ -11633,6 +11634,10 @@ static i64 pm_query_trivially_copyable(PmType* ty) {
   for (PmMember* m = ty->members; m; m = m->next) {
     if (m->is_static || m->is_base) continue;
     if (!m->type || m->type->kind == PM_TY_FUNC) continue;
+    // A reference member makes copy assignment deleted, but a copied record
+    // still copies that reference trivially; the enclosing record remains
+    // trivially copyable while a top-level reference type does not.
+    if (m->type->kind == PM_TY_LREF || m->type->kind == PM_TY_RREF) continue;
     if (!pm_query_trivially_copyable(m->type)) return 0;
   }
   return 1;
@@ -20281,8 +20286,8 @@ static void gen_store_val_into(PmP* p, PmVal* v, PmSym* dst) {
 // candidate list, `this_slot = obj_slot + 1` and `virt = 1`.  The subscript
 // returns a reference, so what the call leaves in RAX is the *element's
 // address*, which is what both loop-variable forms need.
-static void gen_range_subscript(PmP* p, PmSym* pr, PmSym* pi, PmSym* opidx,
-                                int obj_const, PmVal* out) {
+static void gen_range_subscript(PmP* p, PmSym* pr, PmSym* pi, PmType* rty,
+                                PmSym* opidx, int obj_const, PmVal* out) {
   u32 obj_slot = pm_temp_push(p);
   x_mov_rm(tbuf(p), X_AX, X_LOC, (i32)(-pr->offset));      // the object pointer
   x_mov_mr(tbuf(p), X_BP, (i32)pm_temp_slot(p, obj_slot), X_AX);
@@ -20294,13 +20299,19 @@ static void gen_range_subscript(PmP* p, PmSym* pr, PmSym* pi, PmSym* opidx,
   gen_save_to_temp(p, &idx, idx_slot);
   u32 argslots[1];
   PmVal argv[1];
-  PmSym* cands[1];
+  PmSym* cands[128];
+  u32 ncands = pm_gather_member_overloads(rty, "operator[]", cands, 128);
+  if (!ncands) {
+    pm_perr(p, "this range has no operator[]");
+    pm_temp_pop(p);
+    pm_temp_pop(p);
+    return;
+  }
   argslots[0] = idx_slot;
   argv[0] = idx;
-  cands[0] = opidx;
-  gen_call_emit(p, 0, cands, 1, opidx->name, (int)obj_slot + 1, 0, argslots, 0,
+  gen_call_emit(p, 0, cands, ncands, opidx->name, (int)obj_slot + 1, 0, argslots, 0,
                 argv, 1, 0, 0, out, 1, obj_const, 0, 0);
-  opidx->used = 1;
+  for (u32 i = 0; i < ncands; i++) cands[i]->used = 1;
   pm_temp_pop(p);          // gen_call_emit popped the index argument
 }
 
@@ -20316,6 +20327,22 @@ static PmSym* pm_range_member0(PmP* p, PmType* rec, cstr name, int obj_const) {
     PmSym* c = cands[i];
     if (!c || c->kind == PM_SYM_TEMPLATE || !c->type
         || c->type->kind != PM_TY_FUNC || c->type->nparams != 0) continue;
+    if (obj_const && c->is_member && !c->is_static
+        && !c->type->is_const_member) continue;
+    if (!pick || (pick->type->is_const_member && !c->type->is_const_member))
+      pick = c;
+  }
+  return pick;
+}
+
+static PmSym* pm_range_member1(PmP* p, PmType* rec, cstr name, int obj_const) {
+  PmSym* cands[128];
+  u32 n = pm_gather_member_overloads(rec, name, cands, 128);
+  PmSym* pick = 0;
+  for (u32 i = 0; i < n; i++) {
+    PmSym* c = cands[i];
+    if (!c || c->kind == PM_SYM_TEMPLATE || !c->type
+        || c->type->kind != PM_TY_FUNC || c->type->nparams != 1) continue;
     if (obj_const && c->is_member && !c->is_static
         && !c->type->is_const_member) continue;
     if (!pick || (pick->type->is_const_member && !c->type->is_const_member))
@@ -20381,8 +20408,8 @@ static void gen_ranged_for(PmP* p) {
   } else {
     // Range lookup is class-scope lookup: a begin/end inherited from a base
     // (the common `struct Image : Buffer<int> {}` shape) is part of the range.
-    szmem = pm_class_find_member(p, rty, "Size");
-    opidx = pm_class_find_member(p, rty, "operator[]");
+    szmem = pm_range_member0(p, rty, "Size", rng.cst);
+    opidx = pm_range_member1(p, rty, "operator[]", rng.cst);
     bend = pm_range_member0(p, rty, "begin", rng.cst);
     eend = pm_range_member0(p, rty, "end", rng.cst);
     if (szmem && (!szmem->type || szmem->type->kind != PM_TY_FUNC
@@ -20400,16 +20427,19 @@ static void gen_ranged_for(PmP* p) {
       pm_deduce_call_return(p, eend);
     if (p->failed) return;
     if (!bend || !eend) {
-      // The `Size()`/`operator[]` fallback is *not* enabled yet: the integration
-      // faults, and a compiler that faults on a
-      // valid input is worse than one that refuses it with a diagnostic.  The
-      // call idiom itself is proven (`gen_overload_postfix`), so what is owed is
-      // the range-for integration, not the call.
-      (void)idx_mode; (void)szmem; (void)opidx;
-      pm_perr(p, "this range has no begin() and end()");
-      return;
+      if (!szmem || !opidx) {
+        pm_perr(p, "this range has no begin() and end()");
+        return;
+      }
+      idx_mode = 1;
+      if (szmem->type->ret_auto) pm_deduce_call_return(p, szmem);
+      if (opidx->type->ret_auto) pm_deduce_call_return(p, opidx);
+      if (p->failed) return;
+      PmType* er = opidx->type->ret
+                   ? pm_strip_cv(pm_strip_ref(opidx->type->ret)) : 0;
+      if (er) elem = er;
     }
-    if (bend->type->ret) {
+    if (!idx_mode && bend->type->ret) {
       PmType* pt = pm_strip_cv(pm_strip_ref(bend->type->ret));
       if (pt && pt->kind == PM_TY_PTR && pt->base && pt->base->size) esz = pt->base->size;
       if (!elem && pt && pt->kind == PM_TY_PTR) elem = pt->base;
@@ -20440,8 +20470,11 @@ static void gen_ranged_for(PmP* p) {
   PmSym* pi = 0;            // the hidden index, for the Size()/operator[] walk
   PmSym* ps = 0;            // the hidden element count, taken once
   if (idx_mode) {
-    pi = pm_local_new(p, "..idx", &p->c->t_int);
-    ps = pm_local_new(p, "..size", &p->c->t_int);
+    // Both are 64-bit because the loop compares them with qword loads and
+    // increments the index with the 64-bit emitter.  A 32-bit bound left the
+    // upper half of the local uninitialised.
+    pi = pm_local_new(p, "..idx", &p->c->t_llong);
+    ps = pm_local_new(p, "..size", &p->c->t_llong);
     x_mov_rm(b, X_AX, X_LOC, (i32)(-pr->offset));
     PmVal sz;
     pm_val_init(&sz);
@@ -20537,7 +20570,7 @@ static void gen_ranged_for(PmP* p) {
       // The element's address comes back from the range's own `operator[]`.
       PmVal sx;
       pm_val_init(&sx);
-      gen_range_subscript(p, pr, pi, opidx, rng.cst, &sx);
+      gen_range_subscript(p, pr, pi, rty, opidx, rng.cst, &sx);
       if (p->failed) return;
       x_mov_mr(b, X_LOC, (i32)(-var->offset), X_AX);
     } else if (iter_rec) {
@@ -20559,7 +20592,7 @@ static void gen_ranged_for(PmP* p) {
     if (idx_mode) {
       PmVal sx;
       pm_val_init(&sx);
-      gen_range_subscript(p, pr, pi, opidx, rng.cst, &sx);
+      gen_range_subscript(p, pr, pi, rty, opidx, rng.cst, &sx);
       if (p->failed) return;
       PmType* rt = opidx->type->ret;
       if (rt && (rt->kind == PM_TY_LREF || rt->kind == PM_TY_RREF)) {
@@ -31768,7 +31801,8 @@ static void gen_postfix(PmP* p, PmVal* v) {
       PmType* t = v->type;
       int is_ref_inc = (t->kind == PM_TY_LREF || t->kind == PM_TY_RREF);
       PmSym* local_inc = v->home;
-      u64 step = ptr_scale(t);
+      u64 step = (t->kind == PM_TY_PTR || t->kind == PM_TY_ARRAY)
+                 ? ptr_scale(t) : 1;
       // A plain local integer needs no frame-address temporary: load the old
       // value straight from its home, update a register copy and store back.
       if (!is_ref_inc && !v->bitfield && local_inc
@@ -31794,6 +31828,8 @@ static void gen_postfix(PmP* p, PmVal* v) {
       u32 as = 0;
       if (is_ref_inc) {
         t = t->base;
+        step = (t->kind == PM_TY_PTR || t->kind == PM_TY_ARRAY)
+               ? ptr_scale(t) : 1;
         x_mov_rr(b, X_CX, X_AX);
       } else {
         as = pm_temp_push(p);
@@ -32075,7 +32111,8 @@ static void gen_unary(PmP* p, PmVal* v) {
       v->xmm = 1;
       return;
     }
-    u64 step = ptr_scale(ty);
+    u64 step = (ty->kind == PM_TY_PTR || ty->kind == PM_TY_ARRAY)
+               ? ptr_scale(ty) : 1;
     if (step == 1) { if (inc) x_inc(b, X_AX); else x_dec(b, X_AX); }
     else if (inc) x_add_ri(b, X_AX, (i32)step);
     else x_sub_ri(b, X_AX, (i32)step);
