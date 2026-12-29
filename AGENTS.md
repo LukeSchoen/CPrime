@@ -30,7 +30,9 @@ project history.
   `-Gate explore`, `-Gate selfhost`, and `-Gate seed`; also run
   `-Gate pedantic`, `-Gate clang`, and `-Gate lib` when those host-toolchain
   checks are available.
-- Keep a green cycle committed. If work cannot proceed, name the single blocker
+- Keep a green cycle committed and pushed. After work is green, commit it and
+  push `main` to `origin/main`; before handoff, verify the working tree is clean
+  and the branch is synced. If work cannot proceed, name the single blocker
   directly and continue with independent work.
 
 ## Build
@@ -44,6 +46,16 @@ Run from this directory:
 
 The authoritative build, library, and seed commands are in
 `baseline/bootstrap.txt`.
+
+The README status image comes from the measures at the top of `tools/status.c`:
+
+```text
+build\cprime.exe -o build\status.exe tools\status.c
+build\status.exe
+```
+
+Refresh those values from a reviewed gate run and regenerate `status.svg`
+whenever tracked measures change.
 
 ## Test
 

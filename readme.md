@@ -1,28 +1,34 @@
 # cprime
 
-cprime is a from-scratch C and C++17 compiler for Windows x64, written in C99
-as one freestanding translation unit. It emits PE/COFF objects and Windows
-executables without an IR. Compiler builds link only against kernel32.
+cprime is a compiler for C and C++17 on 64-bit Windows. Give it source files,
+and it writes `.obj` files or `.exe` programs.
 
-## Supported surface
+It is written in C as a single source file. It can compile itself, and it can
+be built by the older CPrime compiler in [cprime_old](../cprime_old) or by
+Clang.
 
-- C and the C++17 language and library surface tracked in
-  [compatibility.md](compatibility.md).
-- A C preprocessor and C++ front end with templates, overload resolution,
-  two-phase lookup, SFINAE, exceptions, RTTI, lambdas, constant evaluation,
-  structured bindings, CTAD, and virtual inheritance.
-- A direct x86-64 backend, PE/COFF writer and linker, and built-in assembler.
-  `-S` emits AT&T/GAS text, `-Sbytes` emits exact section bytes, and `.s`,
-  `.S`, C, and C++ inputs can be assembled and linked together.
-- Self-hosting, a payload mode that embeds shipped headers (`-pack`), and an
-  in-process code-generation library (`sdk/cprime.h` / `libcprime.dll`).
+![cprime status](status.svg)
 
-C++20-only constructs are outside the target. Remaining C++17 gaps and explicit
-rejection fences are recorded in compatibility.md.
+## What it can do
+
+- Compile C programs and much of C++17, including classes, templates,
+  exceptions, RTTI, lambdas, `constexpr`, structured bindings, and class
+  template argument deduction.
+- Preprocess C and C++ files and include a set of standard C and C++ headers.
+  The exact list and remaining gaps are in [compatibility.md](compatibility.md).
+- Make Windows object files and programs, with a built-in assembler and linker.
+  C, C++, `.s`, and `.S` files can be built together.
+- Print assembly with `-S`, exact section bytes with `-Sbytes`, or preprocessed
+  source with `-E`.
+- Embed shipped headers in a packed compiler (`-pack`) and expose the compiler
+  through `libcprime.dll` for use inside another program.
+
+C++20-only features are not a target. When something is not supported yet,
+cprime reports the source file and line instead of guessing.
 
 ## Build
 
-From this directory, with [cprime_old](../cprime_old) beside it:
+From this folder, with `cprime_old` next to it:
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
@@ -30,7 +36,7 @@ New-Item -ItemType Directory -Force build | Out-Null
 ..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
-The compiler can also be built as freestanding C99 with Clang/lld:
+To build the compiler with Clang and lld instead:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-clang.ps1
@@ -41,7 +47,7 @@ The pinned compiler, runner, library, and TCC seed commands are in
 
 ## Test
 
-Run the required gates serially:
+Run these one at a time:
 
 ```powershell
 build\run.exe -Gate core
@@ -50,7 +56,7 @@ build\run.exe -Gate selfhost
 build\run.exe -Gate seed
 ```
 
-Available host-toolchain checks:
+Other available checks:
 
 ```powershell
 build\run.exe -Gate clang
@@ -58,30 +64,35 @@ build\run.exe -Gate lib
 powershell -ExecutionPolicy Bypass -File tools\cltests.ps1
 ```
 
-`build\run.exe -Gate list` prints all implemented gates. `-Record` replaces a
-reviewed golden, and `-Calibrate` rewrites `baseline/rig.txt`; neither is part
-of a normal test run.
+`-Record` replaces a reviewed golden, and `-Calibrate` rewrites
+`baseline/rig.txt`. Neither is part of a normal test run.
 
-## Current measures
+## Current results
 
-- `-Gate core` passes the committed correctness corpora, including 15/15 C
-  cases and 232/232 C++ cases, preprocessor and token goldens, ABI, template,
-  two-phase, negative, diagnostic, payload, and library checks. The `cpc`
-  oracle independently reproduced 220 of 232 C++ goldens; the remaining 12
-  were reported as not verifiable because `cpc` could not build them.
-- `-Gate explore` passes the 60-case named subset. The CPrime census compiles
-  1641 of 2183 pass rows and links 1552, with zero timeouts and zero crashes.
-- `-Gate selfhost` passes with byte-identical `cprime2` and `cprime3` images;
-  the self-built compiler reproduced all 247 corpus cases.
-- `-Gate seed` passes independently of CPrime: checked-in TCC builds `cprime1`,
-  the chain reaches a byte-identical `cprime2 == cprime3`, and `cprime2`
-  reproduces all 247 corpus cases.
-- `-Gate clang` passes. The strict C99 Clang/lld build emits an object
-  byte-identical to the `cprime_old`-built compiler for `src/pm.c` and runs a
-  compiled round trip. Current self-compile medians are 1.663 s for the
-  `cprime_old`-built compiler and 1.096 s for the Clang-built compiler.
+| Check | Result |
+|---|---|
+| Correctness gates | 23/23 core gate sections pass |
+| Behavior corpus | 247/247: 15 C and 232 C++ cases |
+| Independent C++ oracle check | 220/220 verifiable cases match `cpc`; 12 are not buildable by `cpc` |
+| CPrime census | 1641/2183 compile (75.2%); 1552/2183 link (71.1%) |
+| Stability | 0 timeouts and 0 crashes in the census |
+| Self-host | Pass: `cprime2 == cprime3`, with 247/247 cases reproduced |
+| TCC seed | Pass: TCC builds `cprime1`, then `cprime2 == cprime3`, with 247/247 cases reproduced |
+| CL regressions | 101/101 pass |
+| Clang host build | Pass: byte-identical object and working round trip |
+| Self-compile median | 1.663 s for `cprime_old`-built cprime; 1.096 s for Clang-built cprime (34.1% faster) |
 
-The behavior goldens live under `tests/golden/`, the language and header ledger
-is `compatibility.md`, and `build/` is disposable command output.
+The image at the top is generated by [tools/status.c](tools/status.c). After
+updating its measures from a reviewed gate run, rebuild it with:
+
+```powershell
+build\cprime.exe -o build\status.exe tools\status.c
+build\status.exe
+```
+
+The behavior goldens are in `tests/golden/`, the language and header ledger is
+[compatibility.md](compatibility.md), and `build/` is temporary workspace.
+
+After a green change is committed, push `main` to `origin/main`.
 
 cprime is licensed under the MIT License; see [LICENSE](LICENSE).
