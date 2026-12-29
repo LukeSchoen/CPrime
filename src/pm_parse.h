@@ -5324,11 +5324,19 @@ static void gen_binary(PmP* p, int min_prec, PmVal* v) {
         PmType* ft = pm_ty_is_float(lt) ? lt : rt;
         if (!pm_ty_is_float(rt)) { gen_conv(p, &r, ft); rt = ft; }
         else {
+          // The right operand is already live in XMM0.  Converting the left
+          // integer also uses XMM0, so preserve the right operand first.
+          // Without this, both slots held the converted left value and
+          // `int > 0.00001` compared `1.0 > 1.0` (false).
+          u32 rkeep = pm_temp_push(p);
+          x_movsd_mr(b2, X_BP, (i32)pm_temp_slot(p, rkeep), 0);
           gen_park_to(p, park, lhs_slot, X_AX);
           PmVal lv; pm_val_init(&lv);
           lv.type = lt;
           gen_conv(p, &lv, ft);
           x_movsd_mr(b2, X_BP, (i32)pm_temp_slot(p, lhs_slot), 0);
+          gen_load_temp(p, rkeep, 1, 0);
+          pm_temp_pop(p);
           lt = ft;
         }
       }
