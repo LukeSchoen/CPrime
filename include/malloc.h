@@ -1,11 +1,11 @@
-// pmini's shipped <malloc.h> - the aligned allocation the CRT publishes.
+// cprime's shipped <malloc.h> - the aligned allocation the CRT publishes.
 //
 // `alloca`/`_alloca` is deliberately *not* here: it is a compiler intrinsic
 // that adjusts the allocating frame's stack pointer, not a library entry point,
 // and this compiler does not implement it yet.
 // Declaring it would be a promise the link cannot keep.
-#ifndef PMINI_MALLOC_H
-#define PMINI_MALLOC_H
+#ifndef CPRIME_MALLOC_H
+#define CPRIME_MALLOC_H
 
 #include <cstddef>
 

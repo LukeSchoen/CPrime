@@ -1,6 +1,6 @@
-// pmini's shipped <assert.h> - the C spelling of <cassert>.
-#ifndef PMINI_ASSERT_H
-#define PMINI_ASSERT_H
+// cprime's shipped <assert.h> - the C spelling of <cassert>.
+#ifndef CPRIME_ASSERT_H
+#define CPRIME_ASSERT_H
 
 #include <cassert>
 

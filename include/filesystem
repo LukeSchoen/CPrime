@@ -1,9 +1,9 @@
-// pmini's shipped <filesystem>.  The path surface follows CPrime's C++17
+// cprime's shipped <filesystem>.  The path surface follows CPrime's C++17
 // runtime: lexical decomposition is independent of the host, separators are
 // both '/' and '\\', and existence is the one filesystem query the CPrime
 // compatibility corpus currently requires.
-#ifndef PMINI_FILESYSTEM
-#define PMINI_FILESYSTEM
+#ifndef CPRIME_FILESYSTEM
+#define CPRIME_FILESYSTEM
 
 #include <string>
 

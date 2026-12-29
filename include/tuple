@@ -1,4 +1,4 @@
-// pmini's shipped <tuple> - the basic part: `tuple<Ts...>`, `make_tuple` and
+// cprime's shipped <tuple> - the basic part: `tuple<Ts...>`, `make_tuple` and
 // `get<I>`, up to eight elements.
 //
 // The elements live in a *member pack*: the compiler lays `Ts... vals;` out as
@@ -10,8 +10,8 @@
 // Not shipped: `tuple_size`/`tuple_element` (they need a pack *pattern* in a
 // partial specialization), structured bindings, `tie`, and the piecewise
 // constructors.  The arity cap is the `get` chain: eight elements.
-#ifndef PMINI_TUPLE
-#define PMINI_TUPLE
+#ifndef CPRIME_TUPLE
+#define CPRIME_TUPLE
 
 #include <cstddef>
 #include <type_traits>

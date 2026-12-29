@@ -1,7 +1,7 @@
-// pmini's <fstream>: file buffers over the CRT stream handle, with the same
+// cprime's <fstream>: file buffers over the CRT stream handle, with the same
 // get/put cursor split as basic_stringbuf.
-#ifndef PMINI_FSTREAM
-#define PMINI_FSTREAM
+#ifndef CPRIME_FSTREAM
+#define CPRIME_FSTREAM
 
 #include <cstdio>
 #include <ios>

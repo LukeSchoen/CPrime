@@ -1,17 +1,17 @@
-// pmini's shipped <thread> - written from scratch, kernel32 only (CreateThread,
+// cprime's shipped <thread> - written from scratch, kernel32 only (CreateThread,
 // WaitForSingleObject, CloseHandle, GetCurrentThreadId, Sleep,
 // GetActiveProcessorCount), so the link set stays `-nostdlib -lkernel32`.
 //
 // The bound-argument closure is the one place this header has to make a cut.
 // The standard library stores the callable and its arguments in a `tuple` and
-// invokes them through an `index_sequence`; pmini ships neither.  A *member pack*
+// invokes them through an `index_sequence`; cprime ships neither.  A *member pack*
 // (`A... a;`) is not valid C++ in either compiler (probe `build/th1.cpp`: cpc
 // answers "field not found: a"), and unpacking a pack member is not expressible
 // without it, so the closure is *arity-specialized*: zero, one and two bound
 // arguments, plus the member-function-pointer form (`thread(&C::f, obj, args)`).
 // Calls outside that set are a compile error rather than a wrong thread.
-#ifndef PMINI_THREAD
-#define PMINI_THREAD
+#ifndef CPRIME_THREAD
+#define CPRIME_THREAD
 
 #include <cstddef>
 #include <cstdint>

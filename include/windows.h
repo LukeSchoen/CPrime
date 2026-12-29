@@ -1,10 +1,10 @@
-// pmini's minimal <windows.h> bridge.  It publishes the kernel32 declarations
+// cprime's minimal <windows.h> bridge.  It publishes the kernel32 declarations
 // the shipped concurrency headers already use directly, so an application can
 // spell a Windows thread entry point and the atomics header can exercise it.
 // Only the measured CreateThread/WaitForSingleObject surface is here; the full
 // Win32 SDK surface remains platform work, not a claim about C++17.
-#ifndef PMINI_WINDOWS_H
-#define PMINI_WINDOWS_H
+#ifndef CPRIME_WINDOWS_H
+#define CPRIME_WINDOWS_H
 
 // CL deliberately defines _WINDOWS_ when it supplies its own lean Win32 type
 // surface.  Keep our bridge from redeclaring that surface in the same unit.
@@ -50,8 +50,8 @@ typedef unsigned char* LPBYTE;
 typedef const void* LPCVOID;
 typedef wchar_t* PWSTR;
 typedef const wchar_t* PCWSTR;
-#ifndef PMINI_WIN32_FIND_DATAA_DEFINED
-#define PMINI_WIN32_FIND_DATAA_DEFINED 1
+#ifndef CPRIME_WIN32_FIND_DATAA_DEFINED
+#define CPRIME_WIN32_FIND_DATAA_DEFINED 1
 typedef struct {
   DWORD dwFileAttributes;
   DWORD ftCreationTime[2];
@@ -331,12 +331,12 @@ extern "C" HMODULE WINAPI GetModuleHandleW(LPCWSTR lpModuleName);
 
 // CL supplies its own lean Win32 surface and defines `_WINDOWS_` before this
 // bridge is included.  That surface has WIN32_FIND_DATAW but omits the ANSI
-// directory record and FindNextFileA, while pmini's header-only dirent.h uses
+// directory record and FindNextFileA, while cprime's header-only dirent.h uses
 // the A calls and reads the byte-oriented record.  Provide exactly that missing
 // surface here; the primitive spellings keep it independent of whether the CL
 // surface declared DWORD and friends first.
-#ifndef PMINI_WIN32_FIND_DATAA_DEFINED
-#define PMINI_WIN32_FIND_DATAA_DEFINED 1
+#ifndef CPRIME_WIN32_FIND_DATAA_DEFINED
+#define CPRIME_WIN32_FIND_DATAA_DEFINED 1
 typedef struct {
   unsigned long dwFileAttributes;
   unsigned long ftCreationTime[2];

@@ -1,13 +1,13 @@
-// pmini's shipped <io.h> - low-level Microsoft CRT file handles.
-#ifndef PMINI_IO_H
-#define PMINI_IO_H
+// cprime's shipped <io.h> - low-level Microsoft CRT file handles.
+#ifndef CPRIME_IO_H
+#define CPRIME_IO_H
 
 #include <cstddef>
 #include <sys/types.h>
 #include <sys/stat.h>
 
-#ifndef PMINI_DEV_T
-#define PMINI_DEV_T
+#ifndef CPRIME_DEV_T
+#define CPRIME_DEV_T
 typedef unsigned int _dev_t;
 typedef unsigned short _ino_t;
 typedef long long _time64_t;

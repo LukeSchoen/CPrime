@@ -1,8 +1,8 @@
-// pmini's <iostream>: the standard stream objects over kernel32 console handles.
+// cprime's <iostream>: the standard stream objects over kernel32 console handles.
 // The formatting and state machinery live in <ostream>/<istream>; this header
 // supplies the one buffer class that binds those objects to the process handles.
-#ifndef PMINI_IOSTREAM
-#define PMINI_IOSTREAM
+#ifndef CPRIME_IOSTREAM
+#define CPRIME_IOSTREAM
 
 #include <ios>
 #include <istream>

@@ -1,6 +1,6 @@
-// pmini's <codecvt>: the UTF-8/UTF-16 conversion facets used by wstring_convert.
-#ifndef PMINI_CODECVT
-#define PMINI_CODECVT
+// cprime's <codecvt>: the UTF-8/UTF-16 conversion facets used by wstring_convert.
+#ifndef CPRIME_CODECVT
+#define CPRIME_CODECVT
 
 #include <cstddef>
 #include <locale>

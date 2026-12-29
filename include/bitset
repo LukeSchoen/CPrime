@@ -1,7 +1,7 @@
 // <bitset> - a fixed-width bit array.  `test`/`set`/`reset`/`count`/`size`, and
 // `operator[]` returning a proxy so `b[3] = 1` writes a bit.
-#ifndef PMINI_BITSET
-#define PMINI_BITSET
+#ifndef CPRIME_BITSET
+#define CPRIME_BITSET
 
 #include <cstddef>
 

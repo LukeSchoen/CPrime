@@ -2,7 +2,7 @@ param(
   [string]$Clang = "",
   [string]$LldLink = "",
   [string]$Kernel32Lib = "",
-  [string]$Out = "build\pmini-clang.exe",
+  [string]$Out = "build\cprime-clang.exe",
   [string]$Optimization = "-O2"
 )
 
@@ -65,7 +65,7 @@ try {
 
   & $Clang -std=c99 -pedantic-errors $Optimization -fno-builtin -ffreestanding -fno-stack-protector `
     -nostdinc -I include -target x86_64-pc-windows-msvc `
-    -c src\pmini_lib.c -o $libObjPath
+    -c src\cprime_lib.c -o $libObjPath
   if ($LASTEXITCODE -ne 0) { throw "Clang library compilation failed with exit $LASTEXITCODE." }
 
   & $LldLink /nologo /entry:_start /subsystem:console /nodefaultlib /machine:x64 `

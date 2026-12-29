@@ -1,4 +1,4 @@
-// pmini - the x86-64 encoder.
+// cprime - the x86-64 encoder.
 //
 // This is the "how" half of the backend: it lays bytes down and records the
 // relocations the object writer needs.  It knows nothing about the language,
@@ -1271,7 +1271,7 @@ static void x_mov_mr_sym(PmObj* o, u32 sym, i64 addend, int src) {
 
 // --- floating point --------------------------------------------------------
 //
-// Scalar SSE only: the non-goal in readme.md says pmini optimizes compile time,
+// Scalar SSE only: the non-goal in readme.md says cprime optimizes compile time,
 // not output, so one lane is all this backend ever needs.
 
 static int x_rec_hold;

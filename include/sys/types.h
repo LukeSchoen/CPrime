@@ -1,6 +1,6 @@
-// pmini's shipped <sys/types.h> - the Microsoft CRT type spellings.
-#ifndef PMINI_SYS_TYPES_H
-#define PMINI_SYS_TYPES_H
+// cprime's shipped <sys/types.h> - the Microsoft CRT type spellings.
+#ifndef CPRIME_SYS_TYPES_H
+#define CPRIME_SYS_TYPES_H
 
 #include <cstddef>
 #include <io.h>

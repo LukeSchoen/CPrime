@@ -1,7 +1,7 @@
 // <numeric> - the accumulation and generation operations (`accumulate`,
 // `reduce`, `iota`, `inner_product`, `partial_sum`).
-#ifndef PMINI_NUMERIC
-#define PMINI_NUMERIC
+#ifndef CPRIME_NUMERIC
+#define CPRIME_NUMERIC
 
 namespace std {
 

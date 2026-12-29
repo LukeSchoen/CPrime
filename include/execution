@@ -1,10 +1,10 @@
-// pmini's shipped <execution> - the four execution policies, which the standard
+// cprime's shipped <execution> - the four execution policies, which the standard
 // defines as tags rather than as machinery: the algorithm that *takes* one is
 // the thing that would have to honour it.  The objects are `inline constexpr`
 // ([execpol.type]), so `std::execution::seq` is one object across the program
 // rather than one per translation unit.
-#ifndef PMINI_EXECUTION
-#define PMINI_EXECUTION
+#ifndef CPRIME_EXECUTION
+#define CPRIME_EXECUTION
 
 #include <type_traits>
 

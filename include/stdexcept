@@ -4,8 +4,8 @@
 // `<stdexcept>` is the header `std::out_of_range` comes from - `basic_string::at`
 // throws it, and a user's own exception derives from it
 // (`test_standard_exception_message_from_string`).
-#ifndef PMINI_STDEXCEPT
-#define PMINI_STDEXCEPT
+#ifndef CPRIME_STDEXCEPT
+#define CPRIME_STDEXCEPT
 
 #include <exception>
 #include <string>
@@ -52,8 +52,8 @@ class length_error : public logic_error {
   explicit length_error(const char* what) : logic_error(what) {}
 };
 
-#ifndef PMINI_STDEXCEPT_OUT_OF_RANGE
-#define PMINI_STDEXCEPT_OUT_OF_RANGE
+#ifndef CPRIME_STDEXCEPT_OUT_OF_RANGE
+#define CPRIME_STDEXCEPT_OUT_OF_RANGE
 class out_of_range : public logic_error {
  public:
   explicit out_of_range(const string& what) : logic_error(what) {}

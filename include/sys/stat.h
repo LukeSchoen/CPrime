@@ -1,12 +1,12 @@
-// pmini's shipped <sys/stat.h> - the file-status structure and the wide and
+// cprime's shipped <sys/stat.h> - the file-status structure and the wide and
 // narrow entry points the CRT publishes.  The layout below is the Microsoft
 // x64 `_stat64`: the CRT writes into this object, so the field offsets are a
 // contract, not a description.
-#ifndef PMINI_SYS_STAT_H
-#define PMINI_SYS_STAT_H
+#ifndef CPRIME_SYS_STAT_H
+#define CPRIME_SYS_STAT_H
 
-#ifndef PMINI_DEV_T
-#define PMINI_DEV_T
+#ifndef CPRIME_DEV_T
+#define CPRIME_DEV_T
 typedef unsigned int _dev_t;
 typedef unsigned short _ino_t;
 typedef long long _time64_t;

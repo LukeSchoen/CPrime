@@ -1,6 +1,6 @@
-// pmini's <clocale>: the C locale object and setlocale/localeconv surface.
-#ifndef PMINI_CLOCALE
-#define PMINI_CLOCALE
+// cprime's <clocale>: the C locale object and setlocale/localeconv surface.
+#ifndef CPRIME_CLOCALE
+#define CPRIME_CLOCALE
 
 #define LC_ALL 0
 #define LC_COLLATE 1

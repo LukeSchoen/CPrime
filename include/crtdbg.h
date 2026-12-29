@@ -1,5 +1,5 @@
-#ifndef PMINI_CRTDBG_H
-#define PMINI_CRTDBG_H
+#ifndef CPRIME_CRTDBG_H
+#define CPRIME_CRTDBG_H
 
 typedef struct _CrtMemState {
   void* pBlockHeader;

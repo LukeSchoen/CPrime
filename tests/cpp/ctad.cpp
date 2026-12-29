@@ -4,7 +4,7 @@
 // is `Box<int>` through the aggregate, and `Bag bag{1, 2, 3, 4}` and the
 // shipped `std::vector values{5, 6, 7}` through their `initializer_list<T>`
 // constructor.  (The copy-list-initialization spelling `std::vector v = {8,
-// 9}` deduces the same way in pmini and is deliberately not frozen here:
+// 9}` deduces the same way in cprime and is deliberately not frozen here:
 // `cpc.exe` rejects it as "requires an initializer", so the corpus cannot
 // agree with the oracle on that spelling.
 #include <initializer_list>

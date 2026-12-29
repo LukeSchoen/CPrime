@@ -1,4 +1,4 @@
-// pmini's shipped <stdio.h> - the C spelling of <cstdio>.
+// cprime's shipped <stdio.h> - the C spelling of <cstdio>.
 #ifndef PM_STDIO_H
 #define PM_STDIO_H
 

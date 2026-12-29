@@ -1,12 +1,12 @@
-// pmini's shipped <typeinfo> - the `type_info` class `typeid` yields.
+// cprime's shipped <typeinfo> - the `type_info` class `typeid` yields.
 //
 // The compiler owns the objects: each type that `typeid` names gets one static
 // `type_info` whose single member is the address of that type's name string, so
 // the layout below (one pointer) is the contract between this header and the
 // compiler.  Equality is identity: two `typeid`s are equal exactly when they are
 // the same object.
-#ifndef PMINI_TYPEINFO
-#define PMINI_TYPEINFO
+#ifndef CPRIME_TYPEINFO
+#define CPRIME_TYPEINFO
 
 #include <exception>
 

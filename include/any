@@ -7,8 +7,8 @@
 //
 // `clone` default-constructs and assigns rather than copy-constructing, because
 // an *implicit* copy constructor is not a symbol this tree can name.
-#ifndef PMINI_ANY
-#define PMINI_ANY
+#ifndef CPRIME_ANY
+#define CPRIME_ANY
 
 #include <cstddef>
 #include <typeinfo>

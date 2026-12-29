@@ -1,14 +1,14 @@
 param(
-    [string]$Pmini = "",
+    [string]$Cprime = "",
     [string]$Filter = "*.cpp"
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-if (-not $Pmini) {
-    $Pmini = Join-Path $repo "build\pmini.exe"
+if (-not $Cprime) {
+    $Cprime = Join-Path $repo "build\cprime.exe"
 }
-$pminiPath = (Resolve-Path $Pmini).Path
+$cprimePath = (Resolve-Path $Cprime).Path
 $tests = Get-ChildItem (Join-Path $repo "tests\cl") -Filter $Filter -File |
          Sort-Object Name
 $objects = Join-Path $repo "build\cltests"
@@ -21,7 +21,7 @@ foreach ($test in $tests) {
     $ErrorActionPreference = "Continue"
     try {
         $object = Join-Path $objects ($test.BaseName + ".obj")
-        $text = @(& $pminiPath -c $test.FullName -o $object 2>&1 |
+        $text = @(& $cprimePath -c $test.FullName -o $object 2>&1 |
                   ForEach-Object { $_.ToString() })
         $code = $LASTEXITCODE
     } finally {

@@ -1,8 +1,8 @@
-// pmini's shipped <dirent.h> - the Microsoft-compatible directory stream used
+// cprime's shipped <dirent.h> - the Microsoft-compatible directory stream used
 // by CL's portable helpers.  The implementation is header-only, like the
 // upstream compatibility header CL vendors.
-#ifndef PMINI_DIRENT_H
-#define PMINI_DIRENT_H
+#ifndef CPRIME_DIRENT_H
+#define CPRIME_DIRENT_H
 
 #include <windows.h>
 #include <stdlib.h>

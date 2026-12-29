@@ -2,7 +2,7 @@
 #define __MINGW_H
 
 // CL's clCPC headers include this compatibility header for the calling-
-// convention and CRT spelling macros.  pmini already predefines the calling
+// convention and CRT spelling macros.  cprime already predefines the calling
 // conventions, so this is the small macro surface those headers consume rather
 // than the full TCC Windows SDK chain.
 

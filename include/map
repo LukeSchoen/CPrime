@@ -9,8 +9,8 @@
 // clear, size/empty, the bidirectional iterator, copy and move, and `multimap`
 // (equal keys kept in insertion order).  The node handles (`extract`/`merge`)
 // and the hint/range insert overloads are still owed.
-#ifndef PMINI_MAP
-#define PMINI_MAP
+#ifndef CPRIME_MAP
+#define CPRIME_MAP
 
 #include <cstddef>
 #include <functional>

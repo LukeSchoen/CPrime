@@ -1,7 +1,7 @@
-// pmini - the operating-system surface.
+// cprime - the operating-system surface.
 //
 // This is the whole external surface of the compiler: the handful of kernel32
-// calls pmini declares for itself.  Nothing is #included and nothing is reused,
+// calls cprime declares for itself.  Nothing is #included and nothing is reused,
 // and nothing is linked beyond these imports - there is no C runtime underneath
 // this file, so no code here may assume one exists.
 //
@@ -196,7 +196,7 @@ static int pm_eq_slow(cstr a, cstr b) {
 // The rejection is the common case - a scope walk compares a name against every
 // symbol in the scope and almost all of them differ at the first letter - so it
 // is an expression here rather than a call, and only a candidate that survives
-// it reaches the function.  The compiler pmini ships from does not inline, and
+// it reaches the function.  The compiler cprime ships from does not inline, and
 // this pair was 18% of leaf samples; two loads and a compare cost less than the
 // call that used to carry them.
 #define pm_eq(a, b) ((void)0, ((a)[0] != (b)[0]) ? 0 : pm_eq_slow((a), (b)))
@@ -230,7 +230,7 @@ static int pm_find_char(cstr s, char c, u64 from, u64* at) {
 
 // --- writing ---------------------------------------------------------------
 //
-// The newline is written as CRLF: pmini writes to a console handle as often as
+// The newline is written as CRLF: cprime writes to a console handle as often as
 // to a pipe, and a bare LF leaves the cursor mid-line on a console.
 
 static void pm_write(handle h, const void* p, u64 n) {

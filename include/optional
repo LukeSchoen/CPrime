@@ -3,8 +3,8 @@
 // placement `new` and destroyed with an explicit destructor call, so an
 // `optional<NonDefaultConstructible>` works and the contained object's
 // constructor and destructor run exactly while the optional is engaged.
-#ifndef PMINI_OPTIONAL
-#define PMINI_OPTIONAL
+#ifndef CPRIME_OPTIONAL
+#define CPRIME_OPTIONAL
 
 #include <exception>
 #include <type_traits>

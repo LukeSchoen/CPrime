@@ -1,7 +1,7 @@
-// pmini's shipped <cmath> - the C math functions, double precision.  Floating
+// cprime's shipped <cmath> - the C math functions, double precision.  Floating
 // point is the platform's, so these are declarations and the runtime's code.
-#ifndef PMINI_CMATH
-#define PMINI_CMATH
+#ifndef CPRIME_CMATH
+#define CPRIME_CMATH
 
 extern "C++" {
 

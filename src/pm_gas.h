@@ -1,4 +1,4 @@
-// pmini - x86-64 AT&T/GAS mnemonic assembler.
+// cprime - x86-64 AT&T/GAS mnemonic assembler.
 //
 // This is deliberately a real two-phase assembler rather than a byte decoder:
 // it parses expressions and operands into a small instruction shape, encodes
@@ -2918,7 +2918,7 @@ static int pmg_directive(PmGas* a, cstr d) {
       if (weak) { s->is_weak = 1; s->is_global = 1; }
       else if (local) s->is_global = 0;
       else if (pmg_eq(d, ".globl") || pmg_eq(d, ".global")) s->is_global = 1;
-      // .hidden and .extern are linkage declarations.  pmini's module model
+      // .hidden and .extern are linkage declarations.  cprime's module model
       // has no export table, so hidden deliberately stays link-visible.
       if (!pmg_eatc(a, ',')) break;
     }

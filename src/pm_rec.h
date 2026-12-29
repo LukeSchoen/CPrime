@@ -1,4 +1,4 @@
-// pmini - opt-in instruction recording for mnemonic assembly output.
+// cprime - opt-in instruction recording for mnemonic assembly output.
 //
 // Normal compilation emits bytes only.  When `-S` is active the encoder also
 // records the instruction it just wrote, together with labels and the symbolic

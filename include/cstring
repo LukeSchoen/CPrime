@@ -1,54 +1,54 @@
-// pmini's shipped <cstring> - declarations of the C string/memory functions.
+// cprime's shipped <cstring> - declarations of the C string/memory functions.
 // These resolve against the platform C runtime (the same libraries `printf`
 // comes from), so a program that copies bytes or measures a string works.
-#ifndef PMINI_CSTRING
-#define PMINI_CSTRING
+#ifndef CPRIME_CSTRING
+#define CPRIME_CSTRING
 
 #include <cstddef>
 
 #ifdef __cplusplus
-#define PMINI_C_EXTERN extern "C"
+#define CPRIME_C_EXTERN extern "C"
 #else
-#define PMINI_C_EXTERN extern
+#define CPRIME_C_EXTERN extern
 #endif
 
 #ifdef __cplusplus
 namespace std {
-PMINI_C_EXTERN unsigned long long strlen(const char*);
-PMINI_C_EXTERN void* memcpy(void*, const void*, unsigned long long);
-PMINI_C_EXTERN void* memmove(void*, const void*, unsigned long long);
-PMINI_C_EXTERN void* memset(void*, int, unsigned long long);
-PMINI_C_EXTERN int   memcmp(const void*, const void*, unsigned long long);
-PMINI_C_EXTERN void* memchr(const void*, int, unsigned long long);
-PMINI_C_EXTERN int   strcmp(const char*, const char*);
-PMINI_C_EXTERN int   strncmp(const char*, const char*, unsigned long long);
-PMINI_C_EXTERN int   _stricmp(const char*, const char*);
-PMINI_C_EXTERN int   _strnicmp(const char*, const char*, unsigned long long);
-PMINI_C_EXTERN char* strcpy(char*, const char*);
-PMINI_C_EXTERN char* strncpy(char*, const char*, unsigned long long);
-PMINI_C_EXTERN char* strcat(char*, const char*);
-PMINI_C_EXTERN const char* strchr(const char*, int);
-PMINI_C_EXTERN const char* strstr(const char*, const char*);
-PMINI_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
+CPRIME_C_EXTERN unsigned long long strlen(const char*);
+CPRIME_C_EXTERN void* memcpy(void*, const void*, unsigned long long);
+CPRIME_C_EXTERN void* memmove(void*, const void*, unsigned long long);
+CPRIME_C_EXTERN void* memset(void*, int, unsigned long long);
+CPRIME_C_EXTERN int   memcmp(const void*, const void*, unsigned long long);
+CPRIME_C_EXTERN void* memchr(const void*, int, unsigned long long);
+CPRIME_C_EXTERN int   strcmp(const char*, const char*);
+CPRIME_C_EXTERN int   strncmp(const char*, const char*, unsigned long long);
+CPRIME_C_EXTERN int   _stricmp(const char*, const char*);
+CPRIME_C_EXTERN int   _strnicmp(const char*, const char*, unsigned long long);
+CPRIME_C_EXTERN char* strcpy(char*, const char*);
+CPRIME_C_EXTERN char* strncpy(char*, const char*, unsigned long long);
+CPRIME_C_EXTERN char* strcat(char*, const char*);
+CPRIME_C_EXTERN const char* strchr(const char*, int);
+CPRIME_C_EXTERN const char* strstr(const char*, const char*);
+CPRIME_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
 }
 #endif
 
-PMINI_C_EXTERN unsigned long long strlen(const char*);
-PMINI_C_EXTERN void* memcpy(void*, const void*, unsigned long long);
-PMINI_C_EXTERN void* memmove(void*, const void*, unsigned long long);
-PMINI_C_EXTERN void* memset(void*, int, unsigned long long);
-PMINI_C_EXTERN int   memcmp(const void*, const void*, unsigned long long);
-PMINI_C_EXTERN void* memchr(const void*, int, unsigned long long);
-PMINI_C_EXTERN int   strcmp(const char*, const char*);
-PMINI_C_EXTERN int   strncmp(const char*, const char*, unsigned long long);
-PMINI_C_EXTERN int   _stricmp(const char*, const char*);
-PMINI_C_EXTERN int   _strnicmp(const char*, const char*, unsigned long long);
-PMINI_C_EXTERN char* strcpy(char*, const char*);
-PMINI_C_EXTERN char* strncpy(char*, const char*, unsigned long long);
-PMINI_C_EXTERN char* strcat(char*, const char*);
-PMINI_C_EXTERN const char* strchr(const char*, int);
-PMINI_C_EXTERN const char* strstr(const char*, const char*);
-PMINI_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
+CPRIME_C_EXTERN unsigned long long strlen(const char*);
+CPRIME_C_EXTERN void* memcpy(void*, const void*, unsigned long long);
+CPRIME_C_EXTERN void* memmove(void*, const void*, unsigned long long);
+CPRIME_C_EXTERN void* memset(void*, int, unsigned long long);
+CPRIME_C_EXTERN int   memcmp(const void*, const void*, unsigned long long);
+CPRIME_C_EXTERN void* memchr(const void*, int, unsigned long long);
+CPRIME_C_EXTERN int   strcmp(const char*, const char*);
+CPRIME_C_EXTERN int   strncmp(const char*, const char*, unsigned long long);
+CPRIME_C_EXTERN int   _stricmp(const char*, const char*);
+CPRIME_C_EXTERN int   _strnicmp(const char*, const char*, unsigned long long);
+CPRIME_C_EXTERN char* strcpy(char*, const char*);
+CPRIME_C_EXTERN char* strncpy(char*, const char*, unsigned long long);
+CPRIME_C_EXTERN char* strcat(char*, const char*);
+CPRIME_C_EXTERN const char* strchr(const char*, int);
+CPRIME_C_EXTERN const char* strstr(const char*, const char*);
+CPRIME_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
 
-#undef PMINI_C_EXTERN
+#undef CPRIME_C_EXTERN
 #endif

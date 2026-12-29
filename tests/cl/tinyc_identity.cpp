@@ -1,7 +1,7 @@
 #include <_mingw.h>
 
 #if !defined(__TINYC__) || __TINYC__ != 928
-#error pmini must expose the CPrime TCC-family identity
+#error cprime must expose the CPrime TCC-family identity
 #endif
 
 int main() {

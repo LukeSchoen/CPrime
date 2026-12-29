@@ -8,8 +8,8 @@
 // the bidirectional iterator, copy and move, and `multiset` (equal keys kept in
 // insertion order).  Not shipped: the hint/range insert overloads, the node
 // handles and `merge` (still owed).
-#ifndef PMINI_SET
-#define PMINI_SET
+#ifndef CPRIME_SET
+#define CPRIME_SET
 
 #include <cstddef>
 #include <functional>

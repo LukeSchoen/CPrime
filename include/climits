@@ -1,7 +1,7 @@
-// pmini's shipped <climits> - the integer limits as macros, which is what real
+// cprime's shipped <climits> - the integer limits as macros, which is what real
 // code writes (`INT_MAX`, `CHAR_BIT`).
-#ifndef PMINI_CLIMITS
-#define PMINI_CLIMITS
+#ifndef CPRIME_CLIMITS
+#define CPRIME_CLIMITS
 
 #define CHAR_BIT   8
 #define SCHAR_MIN  (-128)

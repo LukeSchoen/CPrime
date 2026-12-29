@@ -1,5 +1,5 @@
-#ifndef PMINI_SIGNAL_H
-#define PMINI_SIGNAL_H
+#ifndef CPRIME_SIGNAL_H
+#define CPRIME_SIGNAL_H
 
 typedef int sig_atomic_t;
 

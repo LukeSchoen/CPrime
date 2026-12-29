@@ -1,5 +1,5 @@
-#ifndef PMINI_TCHAR_H
-#define PMINI_TCHAR_H
+#ifndef CPRIME_TCHAR_H
+#define CPRIME_TCHAR_H
 
 #include <windows.h>
 

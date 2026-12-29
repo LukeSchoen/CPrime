@@ -1,8 +1,8 @@
-// pmini's <stdatomic.h> - the C11 spelling of the scalar atomic surface.  The
+// cprime's <stdatomic.h> - the C11 spelling of the scalar atomic surface.  The
 // operations lower to the compiler's __atomic_* builtins, not to a private
 // runtime: a 1/2/4/8-byte object is changed by x86's atomic instructions.
-#ifndef PMINI_STDATOMIC_H
-#define PMINI_STDATOMIC_H
+#ifndef CPRIME_STDATOMIC_H
+#define CPRIME_STDATOMIC_H
 
 #define __ATOMIC_RELAXED 0
 #define __ATOMIC_CONSUME 1

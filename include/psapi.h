@@ -1,5 +1,5 @@
-#ifndef PMINI_PSAPI_H
-#define PMINI_PSAPI_H
+#ifndef CPRIME_PSAPI_H
+#define CPRIME_PSAPI_H
 
 #include <windows.h>
 

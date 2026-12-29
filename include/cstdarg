@@ -1,5 +1,5 @@
-#ifndef PMINI_CSTDARG
-#define PMINI_CSTDARG
+#ifndef CPRIME_CSTDARG
+#define CPRIME_CSTDARG
 
 #include <stdarg.h>
 

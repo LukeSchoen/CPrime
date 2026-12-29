@@ -1,10 +1,10 @@
-// pmini's shipped <cinttypes> - <cstdint>'s names plus the C library's integer
+// cprime's shipped <cinttypes> - <cstdint>'s names plus the C library's integer
 // division type (`imaxdiv_t`), its three functions, and the format macros
 // `<inttypes.h>` exists for.  This target has no `long long`/`long` split that
 // matters here: `intmax_t` is `long long`, so the PRI/SCN spellings are the
 // `ll` forms.
-#ifndef PMINI_CINTTYPES
-#define PMINI_CINTTYPES
+#ifndef CPRIME_CINTTYPES
+#define CPRIME_CINTTYPES
 
 #include <cstdint>
 

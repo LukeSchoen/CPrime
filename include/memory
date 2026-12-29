@@ -1,4 +1,4 @@
-// pmini's shipped <memory> - the smart-pointer part of it: `unique_ptr`,
+// cprime's shipped <memory> - the smart-pointer part of it: `unique_ptr`,
 // `shared_ptr` and `addressof`.  A smart pointer is built from mechanisms the
 // compiler has: a class template whose member types are dependent,
 // `operator->`/`operator*`, a conversion operator for `if (p)`, copy and move
@@ -11,8 +11,8 @@
 //
 // `make_unique` forwards an arbitrary argument list, which is the parameter-pack
 // machinery: the pack becomes the constructor call's argument list.
-#ifndef PMINI_MEMORY
-#define PMINI_MEMORY
+#ifndef CPRIME_MEMORY
+#define CPRIME_MEMORY
 
 #include <cstddef>
 #include <new>

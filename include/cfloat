@@ -1,7 +1,7 @@
 // <cfloat> - the floating-point characteristics of this target (x86-64 with an
 // 8-byte `long double`, which is the MSVC shape CPrime targets too).
-#ifndef PMINI_CFLOAT
-#define PMINI_CFLOAT
+#ifndef CPRIME_CFLOAT
+#define CPRIME_CFLOAT
 
 #define FLT_RADIX 2
 #define FLT_MANT_DIG 24

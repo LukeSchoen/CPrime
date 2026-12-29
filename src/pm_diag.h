@@ -1,4 +1,4 @@
-// pmini - the diagnostic shape.
+// cprime - the diagnostic shape.
 //
 // Every rejection is one of these: a stable code, a source location, and a
 // message.  The shape is fixed in Phase 0 even though nothing errors yet, so
@@ -23,7 +23,7 @@ struct PmDiag {
 };
 
 static void pm_diag(handle h, cstr code, cstr file, u32 line, u32 col, cstr msg) {
-  pm_ws(h, "pmini: error ");
+  pm_ws(h, "cprime: error ");
   pm_ws(h, code);
   pm_ws(h, ": ");
   if (file && file[0]) {
@@ -47,7 +47,7 @@ static void pm_diag_out(const PmDiag* d) {
 // silently ignored (architecture.md, section 7).
 static void pm_diag_phase(cstr file, cstr option, cstr phase) {
   handle e = GetStdHandle(PM_STD_ERR);
-  pm_ws(e, "pmini: error PM0002: ");
+  pm_ws(e, "cprime: error PM0002: ");
   pm_ws(e, option);
   pm_ws(e, " is not built yet (phase ");
   pm_ws(e, phase);

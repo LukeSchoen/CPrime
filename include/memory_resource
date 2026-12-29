@@ -1,10 +1,10 @@
-// pmini's shipped <memory_resource> - the `std::pmr` surface: the abstract
+// cprime's shipped <memory_resource> - the `std::pmr` surface: the abstract
 // memory_resource base, the new-delete resource, the default resource and a
 // monotonic buffer resource over an upstream one.  The resource object sits at
 // namespace scope and is constructed at load time like any other
 // namespace-scope object.
-#ifndef PMINI_MEMORY_RESOURCE
-#define PMINI_MEMORY_RESOURCE
+#ifndef CPRIME_MEMORY_RESOURCE
+#define CPRIME_MEMORY_RESOURCE
 
 #include <cstddef>
 #include <new>

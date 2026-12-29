@@ -1,6 +1,6 @@
 // <wctype.h> - the C spelling of <cwctype>'s names.
-#ifndef PMINI_WCTYPE_H
-#define PMINI_WCTYPE_H
+#ifndef CPRIME_WCTYPE_H
+#define CPRIME_WCTYPE_H
 #include <cwctype>
 using std::wint_t;
 using std::iswalpha;

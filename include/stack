@@ -1,6 +1,6 @@
 // <stack> - a container adaptor over the shipped dynamic array.
-#ifndef PMINI_STACK
-#define PMINI_STACK
+#ifndef CPRIME_STACK
+#define CPRIME_STACK
 
 #include <cstddef>
 #include <vector>

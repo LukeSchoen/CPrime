@@ -1,10 +1,10 @@
-// pmini's shipped <condition_variable> - kernel32's condition variable
+// cprime's shipped <condition_variable> - kernel32's condition variable
 // (`InitializeConditionVariable`, `SleepConditionVariableSRW`,
 // `WakeConditionVariable`, `WakeAllConditionVariable`), which is a single
 // pointer and pairs with the SRW that `<mutex>` already holds.  The link set
 // stays `-nostdlib -lkernel32`.
-#ifndef PMINI_CONDITION_VARIABLE
-#define PMINI_CONDITION_VARIABLE
+#ifndef CPRIME_CONDITION_VARIABLE
+#define CPRIME_CONDITION_VARIABLE
 
 #include <cstddef>
 #include <cstdint>

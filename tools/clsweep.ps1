@@ -1,7 +1,7 @@
 param(
     [string]$ClRoot = "E:\Luke\src\CL",
     [string]$Manifest = "",
-    [string]$Pmini = "",
+    [string]$Cprime = "",
     [string]$OutputDirectory = "",
     [string]$Filter = "*",
     [string[]]$ExtraArguments = @(),
@@ -13,15 +13,15 @@ $repo = Split-Path -Parent $PSScriptRoot
 if (-not $Manifest) {
     $Manifest = Join-Path $ClRoot "builds\msbuild-cpc\Release\compile_inputs.json"
 }
-if (-not $Pmini) {
-    $Pmini = Join-Path $repo "build\pmini.exe"
+if (-not $Cprime) {
+    $Cprime = Join-Path $repo "build\cprime.exe"
 }
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $repo "build\cl-sweep"
 }
 
 $entries = Get-Content $Manifest -Raw | ConvertFrom-Json
-$pminiPath = (Resolve-Path $Pmini).Path
+$cprimePath = (Resolve-Path $Cprime).Path
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 $ok = 0
@@ -48,7 +48,7 @@ for ($index = 0; $index -lt $entries.Count; $index++) {
         $oldPreference = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-        $text = @(& $pminiPath @arguments 2>&1 |
+        $text = @(& $cprimePath @arguments 2>&1 |
                       ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
         } finally {
@@ -58,11 +58,11 @@ for ($index = 0; $index -lt $entries.Count; $index++) {
         Pop-Location
     }
 
-    $diagnostic = @($text | Where-Object { $_ -match "^pmini: error" } |
+    $diagnostic = @($text | Where-Object { $_ -match "^cprime: error" } |
                     Select-Object -First 1)
     $message = ""
     if ($diagnostic.Count -gt 0) {
-        if ($diagnostic[0] -match "^pmini: error PM[0-9]+: (.*): ([^:]+)$") {
+        if ($diagnostic[0] -match "^cprime: error PM[0-9]+: (.*): ([^:]+)$") {
             $message = $matches[2]
         } else {
             $message = $diagnostic[0]

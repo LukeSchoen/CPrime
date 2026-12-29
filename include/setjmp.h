@@ -1,5 +1,5 @@
-#ifndef PMINI_SETJMP_H
-#define PMINI_SETJMP_H
+#ifndef CPRIME_SETJMP_H
+#define CPRIME_SETJMP_H
 
 typedef unsigned long long jmp_buf[16];
 

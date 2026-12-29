@@ -1,7 +1,7 @@
-# pmini bootstrap - the one command and the one link set (G0.2)
+# cprime bootstrap - the one command and the one link set (G0.2)
 #
 # Read by `tools/run.exe -Gate build`, which runs the `command:` line verbatim
-# from the pmini directory.  There is one host compiler and one link set; adding
+# from the cprime directory.  There is one host compiler and one link set; adding
 # a second way to build is not a convenience here, it is a phase failure.
 
 compiler: ../cprime_old/cpc.exe
@@ -11,7 +11,7 @@ link-set: kernel32 only - no CRT, no C/C++ runtime, no host library
 entry: _start
 flags: -nostdlib -lkernel32 -O1
 source: src/pm.c
-command: ../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini.exe src/pm.c
+command: ../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/cprime.exe src/pm.c
 
 # The gate runner is built the same way, by the same host compiler.  It is a
 # tool, not the artifact: the gates measure the `command:` line above.
@@ -22,10 +22,10 @@ runner-command: ../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/run.exe 
 # library driver (src/pm_lib.h) in place of the command-line one, and the host
 # that proves it is an ordinary program built by the same host compiler.  Same
 # rule as above: one command, one input, written down rather than remembered.
-lib-source: src/pmini_lib.c
-lib-command: ../cprime_old/cpc.exe -shared -rdynamic -o build/libpmini.dll src/pmini_lib.c
-lib-host-source: sdk/pminirun.c
-lib-host-command: ../cprime_old/cpc.exe -o build/pminirun.exe sdk/pminirun.c
+lib-source: src/cprime_lib.c
+lib-command: ../cprime_old/cpc.exe -shared -rdynamic -o build/libcprime.dll src/cprime_lib.c
+lib-host-source: sdk/cprimerun.c
+lib-host-command: ../cprime_old/cpc.exe -o build/cprimerun.exe sdk/cprimerun.c
 
 # The seed: a pinned TCC host builds the C implementation with CPrime out of
 # the loop (G8.2).  The compiler then takes over and proves its own fixpoint.
@@ -33,4 +33,4 @@ lib-host-command: ../cprime_old/cpc.exe -o build/pminirun.exe sdk/pminirun.c
 # the executable still links only kernel32.
 seed: seed/tcc.exe
 seed-source: src/pm.c
-seed-command: seed/tcc.exe -nostdlib -Bseed -lkernel32 -o build/seed/pmini1.exe src/pm.c seed/lib/libtcc1.a
+seed-command: seed/tcc.exe -nostdlib -Bseed -lkernel32 -o build/seed/cprime1.exe src/pm.c seed/lib/libtcc1.a

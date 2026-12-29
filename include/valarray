@@ -1,8 +1,8 @@
-// pmini's <valarray>: owned storage and write-through views.  View conversion is
+// cprime's <valarray>: owned storage and write-through views.  View conversion is
 // a conversion-function template so the target valarray type is known while the
 // proxy itself remains complete before the main template.
-#ifndef PMINI_VALARRAY
-#define PMINI_VALARRAY
+#ifndef CPRIME_VALARRAY
+#define CPRIME_VALARRAY
 
 #include <cstddef>
 #include <initializer_list>

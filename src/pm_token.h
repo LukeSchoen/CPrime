@@ -1,4 +1,4 @@
-// pmini - the token.
+// cprime - the token.
 //
 // A PmTok is a small tagged value: a kind, a location, and a contiguous slice of
 // the source.  Because the spelling is a pointer and a length rather than a

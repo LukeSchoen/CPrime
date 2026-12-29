@@ -1,5 +1,5 @@
-#ifndef PMINI_COROUTINE
-#define PMINI_COROUTINE
+#ifndef CPRIME_COROUTINE
+#define CPRIME_COROUTINE
 
 #define __cpp_lib_coroutine 201902L
 

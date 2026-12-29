@@ -5,8 +5,8 @@
 // Shipped: insert/find/count/erase(rekey)/erase(iterator)/clear, `reserve`,
 // begin/end, size/empty, copy and move.  Not shipped: the local iterators,
 // `bucket_count`/`load_factor` and the node handles.
-#ifndef PMINI_UNORDERED_SET
-#define PMINI_UNORDERED_SET
+#ifndef CPRIME_UNORDERED_SET
+#define CPRIME_UNORDERED_SET
 
 #include <cstddef>
 #include <functional>

@@ -1,5 +1,5 @@
-#ifndef PMINI_GUIDDEF_H
-#define PMINI_GUIDDEF_H
+#ifndef CPRIME_GUIDDEF_H
+#define CPRIME_GUIDDEF_H
 
 #include <windows.h>
 

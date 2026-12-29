@@ -1,4 +1,4 @@
-// A base initializer may spell its base as a template-id.  Pmini must dispatch
+// A base initializer may spell its base as a template-id.  Cprime must dispatch
 // that base's constructor with the written arguments rather than falling back
 // to its zero-argument default constructor.
 extern "C" int printf(const char*, ...);

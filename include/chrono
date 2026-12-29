@@ -1,10 +1,10 @@
-// pmini's shipped <chrono> - written from scratch.  Durations and time points are
+// cprime's shipped <chrono> - written from scratch.  Durations and time points are
 // pure templates, so the whole header is compile-time; the two clocks are the
 // platform's, reached through kernel32 alone (`QueryPerformanceCounter` for the
 // steady one, `GetSystemTimeAsFileTime` for the system one), so the link set is
 // unchanged.
-#ifndef PMINI_CHRONO
-#define PMINI_CHRONO
+#ifndef CPRIME_CHRONO
+#define CPRIME_CHRONO
 
 #include <cstddef>
 #include <cstdint>
@@ -183,7 +183,7 @@ constexpr seconds operator-(minutes a, seconds b) {
 
 template <class To, class Rep, class Period>
 constexpr To duration_cast(const duration<Rep, Period>& d) {
-  // `To::period` is named once into a local typedef: pmini's `::` chain reader
+  // `To::period` is named once into a local typedef: cprime's `::` chain reader
   // resolves one dependent component past a type, not two, so
   // `To::period::den` written directly does not instantiate (the corpus case
   // `tests/cpp/chrono.cpp` found it).  A single-level `TP::den` is the same

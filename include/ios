@@ -1,4 +1,4 @@
-// pmini's shipped <ios> - `ios_base` and `basic_ios`, written from scratch.
+// cprime's shipped <ios> - `ios_base` and `basic_ios`, written from scratch.
 // `ios_base` carries the state every stream shares (the format flags, the
 // precision and field width, the callbacks and the locale handle); `basic_ios`
 // adds the buffer, the state bits the tests read (`good`/`eof`/`fail`/`bad`,

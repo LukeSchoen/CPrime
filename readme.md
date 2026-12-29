@@ -1,153 +1,87 @@
-# pmini
+# cprime
 
-`pmini` is a from-scratch C++17 compiler written in C99 for Windows x64. It
-compiles from one translation unit with no IR, no borrowed compiler source, no
-host runtime, and no dependency on a host C or C++ standard library.
+cprime is a from-scratch C and C++17 compiler for Windows x64, written in C99
+as one freestanding translation unit. It emits PE/COFF objects and Windows
+executables without an IR. Compiler builds link only against kernel32.
 
-`pmini` is licensed under the MIT License; see [LICENSE](LICENSE).
+## Supported surface
 
-The goal is full compatibility with the C++17 language and library CPrime
-accepts, faster compilation on the shared corpus, a zero-loss CPrime census,
-and a byte-identical self-host fixpoint.
+- C and the C++17 language and library surface tracked in
+  [compatibility.md](compatibility.md).
+- A C preprocessor and C++ front end with templates, overload resolution,
+  two-phase lookup, SFINAE, exceptions, RTTI, lambdas, constant evaluation,
+  structured bindings, CTAD, and virtual inheritance.
+- A direct x86-64 backend, PE/COFF writer and linker, and built-in assembler.
+  `-S` emits AT&T/GAS text, `-Sbytes` emits exact section bytes, and `.s`,
+  `.S`, C, and C++ inputs can be assembled and linked together.
+- Self-hosting, a payload mode that embeds shipped headers (`-pack`), and an
+  in-process code-generation library (`sdk/cprime.h` / `libcprime.dll`).
 
-## Design
-
-- The front end parses, resolves, and emits in one pass.
-- Templates use captured-token replay and explicit overload/deduction tables.
-- The backend emits x86-64 directly into PE/COFF objects.
-- Missing C++17 features are coded diagnostics and owed work, never silent
-  wrong answers.
-- C++20 and later are outside the target and have explicit rejection fences.
-
-See `architecture.md` for the data model and hot path, `compatibility.md` for
-the language/library ledger, and `plan.md` for the completion sequence.
+C++20-only constructs are outside the target. Remaining C++17 gaps and explicit
+rejection fences are recorded in compatibility.md.
 
 ## Build
 
-Run from this directory:
+From this directory, with [cprime_old](../cprime_old) beside it:
 
-```text
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\cprime.exe src\pm.c
 ..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
-`baseline/bootstrap.txt` records the authoritative compiler, flags, link set,
-library build, and seed command.
-
-### Clang host build
-
-The same translation unit is standard C99 and can also be built with a
-freestanding Clang/lld toolchain:
+The compiler can also be built as freestanding C99 with Clang/lld:
 
 ```powershell
-powershell -File tools\build-clang.ps1
+powershell -ExecutionPolicy Bypass -File tools\build-clang.ps1
 ```
 
-The script locates CPrime's bundled Clang by default, compiles `src/pm.c`
-with strict C99, `-fno-builtin -ffreestanding`, and links `_start` against
-`kernel32.lib` with `lld-link`. The Clang-only support symbols live in
-`src/pm_clang_rt.h`; TCC uses the same fallback layer when it lowers a
-loop-shaped operation to a support symbol.
+The pinned compiler, runner, library, and TCC seed commands are in
+[baseline/bootstrap.txt](baseline/bootstrap.txt).
 
 ## Test
 
-```text
+Run the required gates serially:
+
+```powershell
 build\run.exe -Gate core
 build\run.exe -Gate explore
+build\run.exe -Gate selfhost
 build\run.exe -Gate seed
 ```
 
-Run these serially. The first three are required for a complete verification;
-the seed gate is also required after every compiler-source change.
+Available host-toolchain checks:
 
-Useful focused commands:
-
-```text
-build\run.exe -Gate cpp
-build\run.exe -Gate asm
+```powershell
 build\run.exe -Gate clang
 build\run.exe -Gate lib
-build\run.exe -Gate selfhost
-build\run.exe -Gate size
-powershell -File tools\cppcensus.ps1 -Filter 'test_atomic*'
+powershell -ExecutionPolicy Bypass -File tools\cltests.ps1
 ```
 
-The assembly surface has two explicit output modes and round-trips through
-pmini:
+`build\run.exe -Gate list` prints all implemented gates. `-Record` replaces a
+reviewed golden, and `-Calibrate` rewrites `baseline/rig.txt`; neither is part
+of a normal test run.
 
-```text
-build\pmini.exe -S -o build\unit.s tests\asm\roundtrip.cpp
-build\pmini.exe -c -o build\unit.obj build\unit.s
-build\pmini.exe build\unit.obj -o build\unit.exe
-build\pmini.exe -Sbytes -o build\bytes.s tests\asm\roundtrip.cpp
-build\pmini.exe tests\asm\hello.s -o build\hello.exe
-build\pmini.exe tests\asm\mixed_main.cpp tests\asm\mixed_add.s -o build\mixed.exe
-build\pmini.exe tests\asm\macros_main.cpp tests\asm\macros.S -o build\macros.exe
-build\pmini.exe -E tests\asm\macros.S -o build\macros.i
-build\pmini.exe -S tests\asm\macros.S -o build\macros.s
-build\pmini.exe -x a tests\asm\typed_add.src -x n tests\asm\mixed_main.cpp -o build\typed.exe
-type tests\asm\hello.s | build\pmini.exe -x a - -o build\stdin.exe
-```
+## Current measures
 
-`-S` records mnemonics directly in the x64 instruction-emission path and emits
-AT&T/GAS text; the recorder is disabled for ordinary compilation. `-Sbytes`
-emits the byte-exact section/relocation vocabulary used to verify exact round
-trips. The built-in x86-64 assembler handles GPR, scalar/x87/SSE/MMX operands,
-prefixes, branch relaxation, RIP-relative addressing, labels and expressions,
-and the directives used by real assembly sources. `.s`/`.asm` are raw
-assembly, while `.S` runs through pmini's preprocessor for macros,
-conditionals, and includes. `-E` preprocesses source and assembly inputs to
-stdout or `-o <file>` (`-o -` keeps stdout). `-x c|a|b|n` selects C,
-preprocessed assembly, binary/link input, or extension detection for the inputs
-that follow; `-` reads an input from stdin. The driver compiles C/C++ and
-assembly inputs as separate modules and links them together; GNU inline and
-file-scope asm use the same assembler.
+- `-Gate core` passes the committed correctness corpora, including 15/15 C
+  cases and 232/232 C++ cases, preprocessor and token goldens, ABI, template,
+  two-phase, negative, diagnostic, payload, and library checks. The `cpc`
+  oracle independently reproduced 220 of 232 C++ goldens; the remaining 12
+  were reported as not verifiable because `cpc` could not build them.
+- `-Gate explore` passes the 60-case named subset. The CPrime census compiles
+  1641 of 2183 pass rows and links 1552, with zero timeouts and zero crashes.
+- `-Gate selfhost` passes with byte-identical `cprime2` and `cprime3` images;
+  the self-built compiler reproduced all 247 corpus cases.
+- `-Gate seed` passes independently of CPrime: checked-in TCC builds `cprime1`,
+  the chain reaches a byte-identical `cprime2 == cprime3`, and `cprime2`
+  reproduces all 247 corpus cases.
+- `-Gate clang` passes. The strict C99 Clang/lld build emits an object
+  byte-identical to the `cprime_old`-built compiler for `src/pm.c` and runs a
+  compiled round trip. Current self-compile medians are 1.663 s for the
+  `cprime_old`-built compiler and 1.096 s for the Clang-built compiler.
 
-`-Record` deliberately replaces a golden and is not part of normal testing.
+The behavior goldens live under `tests/golden/`, the language and header ledger
+is `compatibility.md`, and `build/` is disposable command output.
 
-## Layout
-
-```text
-AGENTS.md          working rules and commands
-plan.md            phases and completion conditions
-gates.md           commands, pass conditions, and current blocker
-architecture.md    compiler model and invariants
-compatibility.md   clause ledger, shipped headers, measured gaps
-baseline/          pinned build/rig data and CPrime exploration manifest
-include/           headers carried by a packed compiler image
-seed/              pinned TCC host, support files, and C bootstrap gate inputs
-sdk/               runtime code-generation API and host
-src/               compiler source, included by the single src/pm.c unit
-tests/             C, C++, preprocessing, ABI, template, and negative corpora
-  golden/          committed expected outputs
-tools/run.cpp      gate and measurement runner
-```
-
-`build/` is disposable command workspace. It contains compiled tools, temporary
-inputs, and transient gate reports; it is not a project log or historical
-record.
-
-## Current state
-
-The behavior, library, self-host, payload, and oracle gates are exercised by the
-three required tiers. The current census covers 1607 compiles and 1519 links
-out of 2183 CPrime pass-test rows, with zero timeouts and zero crashes.
-
-The same compiler source is standard C99 and has a freestanding Clang build
-path. `-Gate clang` rebuilds it as C99 with Clang/lld and confirms that the
-CPrime-built and Clang-built compilers emit byte-identical objects; on the
-current checkout the self-compile median is 2.44 s for the CPrime-built
-compiler and 1.10 s for the Clang-built compiler.
-
-The current CL replacement probe compiles all 171 of the 171 Release x64
-manifest units directly with zero failures and zero crashes. The current
-CodeClip-selected Release x64 graph (70 translation units) builds and links end
-to end through `Modes\PM.exe`, producing `common.lib` and `Model Viewer.exe`;
-the PM-linked executable starts Racer and stays live; the broader behavior and
-timing comparison gate is still owed. `tools/clsweep.ps1` reproduces
-the direct manifest sweep and `tools/cltests.ps1` runs the reduced CL
-regressions. The ordered work is in `plan.md`. CL remains an acceptance target,
-not a dependency of the normal gate suite.
-
-The remaining language/library work is listed in `compatibility.md` and is
-measured directly by `-Gate explore`.
+cprime is licensed under the MIT License; see [LICENSE](LICENSE).

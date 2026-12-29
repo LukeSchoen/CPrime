@@ -1,7 +1,7 @@
 #include <fstream>
 
 int main() {
-  const char* path = "pmini_fstream.tmp";
+  const char* path = "cprime_fstream.tmp";
   {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out.is_open() || !out.good()) return 1;

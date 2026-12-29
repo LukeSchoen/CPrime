@@ -1,4 +1,4 @@
-// pmini - bounded function compaction for the direct x64 emitter.
+// cprime - bounded function compaction for the direct x64 emitter.
 //
 // The emitter writes straight to bytes.  This pass only removes ranges whose
 // reachability is already proven at the emission site, then remaps the
@@ -1575,7 +1575,7 @@ static int pm_opt_x64_rewrite(PmObj* o, PmFnState* f, u32 rel_start,
   // The direct emitter already uses RDI (array init), R13 (RTTI adjustment)
   // and R14 (compound-assignment address) as transient scratch without
   // preserving them.  A call-crossing promotion may therefore use only the
-  // nonvolatile registers pmini itself never clobbers: RSI, R12 and RBX.
+  // nonvolatile registers cprime itself never clobbers: RSI, R12 and RBX.
   // Call-free bodies may also use the remaining three because this pass saves
   // and restores every nonvolatile register it names.
   static const u8 nonvolatile_order[6] = {

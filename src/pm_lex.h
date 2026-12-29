@@ -1,4 +1,4 @@
-// pmini - the lexer.
+// cprime - the lexer.
 //
 // This is the leaf of the hot path (architecture.md, section 1): it turns bytes
 // into tokens, and it is the only place translation phases 1 to 3 live.  Phase 1

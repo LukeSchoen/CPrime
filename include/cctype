@@ -1,6 +1,6 @@
-// pmini's shipped <cctype> - the character classification and case functions.
-#ifndef PMINI_CCTYPE
-#define PMINI_CCTYPE
+// cprime's shipped <cctype> - the character classification and case functions.
+#ifndef CPRIME_CCTYPE
+#define CPRIME_CCTYPE
 
 namespace std {
 extern "C" int isalpha(int);

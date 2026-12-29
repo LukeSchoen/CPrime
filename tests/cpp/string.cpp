@@ -1,4 +1,4 @@
-// pmini's shipped <string>: an owning `basic_string` over a `char_traits` and
+// cprime's shipped <string>: an owning `basic_string` over a `char_traits` and
 // the inert allocator, with the four standard typedefs.  The program prints the
 // behaviour at every step - the constructors, the size and element access, the
 // mutations, `compare`/`substr`/`find`, and the free comparisons and `operator+`

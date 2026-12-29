@@ -1,9 +1,9 @@
-// pmini's shipped <process.h> - the process and exec surface a Windows program
+// cprime's shipped <process.h> - the process and exec surface a Windows program
 // finds here.  It re-publishes <cstdlib>'s process-termination names, because a
 // translation unit that sees this header first must still be able to spell
 // `_Exit`, `exit` and `abort` through <cstdlib>.
-#ifndef PMINI_PROCESS_H
-#define PMINI_PROCESS_H
+#ifndef CPRIME_PROCESS_H
+#define CPRIME_PROCESS_H
 
 #include <cstdlib>
 

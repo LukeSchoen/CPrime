@@ -1,5 +1,5 @@
-#ifndef PMINI_BASETYPS_H
-#define PMINI_BASETYPS_H
+#ifndef CPRIME_BASETYPS_H
+#define CPRIME_BASETYPS_H
 
 #include <windows.h>
 

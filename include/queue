@@ -1,6 +1,6 @@
 // <queue> - a container adaptor over the shipped deque.
-#ifndef PMINI_QUEUE
-#define PMINI_QUEUE
+#ifndef CPRIME_QUEUE
+#define CPRIME_QUEUE
 
 #include <cstddef>
 #include <deque>

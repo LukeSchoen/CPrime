@@ -1,5 +1,5 @@
-#ifndef PMINI_WINCRYPT_H
-#define PMINI_WINCRYPT_H
+#ifndef CPRIME_WINCRYPT_H
+#define CPRIME_WINCRYPT_H
 
 #include <windows.h>
 

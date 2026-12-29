@@ -1,4 +1,4 @@
-// pmini's shipped <cxxabi.h> - the Itanium C++ ABI's type-descriptor names.
+// cprime's shipped <cxxabi.h> - the Itanium C++ ABI's type-descriptor names.
 //
 // The header is declared, not implemented: the descriptors below carry the
 // masks and the spellings code names without claiming the compiler's own
@@ -8,8 +8,8 @@
 // target does not use.  The demangler entry point is declared for the same
 // reason - naming it must compile - and it is not defined: this ABI mangles
 // with the Microsoft scheme, so nothing it is handed ever demangles.
-#ifndef PMINI_CXXABI_H
-#define PMINI_CXXABI_H
+#ifndef CPRIME_CXXABI_H
+#define CPRIME_CXXABI_H
 
 #include <cstddef>
 

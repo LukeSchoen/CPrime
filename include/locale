@@ -1,9 +1,9 @@
-// pmini's measured <locale> surface: a locale is an immutable list of facets.
+// cprime's measured <locale> surface: a locale is an immutable list of facets.
 // The classic locale carries ctype<char>; user facets are found by dynamic type,
 // which is the same observable rule as the standard's id registry for the
 // single-inheritance facets the corpus and boost derive.
-#ifndef PMINI_LOCALE
-#define PMINI_LOCALE
+#ifndef CPRIME_LOCALE
+#define CPRIME_LOCALE
 
 #include <cstddef>
 #include <cctype>

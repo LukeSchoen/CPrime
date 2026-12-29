@@ -1,9 +1,9 @@
-// pmini's shipped <variant> - the measured C++17 discriminated-union surface.
+// cprime's shipped <variant> - the measured C++17 discriminated-union surface.
 // The active object is built in aligned storage with placement new and is
 // destroyed through its own type.  Access and construction are the first stage;
 // visitation and comparison are added over the same storage.
-#ifndef PMINI_VARIANT
-#define PMINI_VARIANT
+#ifndef CPRIME_VARIANT
+#define CPRIME_VARIANT
 
 #include <cstddef>
 #include <exception>

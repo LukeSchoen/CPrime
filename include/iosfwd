@@ -1,4 +1,4 @@
-// pmini's shipped <iosfwd> - the forward declarations every stream header
+// cprime's shipped <iosfwd> - the forward declarations every stream header
 // needs, written from scratch.  A translation unit that only *names* a stream
 // type (`std::string` from `<string>`, a `std::ostream&` parameter) includes
 // this and nothing else, so nothing here may drag in an implementation.
@@ -70,7 +70,7 @@ class ios_base {
   };
 
   // `ios_base::Init` exists so a translation unit can include <iostream> and be
-  // sure the standard streams are ready; pmini's streams are bound to the
+  // sure the standard streams are ready; cprime's streams are bound to the
   // console handles at first use, so the constructor has nothing to do.
   class Init {
    public:
@@ -113,7 +113,7 @@ class ios_base {
     return pword_[index];
   }
 
-  // The locale handle.  pmini's streams carry a `long` face id; the facets that
+  // The locale handle.  cprime's streams carry a `long` face id; the facets that
   // matter (`ctype`) are named through <locale>.
   long getloc() const { return loc_; }
   long imbue(long loc) { long old = loc_; loc_ = loc; run_events(imbue_event); return old; }
@@ -180,7 +180,7 @@ template <class CharT, class Traits> class basic_fstream;
 
 template <class CharT> class ctype;
 
-// The `std::ios`, `std::ostream`, ... typedefs are *not* here: pmini wants the
+// The `std::ios`, `std::ostream`, ... typedefs are *not* here: cprime wants the
 // class template a typedef names to be defined, so each header declares its own
 // once it has defined the class (`<ios>` has `ios`, `<ostream>` has `ostream`,
 // and so on).  A consumer that includes `<iosfwd>` alone gets the declarations,

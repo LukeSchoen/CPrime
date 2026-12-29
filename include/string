@@ -1,4 +1,4 @@
-// pmini's shipped <string> - an owning sequence of characters, written from
+// cprime's shipped <string> - an owning sequence of characters, written from
 // scratch.  It is deliberately the subset the rest of C++ is written with:
 // `basic_string` over a `char_traits` and an (inert) allocator, with the four
 // standard typedefs (`string`, `wstring`, `u16string`, `u32string`), the
@@ -13,14 +13,14 @@
 // Storage is one `new CharT[cap]` block, exactly as `<vector>`'s is: the live
 // prefix is `size_` characters and `cap_ + 1` bytes of storage hold them and a
 // terminator, so `c_str()`/`data()` return a pointer into the block.  `new T[n]`
-// is storage-only in pmini, so the block is written through the element loops
+// is storage-only in cprime, so the block is written through the element loops
 // here rather than by an element constructor.
 //
 // `at()` throws the standard `out_of_range`.  Reverse iterators remain a named
 // gap; `rbegin()` is a located no-member diagnostic rather than a silently
 // substituted forward iterator.
-#ifndef PMINI_STRING
-#define PMINI_STRING
+#ifndef CPRIME_STRING
+#define CPRIME_STRING
 
 #include <cstddef>
 #include <exception>
@@ -34,8 +34,8 @@ namespace std {
 // public headers.  `out_of_range` is defined here with fixed message storage so
 // `basic_string::at` can throw it regardless of include order; `<stdexcept>`
 // skips this definition when it is reached through `<string>`.
-#ifndef PMINI_STDEXCEPT_OUT_OF_RANGE
-#define PMINI_STDEXCEPT_OUT_OF_RANGE
+#ifndef CPRIME_STDEXCEPT_OUT_OF_RANGE
+#define CPRIME_STDEXCEPT_OUT_OF_RANGE
 class out_of_range;
 #endif
 
@@ -44,8 +44,8 @@ class out_of_range;
 // `char` and `wint_t` for `wchar_t`, `pos_type` is `streampos`) are not needed
 // by the members below, so the ones here are the plain wide-enough types - the
 // same trade `<string_view>` records for its own surface.
-#ifndef PMINI_CHAR_TRAITS_DEFINED
-#define PMINI_CHAR_TRAITS_DEFINED
+#ifndef CPRIME_CHAR_TRAITS_DEFINED
+#define CPRIME_CHAR_TRAITS_DEFINED
 template <class CharT>
 struct char_traits {
   typedef CharT              char_type;

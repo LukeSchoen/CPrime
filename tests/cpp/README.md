@@ -1,7 +1,7 @@
 # the C++ behaviour corpus
 
 Each file here is a program whose behaviour is the test: what it prints and what
-it returns.  `tools/run.exe -Gate cpp` compiles each one with pmini, runs it, and
+it returns.  `tools/run.exe -Gate cpp` compiles each one with cprime, runs it, and
 compares both against the golden recorded beside it under `tests/golden/cpp/`.
 
 The cases in the set today:

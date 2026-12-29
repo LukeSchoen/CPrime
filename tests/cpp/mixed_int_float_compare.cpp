@@ -1,5 +1,5 @@
 // Mixed integer/floating comparisons use the usual arithmetic conversions:
-// both operands are compared after conversion to the floating type.  Pmini
+// both operands are compared after conversion to the floating type.  Cprime
 // previously converted the right-hand floating value in XMM0, then overwrote
 // it while converting the left integer into the same XMM0, so `1 > 0.00001`
 // became `1.0 > 1.0` and answered false.

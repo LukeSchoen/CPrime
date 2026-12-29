@@ -1,8 +1,8 @@
 # the negative corpus
 
-Each file here is a construct pmini does not accept today.  `tools/run.exe
+Each file here is a construct cprime does not accept today.  `tools/run.exe
 -Gate negative` compiles each one and requires two things: a non-zero exit and a
-coded, located diagnostic (`pmini: error PM....`).  Never a crash, never a
+coded, located diagnostic (`cprime: error PM....`).  Never a crash, never a
 silent acceptance.
 
 A fold expression, `type_info` comparison, a const violation,

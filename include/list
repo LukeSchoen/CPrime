@@ -1,8 +1,8 @@
 // <list> - a doubly-linked list.  Nodes come from `new`/`delete`; iteration,
 // push/pop at either end, front/back, size/empty/clear/insert/erase, and the
 // initializer-list constructor.
-#ifndef PMINI_LIST
-#define PMINI_LIST
+#ifndef CPRIME_LIST
+#define CPRIME_LIST
 
 #include <cstddef>
 #include <initializer_list>

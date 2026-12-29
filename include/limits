@@ -2,8 +2,8 @@
 // `static constexpr` member that folds to a constant, and the specializations
 // are explicit specializations of a class template - the shape the compiler
 // locked in for `<type_traits>`.
-#ifndef PMINI_LIMITS
-#define PMINI_LIMITS
+#ifndef CPRIME_LIMITS
+#define CPRIME_LIMITS
 
 namespace std {
 

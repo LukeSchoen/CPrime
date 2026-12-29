@@ -1,4 +1,4 @@
-// pmini's shipped <mutex> - written from scratch on kernel32's slim reader/writer
+// cprime's shipped <mutex> - written from scratch on kernel32's slim reader/writer
 // lock (a single pointer, so no opaque platform struct is declared by hand), with
 // `GetCurrentThreadId` for the recursive form.  The link set stays
 // `-nostdlib -lkernel32`.
@@ -9,8 +9,8 @@
 // workaround the library uses (`tuple` + `apply`) is not shipped.  One and two
 // mutexes are what the corpus exercises; more is a compile error, not a wrong
 // lock.
-#ifndef PMINI_MUTEX
-#define PMINI_MUTEX
+#ifndef CPRIME_MUTEX
+#define CPRIME_MUTEX
 
 #include <cstddef>
 #include <type_traits>

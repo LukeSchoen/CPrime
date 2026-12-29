@@ -1,11 +1,11 @@
-// pmini's shipped <atomic> - `memory_order`, `atomic_flag` and `atomic<T>`,
+// cprime's shipped <atomic> - `memory_order`, `atomic_flag` and `atomic<T>`,
 // the same API CPrime's own <atomic> provides so one test compiles against
 // both.  The operations are the compiler's GNU __atomic_* builtins: x86 locked
 // scalar operations for 1/2/4/8 bytes, with the lock/fence strength the calls
 // require.  Larger trivially-copyable objects use the compiler's locked byte-copy
 // fallback, and the C++17 free atomic functions are defined below.
-#ifndef PMINI_ATOMIC
-#define PMINI_ATOMIC
+#ifndef CPRIME_ATOMIC
+#define CPRIME_ATOMIC
 
 #include <cstddef>
 #include <cstdint>

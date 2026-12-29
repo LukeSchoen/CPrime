@@ -1,10 +1,10 @@
-// pmini's shipped <cstddef> - written from scratch, no borrowed code.
+// cprime's shipped <cstddef> - written from scratch, no borrowed code.
 #ifndef PM_CSTDDEF
 #define PM_CSTDDEF
 
 #ifdef __cplusplus
 namespace std {
-#ifdef __PMINI_HAS_BUILTIN_SIZE_T
+#ifdef __CPRIME_HAS_BUILTIN_SIZE_T
   using ::size_t;
   using ::ptrdiff_t;
 #else
@@ -37,7 +37,7 @@ namespace std {
 }
 #endif
 
-#if defined(__cplusplus) && !defined(__PMINI_HAS_BUILTIN_SIZE_T)
+#if defined(__cplusplus) && !defined(__CPRIME_HAS_BUILTIN_SIZE_T)
 typedef std::size_t    size_t;
 typedef std::ptrdiff_t ptrdiff_t;
 #elif !defined(__cplusplus)

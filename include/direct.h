@@ -1,6 +1,6 @@
-// pmini's shipped <direct.h> - Microsoft CRT directory operations.
-#ifndef PMINI_DIRECT_H
-#define PMINI_DIRECT_H
+// cprime's shipped <direct.h> - Microsoft CRT directory operations.
+#ifndef CPRIME_DIRECT_H
+#define CPRIME_DIRECT_H
 
 #include <cstddef>
 

@@ -3,7 +3,7 @@
 // three literals must pick three different overloads - and template deduction
 // and `sizeof` fence the same fact from two other directions, because a wrong
 // literal type is otherwise a silent wrong answer at run time
-// (`build/mgr-probe6`: pmini picked `which(double)` for `1.0L`).
+// (`build/mgr-probe6`: cprime picked `which(double)` for `1.0L`).
 extern "C" int printf(const char*, ...);
 
 int which(float) { return 1; }

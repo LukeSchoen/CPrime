@@ -1,5 +1,5 @@
-#ifndef PMINI_GDIPLUS_H
-#define PMINI_GDIPLUS_H
+#ifndef CPRIME_GDIPLUS_H
+#define CPRIME_GDIPLUS_H
 
 namespace Gdiplus {
 struct GdiplusStartupInput {

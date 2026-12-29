@@ -1,7 +1,7 @@
 // <utility> - `pair`, `make_pair`, `swap`, and the two casts the rest of C++
 // is written with: `move` and `forward`.
-#ifndef PMINI_UTILITY
-#define PMINI_UTILITY
+#ifndef CPRIME_UTILITY
+#define CPRIME_UTILITY
 
 #include <type_traits>
 

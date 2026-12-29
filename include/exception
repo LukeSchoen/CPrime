@@ -1,4 +1,4 @@
-// pmini's shipped <exception> - the base class the standard's exceptions derive
+// cprime's shipped <exception> - the base class the standard's exceptions derive
 // from.  It is deliberately the class hierarchy and nothing else: the
 // `exception_ptr` machinery is not built, and the classes the language itself
 // throws live in the headers that declare them (`bad_cast`/`bad_typeid` in
@@ -7,8 +7,8 @@
 // `what()` is virtual, so a `catch (const std::exception& e)` that prints
 // `e.what()` is a real virtual dispatch through the caught object's vtable -
 // which is also why the thrown object is copied with its vptr intact.
-#ifndef PMINI_EXCEPTION
-#define PMINI_EXCEPTION
+#ifndef CPRIME_EXCEPTION
+#define CPRIME_EXCEPTION
 
 namespace std {
 

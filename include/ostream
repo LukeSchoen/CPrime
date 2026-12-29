@@ -1,4 +1,4 @@
-// pmini's shipped <ostream> - `basic_ostream`, written from scratch.  The
+// cprime's shipped <ostream> - `basic_ostream`, written from scratch.  The
 // formatting state lives in `ios_base` (flags, precision, width, fill), the
 // characters go through the buffer's `sputn`, and the overload set is the one
 // the corpus writes: the fundamental types, `const char*`, `char` and

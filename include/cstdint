@@ -1,4 +1,4 @@
-// pmini's shipped <cstdint> - written from scratch, no borrowed code.
+// cprime's shipped <cstdint> - written from scratch, no borrowed code.
 #ifndef PM_CSTDINT
 #define PM_CSTDINT
 
@@ -14,7 +14,7 @@ namespace std {
   typedef unsigned long long uint64_t;
   typedef long long          intmax_t;
   typedef unsigned long long uintmax_t;
-#ifdef __PMINI_HAS_BUILTIN_SIZE_T
+#ifdef __CPRIME_HAS_BUILTIN_SIZE_T
   using ::intptr_t;
   using ::uintptr_t;
 #else
@@ -49,7 +49,7 @@ typedef std::int64_t  int64_t;
 typedef std::uint64_t uint64_t;
 typedef std::intmax_t intmax_t;
 typedef std::uintmax_t uintmax_t;
-#ifndef __PMINI_HAS_BUILTIN_SIZE_T
+#ifndef __CPRIME_HAS_BUILTIN_SIZE_T
 typedef std::intptr_t intptr_t;
 typedef std::uintptr_t uintptr_t;
 #endif

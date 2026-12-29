@@ -1,8 +1,8 @@
 // <cerrno> - the error numbers and the `errno` lvalue.  The compiler's runtime
 // has no thread-local errno table, so `errno` is a plain object a program may
 // assign and read; the numbers are the C ones CPrime publishes.
-#ifndef PMINI_CERRNO
-#define PMINI_CERRNO
+#ifndef CPRIME_CERRNO
+#define CPRIME_CERRNO
 
 #define EDOM 33
 #define EILSEQ 42

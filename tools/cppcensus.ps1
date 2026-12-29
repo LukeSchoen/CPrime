@@ -1,6 +1,6 @@
 param(
   [string]$CasesRoot = (Join-Path $PSScriptRoot '..\..\cprime_old\tasks\C++17Compatibility\tests\features'),
-  [string]$Pmini = (Join-Path $PSScriptRoot '..\build\pmini.exe'),
+  [string]$Cprime = (Join-Path $PSScriptRoot '..\build\cprime.exe'),
   [int]$TimeoutMs = 5000,
   [string]$Filter = '*',
   [int]$MaxCases = 0
@@ -11,7 +11,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $work = Join-Path $root 'build\cppcensus'
 $report = Join-Path $root 'build\cppcensus.tsv'
 $resolvedCases = (Resolve-Path $CasesRoot).Path
-$resolvedPmini = (Resolve-Path $Pmini).Path
+$resolvedCprime = (Resolve-Path $Cprime).Path
 
 if (Test-Path -LiteralPath $work) {
   $resolvedWork = (Resolve-Path -LiteralPath $work).Path
@@ -113,7 +113,7 @@ foreach ($case in $cases) {
   $compileArgs = @(
     '-c', '-I', $case.DirectoryName, '-o', $object, $case.FullName
   )
-  $compiled = Invoke-Bounded $resolvedPmini $compileArgs
+  $compiled = Invoke-Bounded $resolvedCprime $compileArgs
   if ($compiled.Exit -ne 0) {
     $counts.failed++
     $detail = ($compiled.Stderr -split "`r?`n" | Select-Object -First 1)
@@ -135,7 +135,7 @@ foreach ($case in $cases) {
     continue
   }
 
-  $linked = Invoke-Bounded $resolvedPmini @(
+  $linked = Invoke-Bounded $resolvedCprime @(
     '-I', $case.DirectoryName, '-o', $exe, $case.FullName
   )
   if ($linked.Exit -ne 0) {

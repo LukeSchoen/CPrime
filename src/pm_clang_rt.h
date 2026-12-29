@@ -1,9 +1,9 @@
-// pmini - freestanding support for compiler hosts that lower common loops.
+// cprime - freestanding support for compiler hosts that lower common loops.
 //
-// pmini has no C/C++ runtime underneath it.  CPrime leaves the small compiler
-// idioms in pmini's source as loops, but LLVM may lower those idioms to the
+// cprime has no C/C++ runtime underneath it.  CPrime leaves the small compiler
+// idioms in cprime's source as loops, but LLVM may lower those idioms to the
 // conventional support symbols.  This file supplies only that tiny surface so
-// a Clang-built pmini still links against kernel32 alone.
+// a Clang-built cprime still links against kernel32 alone.
 
 #ifndef PM_CLANG_RT_H
 #define PM_CLANG_RT_H

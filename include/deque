@@ -1,8 +1,8 @@
 // <deque> - a double-ended queue over the shipped dynamic array.  The operations
 // the corpus and the adaptors use: push/pop at either end, front/back,
 // `operator[]`, iteration, size/empty/clear.
-#ifndef PMINI_DEQUE
-#define PMINI_DEQUE
+#ifndef CPRIME_DEQUE
+#define CPRIME_DEQUE
 
 #include <cstddef>
 #include <initializer_list>

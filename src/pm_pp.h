@@ -1,4 +1,4 @@
-// pmini - the preprocessor.
+// cprime - the preprocessor.
 //
 // The preprocessor is the first consumer of the token stream and the first
 // producer of one: it reads files, runs directives, expands macros, and hands
@@ -130,7 +130,7 @@ struct Pp {
   int      builtins_prelude;       // compile mode: publish hosted typedefs
   int      asm_mode;               // `.S`: '$' is an immediate delimiter, not an identifier byte
   // A translation unit handed over as a *buffer* rather than a file, which is
-  // what the runtime-code-generation library compiles (`pmini_compile_string`).
+  // what the runtime-code-generation library compiles (`cprime_compile_string`).
   // `pp_file` uses the buffer where it would have read `given_name` from disk,
   // so a string compile and a file compile run the same preprocessor.
   const u8* given;
@@ -1544,8 +1544,8 @@ static void pp_do_include(Pp* pp, PpTok* rest) {
   if (!pp_find_include(pp, name, angled, path, sizeof(path))) {
     // Name the header.  An angled include used to report `<...>`, which told a
     // reader nothing; the census over CPrime's tree needs to say *which* headers
-    // are missing, because that list is the difference between "pmini lacks a
-    // header" and "pmini lacks the mechanism the header would need".
+    // are missing, because that list is the difference between "cprime lacks a
+    // header" and "cprime lacks the mechanism the header would need".
     static char ibuf[256];
     u32 k = 0;
     cstr pre = angled ? "cannot find include file <" : "cannot find include file \"";
@@ -1972,7 +1972,7 @@ static void pp_init(Pp* pp, PmArena* arena) {
   pp->builtins_prelude = 0;
 
   // x64 Windows has one calling convention.  cpc spells that as `__stdcall`,
-  // which is a token its front end accepts; pmini's declaration parser does
+  // which is a token its front end accepts; cprime's declaration parser does
   // not need another declarator spelling for the same ABI.
   pp_define_empty(pp, "WINAPI");
   pp_define_empty(pp, "__stdcall");
@@ -1989,9 +1989,9 @@ static void pp_init(Pp* pp, PmArena* arena) {
   pp_define_number(pp, "__STDC__", 1);
   pp_define_number(pp, "__STDC_VERSION__", 201112L);
   pp_define_number(pp, "__TINYC__", 928);
-  pp_define_number(pp, "__pmini__", 1);
-  pp_define_number(pp, "__PMINI__", 1);
-  pp_define_number(pp, "__PMINI_HAS_BUILTIN_SIZE_T", 1);
+  pp_define_number(pp, "__cprime__", 1);
+  pp_define_number(pp, "__CPRIME__", 1);
+  pp_define_number(pp, "__CPRIME_HAS_BUILTIN_SIZE_T", 1);
   pp_define_number(pp, "_M_X64", 100);
   pp_define_number(pp, "_M_AMD64", 100);
   pp_define_number(pp, "__x86_64__", 1);
@@ -2132,7 +2132,7 @@ static int pp_run_with_forced(Pp* pp, cstr path, cstr* forced, u32 nforced) {
   if (pp->builtins_prelude) {
     static const u8 prelude[] =
       "#include <stddef.h>\n#include <stdint.h>\n#include <assert.h>\n";
-    cstr prelude_name = "<pmini-builtins>";
+    cstr prelude_name = "<cprime-builtins>";
     const u8* saved_given = pp->given;
     u64 saved_len = pp->given_len;
     cstr saved_name = pp->given_name;

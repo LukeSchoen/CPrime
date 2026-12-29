@@ -1,10 +1,10 @@
-// pmini's shipped <charconv> - the integer half of the header: `to_chars` and
+// cprime's shipped <charconv> - the integer half of the header: `to_chars` and
 // `from_chars` over the built-in integer types with a base.  The *floating*
 // overloads are owed and named in the queue: they are a real algorithm (the
 // shortest round-tripping spelling and its inverse), not a declaration, so the
 // header ships what is usable rather than something that cannot be called.
-#ifndef PMINI_CHARCONV
-#define PMINI_CHARCONV
+#ifndef CPRIME_CHARCONV
+#define CPRIME_CHARCONV
 
 #include <system_error>
 #include <type_traits>

@@ -7,8 +7,8 @@
 // index advanced without `%`, each mask in a named local, and no body calling
 // the class's own `operator()` by its spelled-out name - that call is what the
 // reader stops on, so `discard` and `operator()` both call a private `next()`).
-#ifndef PMINI_RANDOM_H
-#define PMINI_RANDOM_H
+#ifndef CPRIME_RANDOM_H
+#define CPRIME_RANDOM_H
 
 extern "C" unsigned long long GetTickCount64();
 

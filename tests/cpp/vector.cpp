@@ -1,4 +1,4 @@
-// pmini's shipped <vector>: the size and fill constructors, the
+// cprime's shipped <vector>: the size and fill constructors, the
 // initializer-list constructor, the end operations, the iterator
 // `insert`/`erase`, `reserve`/`assign`/`data`, the copy constructor and a
 // vector of vectors.  The program's output is the behaviour; the population of
@@ -30,7 +30,7 @@ int main() {
 
   // `insert(iterator, const T*, const T*)` is *not* exercised here: the
   // reference compiler's own `<vector>` copies the wrong elements for that
-  // overload (it agrees with pmini on every other shape above), so a golden
+  // overload (it agrees with cprime on every other shape above), so a golden
   // frozen from it would record a divergence rather than a behavior.
   std::vector<int> y{1, 2, 3};
   y.reserve(16);

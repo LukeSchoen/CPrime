@@ -1,4 +1,4 @@
-# pmini plan
+# cprime plan
 
 The destination is a faster, drop-in replacement for CPrime: full C++17
 language and library compatibility, correct behavior against the oracle, a
@@ -17,7 +17,7 @@ located diagnostic and an entry in `compatibility.md`.
   unfenced, and every fenced case matches its oracle golden.
 - The CPrime census compiles and links at least the zero-loss baseline and has
   no crashes.
-- `-Gate selfhost` proves `pmini2 == pmini3` and runs the corpus through the
+- `-Gate selfhost` proves `cprime2 == cprime3` and runs the corpus through the
   self-built compiler.
 - `-Gate seed` proves TCC bootstraps the C implementation and reaches a
   self-host fixpoint without CPrime.
@@ -32,7 +32,7 @@ CL Release x64 successfully: 171 translation units, `common.lib`, and
 
 Current evidence:
 
-- pmini builds with that CPrime, and `-Gate core`, `-Gate explore`, and
+- cprime builds with that CPrime, and `-Gate core`, `-Gate explore`, and
   `-Gate seed` pass. It also builds freestanding with Clang and emits
   byte-identical objects through both host builds. `-Gate pedantic` is still
   owed and is not implemented in this checkout.
@@ -41,14 +41,14 @@ Current evidence:
 - A direct `-c` sweep using each of CL's 171 manifest command lines compiles
   all 171 units (171/171) with zero failures and zero crashes.
 - The current CodeClip-selected Release x64 graph (70 translation units) builds
-  end to end through pmini: `common.lib` and `Model Viewer.exe` are produced,
+  end to end through cprime: `common.lib` and `Model Viewer.exe` are produced,
   with zero unresolved symbols, and the PM-linked viewer starts Racer and stays
   live. The checked-in `Modes\PM.exe` selector and
   `scripts\model-viewer-pm.exe` drive that build; a cold full rebuild takes
   about 8.5 seconds on this checkout.
 - Include-directory storage now grows from the command line instead of silently
   truncating. The first CL unit compiles through a 61-argument manifest row.
-- pmini accepts the build-project optimization, warning, dependency, forced
+- cprime accepts the build-project optimization, warning, dependency, forced
   include, undefine, library, subsystem, and entry options. It merges COFF
   inputs, writes archives, consumes import libraries, and links the current CL
   object graph end to end.
@@ -88,7 +88,7 @@ Complete these in order:
 - [ ] Finish G7.1 by routing compilation through the fused `pm_stmt` pipeline,
   then make the complete `-Gate pedantic` tier pass.
 - [ ] Add a replacement acceptance gate that builds and launches CL's output
-  under pmini, compares behavior with the CPrime-built program, and records
+  under cprime, compares behavior with the CPrime-built program, and records
   compile time and output runtime. Keep `-Gate selfhost` and `-Gate seed`
   green through every compiler change.
 
@@ -165,7 +165,7 @@ Gates: G8.1-G8.3.
 ## Phase 9 - Payload and code-generation library
 
 Ship and verify the header payload, its integrity marker and isolated install,
-the `libpmini` API, in-process compilation, callbacks, and output files.
+the `libcprime` API, in-process compilation, callbacks, and output files.
 
 Gates: G9.1-G9.2, plus the seed check G8.2.
 

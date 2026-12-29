@@ -1,4 +1,4 @@
-// pmini's shipped <streambuf> - `basic_streambuf`, written from scratch.  The
+// cprime's shipped <streambuf> - `basic_streambuf`, written from scratch.  The
 // get and put areas are the standard's protected members (`eback`/`gptr`/
 // `egptr` with `setg`/`gbump`, `pbase`/`pptr`/`epptr` with `setp`/`pbump`), the
 // public single-character operations go through them when they are set and

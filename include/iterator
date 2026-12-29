@@ -1,8 +1,8 @@
 // <iterator> - the range accessors the library and real code spell
 // (`begin`/`end`/`size`/`empty`/`data`), the iterator category tags, and
-// `iterator_traits`, written from scratch (pmini compiles its own headers).
-#ifndef PMINI_ITERATOR
-#define PMINI_ITERATOR
+// `iterator_traits`, written from scratch (cprime compiles its own headers).
+#ifndef CPRIME_ITERATOR
+#define CPRIME_ITERATOR
 
 #include <cstddef>
 #include <array>

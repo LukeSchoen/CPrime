@@ -1,4 +1,4 @@
-// pmini - assembly text serialization.
+// cprime - assembly text serialization.
 //
 // The compiler's native output is a module of raw section bytes, symbols, and
 // relocations.  `-Sbytes` serializes that module as a byte-exact assembly
@@ -237,7 +237,7 @@ static int pm_obj_write_asm_bytes(PmObj* o, cstr path, cstr* err_out) {
   *err_out = 0;
   PmBuf b;
   pm_buf_init(&b, o->arena, 0, 0);
-  pm_asm_put(&b, "# pmini assembly output\n");
+  pm_asm_put(&b, "# cprime assembly output\n");
   pm_asm_put(&b, "# Byte-exact section bytes with symbolic relocations.\n");
 
   u32 ns = 0;
@@ -624,7 +624,7 @@ static int pm_asm_directive(PmAsm* a) {
     if (!s) return pm_asm_fail(a, "unknown assembly section");
     a->section = (u32)s;
     // GAS section flags follow a comma (`,"a"` / `,"r"`).  The section's role
-    // is already fixed by its name in pmini's module model.
+    // is already fixed by its name in cprime's module model.
     pm_asm_skip_ws(a);
     if (a->at < a->end) {
       if (a->text[a->at] != ',')
@@ -893,7 +893,7 @@ static int pm_obj_write_asm_mnemonic(PmObj* o, cstr path, cstr* err_out) {
   }
   PmBuf b;
   pm_buf_init(&b, o->arena, 0, 0);
-  pm_asm_put(&b, "# pmini AT&T assembly output\n");
+  pm_asm_put(&b, "# cprime AT&T assembly output\n");
   pm_asm_put(&b, "# Mnemonics recorded while the x64 emitter wrote each instruction.\n");
 
   u32 ns = 0;

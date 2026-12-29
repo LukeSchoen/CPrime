@@ -1,9 +1,9 @@
-// pmini's shipped <cwchar> - the wide-character string surface over the C
+// cprime's shipped <cwchar> - the wide-character string surface over the C
 // library's `wchar_t`.  The functions are the CRT's: this header declares them
 // and the linker resolves them against the same import set every other C
 // function uses.
-#ifndef PMINI_CWCHAR
-#define PMINI_CWCHAR
+#ifndef CPRIME_CWCHAR
+#define CPRIME_CWCHAR
 
 #include <cstddef>
 

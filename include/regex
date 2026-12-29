@@ -1,8 +1,8 @@
-// pmini's <regex>: a backtracking ECMAScript-pattern engine over a compact
+// cprime's <regex>: a backtracking ECMAScript-pattern engine over a compact
 // arena of pattern nodes.  It covers literals, escapes, classes, groups,
 // alternation, greedy quantifiers and the match/search flags the runtime uses.
-#ifndef PMINI_REGEX
-#define PMINI_REGEX
+#ifndef CPRIME_REGEX
+#define CPRIME_REGEX
 
 #include <cstddef>
 #include <stdexcept>

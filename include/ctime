@@ -1,8 +1,8 @@
-// pmini's shipped <ctime> - the C time declarations the C++ spelling names in
+// cprime's shipped <ctime> - the C time declarations the C++ spelling names in
 // `namespace std` and the C spelling at global scope.  The functions are the
 // CRT's imports, so nothing is added to the link set.
-#ifndef PMINI_CTIME
-#define PMINI_CTIME
+#ifndef CPRIME_CTIME
+#define CPRIME_CTIME
 
 #include <cstddef>
 

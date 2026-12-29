@@ -35,7 +35,7 @@ struct Text {
 };
 
 // (7) a class with a converting constructor from an arithmetic value, and a
-// *namespace-scope* object of it: the construction runs from `__pmini_init`
+// *namespace-scope* object of it: the construction runs from `__cprime_init`
 // before `main` (the constant path cannot build it).
 struct Num {
   int doubled;

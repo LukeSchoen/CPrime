@@ -25,11 +25,11 @@
 
 typedef float __m128 __attribute__((vector_size(16)));
 typedef double __m128d __attribute__((vector_size(16)));
-// pmini does not yet model GNU vector_size operations.  A 128-bit integer
+// cprime does not yet model GNU vector_size operations.  A 128-bit integer
 // vector still has to occupy and align as sixteen bytes: typedef'ing it as a
 // plain long long made every scalar intrinsic read and write twice its object
 // size, corrupting adjacent locals while decoding images.
-#if defined(__PMINI__)
+#if defined(__CPRIME__)
 typedef struct __cpc_m128i { long long lo; long long hi; } __m128i
     __attribute__((aligned(16)));
 #else
@@ -64,8 +64,8 @@ typedef unsigned __cpc_v16ui __attribute__((vector_size(64)));
 // The disabled kernels below predate vector shifts, but this constructor only
 // needs two 64-bit lanes.  Windows libraries name it without including an
 // intrinsic header themselves, so it stays available as a small value builder.
-#if defined(__PMINI__)
-// pmini lowers these intrinsics directly to SSE2 at the call site.  Keeping
+#if defined(__CPRIME__)
+// cprime lowers these intrinsics directly to SSE2 at the call site.  Keeping
 // no fallback bodies here avoids parsing and emitting them in every unit that
 // includes stb_image.  Unresolved calls reach the emitter as intrinsic names.
 #else

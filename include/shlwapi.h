@@ -1,5 +1,5 @@
-#ifndef PMINI_SHLWAPI_H
-#define PMINI_SHLWAPI_H
+#ifndef CPRIME_SHLWAPI_H
+#define CPRIME_SHLWAPI_H
 
 #include <windows.h>
 

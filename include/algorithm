@@ -1,8 +1,8 @@
 // <algorithm> - the core non-modifying, mutating and min/max operations real
 // code reaches for first.  Written from scratch; the set grows until the whole
 // header does.
-#ifndef PMINI_ALGORITHM
-#define PMINI_ALGORITHM
+#ifndef CPRIME_ALGORITHM
+#define CPRIME_ALGORITHM
 
 #include <iterator>
 #include <utility>

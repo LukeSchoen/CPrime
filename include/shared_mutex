@@ -1,9 +1,9 @@
-// pmini's shipped <shared_mutex> - kernel32's slim reader/writer lock in its
+// cprime's shipped <shared_mutex> - kernel32's slim reader/writer lock in its
 // shared and exclusive modes, so the link set stays `-nostdlib -lkernel32`.  The
 // lock itself is the same single pointer `<mutex>` uses; only the acquire and
 // release calls differ.
-#ifndef PMINI_SHARED_MUTEX
-#define PMINI_SHARED_MUTEX
+#ifndef CPRIME_SHARED_MUTEX
+#define CPRIME_SHARED_MUTEX
 
 #include <cstddef>
 #include <cstdint>

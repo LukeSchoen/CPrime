@@ -1,17 +1,17 @@
-// pmini - the runtime-code-generation library.
+// cprime - the runtime-code-generation library.
 //
-// A host program hands pmini a translation unit as a *string*, has it compiled
+// A host program hands cprime a translation unit as a *string*, has it compiled
 // and linked into the host's own address space, and calls the result through an
 // ordinary function pointer.  That is the one thing an executable compiler
-// cannot do for itself, and it is the whole of what `libpmini.dll` is for.
-// `sdk/pmini.h` is the header a host includes and `sdk/pminirun.c` is a host
+// cannot do for itself, and it is the whole of what `libcprime.dll` is for.
+// `sdk/cprime.h` is the header a host includes and `sdk/cprimerun.c` is a host
 // that does exactly this in twenty lines.
 //
 // The library is not a second compiler.  The front end, the object model, the
 // import resolution and the encoder are the same code the command-line compiler
 // runs - this file is a driver that stops one step earlier and puts the image
 // somewhere else.  `pm_obj_write_exe` lays the sections out in a *file* and lets
-// the operating system's loader place them; `pmini_link_image` below lays the
+// the operating system's loader place them; `cprime_link_image` below lays the
 // same sections out at an address `VirtualAlloc` hands back, applies the
 // relocations against that address, and writes the resolved addresses of the
 // imported functions into an import address table that lives inside the image.
@@ -19,14 +19,14 @@
 // caller's process, and the call is an ordinary indirect call.
 //
 // One source per state.  A state owns one arena and one module - the arena is a
-// bump allocator over the unit - so a second `pmini_compile_string` on the same
+// bump allocator over the unit - so a second `cprime_compile_string` on the same
 // state is refused rather than silently sharing the first one's tables.
 
 // --- the state -------------------------------------------------------------
 
-struct PminiExt { cstr name; void* addr; };
+struct CprimeExt { cstr name; void* addr; };
 
-struct PminiState {
+struct CprimeState {
   PmArena  arena;
   PmComp*  c;
   PmObj*   obj;
@@ -53,11 +53,11 @@ struct PminiState {
   char     lib_store[8][64];
   cstr     libs[8];
   u32      n_libs;
-  PminiExt ext[16];
+  CprimeExt ext[16];
   u32      n_ext;
 };
 
-static void pmini_err(PminiState* s, cstr msg) {
+static void cprime_err(CprimeState* s, cstr msg) {
   u64 i = 0;
   for (; msg && msg[i] && i + 1 < sizeof(s->err); i++) s->err[i] = msg[i];
   s->err[i] = 0;
@@ -65,7 +65,7 @@ static void pmini_err(PminiState* s, cstr msg) {
   if (s->err_fn) s->err_fn(s->err_opaque, s->err);
 }
 
-static void pmini_str_into(char* dst, u64 cap, cstr src) {
+static void cprime_str_into(char* dst, u64 cap, cstr src) {
   u64 i = 0;
   while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
   dst[i] = 0;
@@ -77,7 +77,7 @@ static void pmini_str_into(char* dst, u64 cap, cstr src) {
 // resolve every import against the libraries already loaded in this process, and
 // apply the relocations against that address.  This is the mechanism the whole
 // library rests on; everything above it is a caller.
-static int pmini_link_image(PmLink* k, cstr* libs, u32 nlibs, u8** out_mem,
+static int cprime_link_image(PmLink* k, cstr* libs, u32 nlibs, u8** out_mem,
                             u64* out_size, u32* sec_vaddr, cstr* err) {
   PmObj* o = k->obj;
   *err = 0;
@@ -215,7 +215,7 @@ static int pmini_link_image(PmLink* k, cstr* libs, u32 nlibs, u8** out_mem,
 
 // The address of a symbol in the linked image, or 0.  Lookup only: asking for a
 // name the module never heard of must not add it to the module's table.
-static u64 pmini_find_addr(PminiState* s, cstr name) {
+static u64 cprime_find_addr(CprimeState* s, cstr name) {
   if (!s->obj || !s->linked || !name) return 0;
   for (u32 i = 0; i < s->obj->nsyms; i++) {
     PmOutSym* y = s->obj->syms[i];
@@ -232,49 +232,49 @@ static u64 pmini_find_addr(PminiState* s, cstr name) {
 
 PM_EXTERN_C_BEGIN
 
-PminiState* pmini_new(void) {
-  PminiState* s = (PminiState*)VirtualAlloc(0, sizeof(PminiState),
+CprimeState* cprime_new(void) {
+  CprimeState* s = (CprimeState*)VirtualAlloc(0, sizeof(CprimeState),
                                             PM_MEM_COMMIT | PM_MEM_RESERVE,
                                             PM_PAGE_READWRITE);
   if (!s) return 0;
   u8* z = (u8*)s;
-  for (u64 i = 0; i < sizeof(PminiState); i++) z[i] = 0;
+  for (u64 i = 0; i < sizeof(CprimeState); i++) z[i] = 0;
   return s;
 }
 
-void pmini_delete(PminiState* s) {
+void cprime_delete(CprimeState* s) {
   if (!s) return;
   if (s->image) VirtualFree(s->image, 0, PM_MEM_RELEASE);
   VirtualFree(s, 0, PM_MEM_RELEASE);
 }
 
-const char* pmini_error(PminiState* s) { return s ? s->err : "no state"; }
+const char* cprime_error(CprimeState* s) { return s ? s->err : "no state"; }
 
-void pmini_set_error_func(PminiState* s, void* opaque,
+void cprime_set_error_func(CprimeState* s, void* opaque,
                           void (*fn)(void*, const char*)) {
   if (!s) return;
   s->err_opaque = opaque;
   s->err_fn = fn;
 }
 
-int pmini_add_include_path(PminiState* s, const char* path) {
+int cprime_add_include_path(CprimeState* s, const char* path) {
   if (!s || !path || s->n_inc >= 16) return 0;
-  pmini_str_into(s->inc_store[s->n_inc], sizeof(s->inc_store[0]), path);
+  cprime_str_into(s->inc_store[s->n_inc], sizeof(s->inc_store[0]), path);
   s->inc[s->n_inc] = s->inc_store[s->n_inc];
   s->n_inc++;
   return 1;
 }
 
-void pmini_define_symbol(PminiState* s, const char* name, const char* value) {
+void cprime_define_symbol(CprimeState* s, const char* name, const char* value) {
   if (!s || !name || s->n_def >= 32) return;
   char* b = s->def_store[s->n_def];
-  pmini_str_into(b, sizeof(s->def_store[0]), name);
+  cprime_str_into(b, sizeof(s->def_store[0]), name);
   if (value && value[0]) {
     u64 n = pm_len(b);
     if (n + 1 < sizeof(s->def_store[0])) { b[n] = '='; b[n + 1] = 0; }
     char* v = b + pm_len(b);
     u64 room = sizeof(s->def_store[0]) - pm_len(b);
-    pmini_str_into(v, room, value);
+    cprime_str_into(v, room, value);
   }
   s->defs[s->n_def] = b;
   s->n_def++;
@@ -282,7 +282,7 @@ void pmini_define_symbol(PminiState* s, const char* name, const char* value) {
 
 // A symbol the compiled code may call *back into the host* through: the address
 // is the host's, and the link writes it where the code reaches for it.
-int pmini_add_symbol(PminiState* s, const char* name, const void* addr) {
+int cprime_add_symbol(CprimeState* s, const char* name, const void* addr) {
   if (!s || !name || s->n_ext >= 16) return 0;
   s->ext[s->n_ext].name = name;
   s->ext[s->n_ext].addr = (void*)addr;
@@ -290,27 +290,27 @@ int pmini_add_symbol(PminiState* s, const char* name, const void* addr) {
   return 1;
 }
 
-int pmini_add_library(PminiState* s, const char* lib) {
+int cprime_add_library(CprimeState* s, const char* lib) {
   if (!s || !lib || s->n_libs >= 8) return 0;
-  pmini_str_into(s->lib_store[s->n_libs], sizeof(s->lib_store[0]), lib);
+  cprime_str_into(s->lib_store[s->n_libs], sizeof(s->lib_store[0]), lib);
   s->libs[s->n_libs] = s->lib_store[s->n_libs];
   s->n_libs++;
   return 1;
 }
 
-static int pmini_compile(PminiState* s, const char* src, cstr name) {
+static int cprime_compile(CprimeState* s, const char* src, cstr name) {
   if (!s || !src) return 0;
   s->err[0] = 0;
-  if (s->compiled) { pmini_err(s, "one source per state"); return 0; }
+  if (s->compiled) { cprime_err(s, "one source per state"); return 0; }
 
   pm_arena_init(&s->arena, 64 * 1024);
-  if (pm_arena_full(&s->arena)) { pmini_err(s, "the arena could not be allocated"); return 0; }
+  if (pm_arena_full(&s->arena)) { cprime_err(s, "the arena could not be allocated"); return 0; }
   s->pp = (Pp*)pm_alloc0(&s->arena, sizeof(Pp), 8);
   s->c = (PmComp*)pm_alloc0(&s->arena, sizeof(PmComp), 8);
   s->obj = (PmObj*)pm_alloc0(&s->arena, sizeof(PmObj), 8);
   s->p = (PmP*)pm_alloc0(&s->arena, sizeof(PmP), 8);
   if (!s->pp || !s->c || !s->obj || !s->p) {
-    pmini_err(s, "the compiler could not start");
+    cprime_err(s, "the compiler could not start");
     return 0;
   }
 
@@ -342,7 +342,7 @@ static int pmini_compile(PminiState* s, const char* src, cstr name) {
   s->pp->given = (const u8*)src;
   s->pp->given_len = pm_len(src);
   s->pp->given_name = name;
-  if (!pp_run(s->pp, name)) { pmini_err(s, s->pp->err.msg); return 0; }
+  if (!pp_run(s->pp, name)) { cprime_err(s, s->pp->err.msg); return 0; }
 
   pm_type_init(s->c);
   s->c->arena = &s->arena;
@@ -353,13 +353,13 @@ static int pmini_compile(PminiState* s, const char* src, cstr name) {
   s->p->scope = &s->p->file_scope;
   pm_parse_unit(s->p);
   if (s->p->failed) {
-    pmini_err(s, s->p->err_msg ? s->p->err_msg : "the source could not be compiled");
+    cprime_err(s, s->p->err_msg ? s->p->err_msg : "the source could not be compiled");
     return 0;
   }
   pm_emit_runtime(s->p);
   pm_emit_startup(s->p);
   if (s->p->failed) {
-    pmini_err(s, s->p->err_msg ? s->p->err_msg : "the module could not be emitted");
+    cprime_err(s, s->p->err_msg ? s->p->err_msg : "the module could not be emitted");
     return 0;
   }
   // The host's own symbols: a name the code declares and calls, answered with
@@ -376,25 +376,25 @@ static int pmini_compile(PminiState* s, const char* src, cstr name) {
   return 1;
 }
 
-int pmini_compile_string(PminiState* s, const char* src) {
-  return pmini_compile(s, src, "<string>");
+int cprime_compile_string(CprimeState* s, const char* src) {
+  return cprime_compile(s, src, "<string>");
 }
 
-int pmini_compile_string_file(PminiState* s, const char* src, const char* name) {
-  return pmini_compile(s, src, name ? name : "<string>");
+int cprime_compile_string_file(CprimeState* s, const char* src, const char* name) {
+  return cprime_compile(s, src, name ? name : "<string>");
 }
 
-int pmini_relocate(PminiState* s) {
+int cprime_relocate(CprimeState* s) {
   if (!s) return 0;
-  if (!s->compiled) { pmini_err(s, "nothing has been compiled"); return 0; }
+  if (!s->compiled) { cprime_err(s, "nothing has been compiled"); return 0; }
   if (s->linked) return 1;
   PmLink k;
   pm_link_init(&k, s->obj, &s->arena);
   cstr e = 0;
   u8* mem = 0;
   u64 size = 0;
-  if (!pmini_link_image(&k, s->libs, s->n_libs, &mem, &size, s->sec_vaddr, &e)) {
-    pmini_err(s, e ? e : "the module could not be linked");
+  if (!cprime_link_image(&k, s->libs, s->n_libs, &mem, &size, s->sec_vaddr, &e)) {
+    cprime_err(s, e ? e : "the module could not be linked");
     return 0;
   }
   s->image = mem;
@@ -404,20 +404,20 @@ int pmini_relocate(PminiState* s) {
   return 1;
 }
 
-void* pmini_get_symbol(PminiState* s, const char* name) {
-  u64 a = pmini_find_addr(s, name);
+void* cprime_get_symbol(CprimeState* s, const char* name) {
+  u64 a = cprime_find_addr(s, name);
   return (void*)a;
 }
 
-int pmini_output_file(PminiState* s, const char* path) {
+int cprime_output_file(CprimeState* s, const char* path) {
   if (!s || !path) return 0;
-  if (!s->compiled) { pmini_err(s, "nothing has been compiled"); return 0; }
-  if (s->linked) { pmini_err(s, "this state has already been relocated"); return 0; }
+  if (!s->compiled) { cprime_err(s, "nothing has been compiled"); return 0; }
+  if (s->linked) { cprime_err(s, "this state has already been relocated"); return 0; }
   PmLink k;
   pm_link_init(&k, s->obj, &s->arena);
   cstr e = 0;
   if (!pm_obj_write_exe(&k, path, s->libs, s->n_libs, "_start", &e)) {
-    pmini_err(s, e ? e : "the image could not be written");
+    cprime_err(s, e ? e : "the image could not be written");
     return 0;
   }
   return 1;

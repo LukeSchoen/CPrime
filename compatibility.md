@@ -1,4 +1,4 @@
-# pmini C++17 compatibility
+# cprime C++17 compatibility
 
 The target is the C++17 language and standard-library surface accepted by
 CPrime. Built features have a compiler mechanism, a corpus fence, and a gate.
@@ -113,7 +113,7 @@ rows and kernel32-incompatible platform-link rows are classified explicitly.
 ## Current CL replacement probe
 
 The 171-row CL Release x64 manifest now compiles 171/171 translation units
-directly through pmini with zero failures and zero crashes. The 17 failures
+directly through cprime with zero failures and zero crashes. The 17 failures
 that remained after the earlier probe were closed through general language,
 template, evaluator, linkage, and shipped-header mechanisms.
 The current CodeClip-selected Release x64 graph (70 translation units) also

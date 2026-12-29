@@ -1,4 +1,4 @@
-// pmini - the loop.
+// cprime - the loop.
 //
 // pm_stmt() is the one very fast function: every construct in the language
 // flows through it, and it decides - on one switch over the token kind - whether

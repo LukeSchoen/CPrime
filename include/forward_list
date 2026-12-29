@@ -1,6 +1,6 @@
 // <forward_list> - a singly-linked list: push_front, front, iteration, size.
-#ifndef PMINI_FORWARD_LIST
-#define PMINI_FORWARD_LIST
+#ifndef CPRIME_FORWARD_LIST
+#define CPRIME_FORWARD_LIST
 
 #include <cstddef>
 #include <initializer_list>

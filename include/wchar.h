@@ -1,6 +1,6 @@
 // <wchar.h> - the C spelling of <cwchar>'s names.
-#ifndef PMINI_WCHAR_H
-#define PMINI_WCHAR_H
+#ifndef CPRIME_WCHAR_H
+#define CPRIME_WCHAR_H
 #include <cwchar>
 using std::wint_t;
 using std::mbstate_t;

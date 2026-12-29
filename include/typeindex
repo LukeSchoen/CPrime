@@ -1,8 +1,8 @@
 // <typeindex> - `type_index` names a `type_info` so it can be a container key:
 // equality and hashing are the `type_info` identity, which is what makes two
 // `typeid(int)`s the same key.
-#ifndef PMINI_TYPEINDEX
-#define PMINI_TYPEINDEX
+#ifndef CPRIME_TYPEINDEX
+#define CPRIME_TYPEINDEX
 
 #include <cstddef>
 #include <typeinfo>

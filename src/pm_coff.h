@@ -1,4 +1,4 @@
-// pmini - reading the object containers build-project passes to the compiler.
+// cprime - reading the object containers build-project passes to the compiler.
 //
 // The compiler writes one normalized module.  This file turns native x64 COFF
 // objects, COFF archives, and short import objects into that same module, so
@@ -109,7 +109,7 @@ static PmOutSym* pm_coff_global(PmObj* o, cstr name) {
 static PmOutSym* pm_coff_defined(PmCoffLoad* l, cstr name, u32 storage,
                                  u32 section, u64 off, u8 is_func) {
   PmObj* o = l->obj;
-  int special = pm_eq(name, "__pmini_init") || pm_eq(name, "__pmini_fini");
+  int special = pm_eq(name, "__cprime_init") || pm_eq(name, "__cprime_fini");
   PmOutSym* s = 0;
   // COFF STATIC (3) and LABEL (6) symbols are local to their object.  MSVC
   // emits switch jump-table targets as `$LN...` LABEL symbols, so letting
@@ -430,9 +430,9 @@ static PmArchiveEntry* pm_archive_lookup(PmObj* o, cstr name) {
   return 0;
 }
 
-// Conservative translation of a simple MSVC C++ function symbol to pmini's
+// Conservative translation of a simple MSVC C++ function symbol to cprime's
 // assembler spelling.  MSVC writes member names innermost-first
-// (`?QueryData@CVImage@@...`), while pmini writes the class path
+// (`?QueryData@CVImage@@...`), while cprime writes the class path
 // (`CVImage$QueryData`).  Templates, operators other than ctor/dtor, and data
 // symbols are deliberately left alone; callers require a unique decorated
 // definition for the mapped spelling.
@@ -748,9 +748,9 @@ static int pm_default_lib_path(PmLink* k, cstr name, char* out, u64 cap) {
 }
 
 // Native MSVC objects compiled with /MT carry `/DEFAULTLIB:LIBCMT` and
-// friends.  Pulling the static CRT into an image that already uses pmini's
+// friends.  Pulling the static CRT into an image that already uses cprime's
 // own entry point drags in a second runtime and its startup graph.  Resolve
-// ordinary C/C++ imports through the DLL fallback instead, exactly as pmini
+// ordinary C/C++ imports through the DLL fallback instead, exactly as cprime
 // objects do.
 static int pm_skip_static_crt_lib(cstr name) {
   if (!name) return 0;
@@ -770,7 +770,7 @@ static int pm_skip_static_crt_lib(cstr name) {
 }
 
 // Read /DEFAULTLIB directives from the accumulated `.drectve` sections.
-// External MSVC objects and pmini's own compiled objects use the same form.
+// External MSVC objects and cprime's own compiled objects use the same form.
 static int pm_link_read_directives(PmLink* k, u64* seen, int* loaded_lib, cstr* err_out) {
   PmObj* o = k->obj;
   PmBuf* d = &o->sec[PM_SEC_DRECTVE];
@@ -1048,7 +1048,7 @@ static void pm_link_call(PmObj* o, PmOutSym* target) {
 // was absent from the symbol table when `_start` was built and never ran.
 static void pm_link_emit_global_wrappers(PmObj* o) {
   PmBuf* b = &o->sec[PM_SEC_TEXT];
-  PmOutSym* init = pm_obj_sym(o, "__pmini_init_all");
+  PmOutSym* init = pm_obj_sym(o, "__cprime_init_all");
   u64 pad = (b->n + 15) & ~15ull;
   while (b->n < pad) pm_emit_byte(b, 0x90);
   init->section = PM_SEC_TEXT;
@@ -1062,7 +1062,7 @@ static void pm_link_emit_global_wrappers(PmObj* o) {
   u32 nsyms = o->nsyms;
   for (u32 i = 0; i < nsyms; i++) {
     PmOutSym* s = o->syms[i];
-    if (s->defined && pm_name_starts(s->name, "__pmini_init$"))
+    if (s->defined && pm_name_starts(s->name, "__cprime_init$"))
       pm_link_call(o, s);
   }
   pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
@@ -1070,7 +1070,7 @@ static void pm_link_emit_global_wrappers(PmObj* o) {
   pm_emit_byte(b, 0xC3);
   init->size = (u32)(b->n - start);
 
-  PmOutSym* fini = pm_obj_sym(o, "__pmini_fini_all");
+  PmOutSym* fini = pm_obj_sym(o, "__cprime_fini_all");
   pad = (b->n + 15) & ~15ull;
   while (b->n < pad) pm_emit_byte(b, 0x90);
   fini->section = PM_SEC_TEXT;
@@ -1083,7 +1083,7 @@ static void pm_link_emit_global_wrappers(PmObj* o) {
   pm_emit_byte(b, 0x28);
   for (u32 i = o->nsyms; i-- > 0; ) {
     PmOutSym* s = o->syms[i];
-    if (s->defined && pm_name_starts(s->name, "__pmini_fini$"))
+    if (s->defined && pm_name_starts(s->name, "__cprime_fini$"))
       pm_link_call(o, s);
   }
   pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x83); pm_emit_byte(b, 0xC4);
@@ -1132,12 +1132,12 @@ static int pm_link_make_startup(PmObj* o, cstr requested_entry, cstr* err_out) {
   pm_emit_byte(b, 0x48); pm_emit_byte(b, 0x8D); pm_emit_byte(b, 0x54);
   pm_emit_byte(b, 0x24); pm_emit_byte(b, 0x20);               // rdx = argv
 
-  PmOutSym* init_all = pm_obj_sym(o, "__pmini_init_all");
+  PmOutSym* init_all = pm_obj_sym(o, "__cprime_init_all");
   pm_link_call(o, init_all);
   pm_link_call(o, main_sym);
   pm_emit_byte(b, 0x89); pm_emit_byte(b, 0x44); pm_emit_byte(b, 0x24);
   pm_emit_byte(b, 0x30);                                      // save main result
-  PmOutSym* fini_all = pm_obj_sym(o, "__pmini_fini_all");
+  PmOutSym* fini_all = pm_obj_sym(o, "__cprime_fini_all");
   pm_link_call(o, fini_all);
   pm_emit_byte(b, 0x8B); pm_emit_byte(b, 0x44); pm_emit_byte(b, 0x24);
   pm_emit_byte(b, 0x30);                                      // eax = main result

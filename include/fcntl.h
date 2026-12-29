@@ -1,6 +1,6 @@
-// pmini's shipped <fcntl.h> - Microsoft CRT open flags.
-#ifndef PMINI_FCNTL_H
-#define PMINI_FCNTL_H
+// cprime's shipped <fcntl.h> - Microsoft CRT open flags.
+#ifndef CPRIME_FCNTL_H
+#define CPRIME_FCNTL_H
 
 #include <io.h>
 

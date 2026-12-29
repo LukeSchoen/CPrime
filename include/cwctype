@@ -1,8 +1,8 @@
 // <cwctype> - the wide-character classifications the C library publishes.  The
 // answers are the ASCII ranges, which is what the corpus exercises and what a
 // `wchar_t` code point below 128 means on this target.
-#ifndef PMINI_CWCTYPE
-#define PMINI_CWCTYPE
+#ifndef CPRIME_CWCTYPE
+#define CPRIME_CWCTYPE
 
 namespace std {
 typedef unsigned int wint_t;

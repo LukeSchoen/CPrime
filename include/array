@@ -1,8 +1,8 @@
 // <array> - a fixed-size container built from the two template mechanisms a
 // non-type parameter and a member template with a dependent type: `array<T, N>`
 // holds `T elems[N]` and its size is the value parameter `N`.
-#ifndef PMINI_ARRAY
-#define PMINI_ARRAY
+#ifndef CPRIME_ARRAY
+#define CPRIME_ARRAY
 
 #include <cstddef>
 #include <stdexcept>

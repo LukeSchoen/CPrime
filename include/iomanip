@@ -1,4 +1,4 @@
-// pmini's shipped <iomanip> - the manipulators that carry a value, written from
+// cprime's shipped <iomanip> - the manipulators that carry a value, written from
 // scratch.  The flag-only ones (`hex`, `boolalpha`, `left`, ...) live in
 // `<ios>`; these return a `_pm_value` the stream applies through the same `<<`
 // overload, which is the standard's `_Setw`-style mechanism with the type

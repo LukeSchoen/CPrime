@@ -1,6 +1,6 @@
-# pmini
+# cprime
 
-`pmini` is a from-scratch C++17 compiler written in C99 for Windows x64. It is
+`cprime` is a from-scratch C++17 compiler written in C99 for Windows x64. It is
 built as one translation unit with no IR, borrowed compiler source, or host
 runtime. The target is the C++17 language and library CPrime accepts, with faster
 compilation and a self-host fixpoint.
@@ -38,7 +38,7 @@ project history.
 Run from this directory:
 
 ```text
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\cprime.exe src\pm.c
 ..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 

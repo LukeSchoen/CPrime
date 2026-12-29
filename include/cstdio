@@ -1,4 +1,4 @@
-// pmini's shipped <cstdio> - thin declarations only, written from scratch.
+// cprime's shipped <cstdio> - thin declarations only, written from scratch.
 #ifndef PM_CSTDIO
 #define PM_CSTDIO
 
@@ -8,7 +8,7 @@
 // global scope as the C headers do - both name the same imported function.
 #ifdef __cplusplus
 namespace std {
-// A C stream, as the C headers name it.  pmini's declarations below take `void*`
+// A C stream, as the C headers name it.  cprime's declarations below take `void*`
 // in place of `FILE*`, so this is a `void` typedef: `FILE*` and `void*` are the
 // same pointer, and a stream handed to `std::ostream`/`std::istream` needs no
 // conversion at all.

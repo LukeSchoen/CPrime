@@ -1,4 +1,4 @@
-# pmini architecture
+# cprime architecture
 
 A C++ compiler is both small and fast when the front end is wired straight to
 the back end and complexity is expressed as case tables.
@@ -6,7 +6,7 @@ the back end and complexity is expressed as case tables.
 The implementation is ISO C99 and builds as one freestanding translation unit
 against kernel32 alone. The target language remains C++17; host C99 and target
 C++17 are separate contracts, so the implementation language never narrows the
-programs pmini accepts.
+programs cprime accepts.
 
 ## 1. The one very fast function
 
@@ -43,7 +43,7 @@ The design constraints that fall out of this:
 There is no intermediate representation, and there is no pass list. The pieces
 an IR usually carries are carried directly:
 
-| an IR would hold | pmini holds instead |
+| an IR would hold | cprime holds instead |
 |---|---|
 | instructions to be selected | bytes, selected as they are parsed |
 | a symbol table for codegen | the same symbol table the parser uses |

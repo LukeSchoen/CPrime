@@ -1,8 +1,8 @@
 // <complex> - `complex<T>` with the arithmetic the corpus uses.  It is a
 // two-member template over the floating types, with the free operators written
 // as templates so `complex<double> * double` deduces like the standard's.
-#ifndef PMINI_COMPLEX
-#define PMINI_COMPLEX
+#ifndef CPRIME_COMPLEX
+#define CPRIME_COMPLEX
 
 namespace std {
 

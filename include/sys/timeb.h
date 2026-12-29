@@ -1,6 +1,6 @@
-// pmini's shipped <sys/timeb.h> - Microsoft CRT wall-clock milliseconds.
-#ifndef PMINI_SYS_TIMEB_H
-#define PMINI_SYS_TIMEB_H
+// cprime's shipped <sys/timeb.h> - Microsoft CRT wall-clock milliseconds.
+#ifndef CPRIME_SYS_TIMEB_H
+#define CPRIME_SYS_TIMEB_H
 
 typedef long long time_t;
 

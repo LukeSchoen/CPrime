@@ -1,6 +1,6 @@
 // Mimic CL's lean Win32 surface: it defines `_WINDOWS_` and supplies only the
 // wide directory record plus the wide find calls (and its FindFirstFileA
-// declaration uses WIN32_FIND_DATAW).  pmini's shipped dirent.h still needs the
+// declaration uses WIN32_FIND_DATAW).  cprime's shipped dirent.h still needs the
 // ANSI record and A-suffixed calls, and must resolve them to the real Win32
 // ABI rather than an implicit int member type.
 #define _WINDOWS_ 1

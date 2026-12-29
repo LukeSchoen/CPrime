@@ -1,5 +1,5 @@
-#ifndef PMINI_COMMDLG_H
-#define PMINI_COMMDLG_H
+#ifndef CPRIME_COMMDLG_H
+#define CPRIME_COMMDLG_H
 
 #include <windows.h>
 

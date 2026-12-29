@@ -1,17 +1,17 @@
-// pmini - the payload: a self-describing image that unpacks its own headers.
+// cprime - the payload: a self-describing image that unpacks its own headers.
 //
 // The compiler ships a small named header set (compatibility.md).  In the tree
-// those headers sit beside the image and the driver finds them; a pmini copied
+// those headers sit beside the image and the driver finds them; a cprime copied
 // anywhere else would need every include handed to it with -I.  CPrime closes
 // that gap by carrying its headers as a payload appended to cpc.exe and
 // unpacking them to %LOCALAPPDATA%\cpc\<version> on first use, and this is the
-// same mechanism for pmini:
+// same mechanism for cprime:
 //
-//   `pmini -pack <dir> -o <out.exe>` appends every file under <dir> - as a
+//   `cprime -pack <dir> -o <out.exe>` appends every file under <dir> - as a
 //   self-describing directory plus a fixed footer - to a copy of the running
 //   image.  The packed image needs nothing beside it.
 //
-//   A packed pmini unpacks its payload to %LOCALAPPDATA%\pmini\<version>\ on
+//   A packed cprime unpacks its payload to %LOCALAPPDATA%\cprime\<version>\ on
 //   first use and searches that directory for includes, so a program that
 //   includes any shipped header compiles with no -I at all.
 //   `-print-search-dirs` prints the layout, which is what it is for: the
@@ -37,8 +37,8 @@
 // `-pack include` unpacks to `<install>/include/...`, exactly where cpc puts
 // its own headers.
 //
-// There is no library payload because pmini needs none.  An import library is a
-// table of a DLL's exports, and pmini reads those from the DLL itself when it
+// There is no library payload because cprime needs none.  An import library is a
+// table of a DLL's exports, and cprime reads those from the DLL itself when it
 // links `-l<name>` (pm_obj.h), so `-pack` has nothing of that kind to carry.
 
 static const char PM_VERSION_STR[] = "0.1";
@@ -250,7 +250,7 @@ static int pm_pack_self(cstr dir, cstr out) {
 
   if (ok) {
     handle o = GetStdHandle(PM_STD_OUT);
-    pm_ws(o, "pmini: packed ");
+    pm_ws(o, "cprime: packed ");
     pm_write_u64(o, l.n);
     pm_ws(o, " files, ");
     pm_write_u64(o, files_len);
@@ -274,14 +274,14 @@ static void pm_hex64(char* out, u64 v) {
   out[16] = 0;
 }
 
-// The install root: `%LOCALAPPDATA%\pmini\<version>`, or the temp directory
-// when there is no profile to write to.  `%PMINI_HOME%`, when it is set, is the
+// The install root: `%LOCALAPPDATA%\cprime\<version>`, or the temp directory
+// when there is no profile to write to.  `%CPRIME_HOME%`, when it is set, is the
 // whole root - which is how a gate owns its install and how a machine puts the
 // unpack somewhere it chose.  One place decides, so the unpack and
 // `-print-search-dirs` can never disagree.
 static void pm_install_root(char* out, u64 cap) {
   static char base[1024];
-  u32 n = GetEnvironmentVariableA("PMINI_HOME", base, sizeof(base));
+  u32 n = GetEnvironmentVariableA("CPRIME_HOME", base, sizeof(base));
   if (n && n < sizeof(base)) {
     u64 k = 0;
     while (base[k] && k + 1 < cap) { out[k] = base[k]; k++; }
@@ -299,7 +299,7 @@ static void pm_install_root(char* out, u64 cap) {
   }
   char leaf[64];
   u64 k = 0;
-  cstr pre = "pmini/";
+  cstr pre = "cprime/";
   for (u64 i = 0; pre[i] && k + 1 < sizeof(leaf); i++) leaf[k++] = pre[i];
   for (u64 i = 0; PM_VERSION_STR[i] && k + 1 < sizeof(leaf); i++) leaf[k++] = PM_VERSION_STR[i];
   leaf[k] = 0;
@@ -481,7 +481,7 @@ static void pm_print_search_dirs(void) {
   static char root[1024];
   static char inc[1024];
 
-  pm_ws(o, "pmini "); pm_ws(o, PM_VERSION_STR); pm_ws(o, "\r\n");
+  pm_ws(o, "cprime "); pm_ws(o, PM_VERSION_STR); pm_ws(o, "\r\n");
   pm_install_root(root, sizeof(root));
   pm_ws(o, "install: "); pm_ws(o, root); pm_ws(o, "\r\n");
   pm_ws(o, "include:\r\n");

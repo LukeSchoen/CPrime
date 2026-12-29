@@ -1,4 +1,4 @@
-// pmini - the gate runner.
+// cprime - the gate runner.
 //
 // A gate is a command with a pass condition (gates.md), so this is the command:
 // it builds the compiler, runs it, counts the size budget, calibrates the rig,
@@ -8,7 +8,7 @@
 // It shares the compiler's operating-system surface (src/pm_os.h) because that
 // surface is first-party code, not a library.
 //
-// Usage, from the pmini directory:
+// Usage, from the cprime directory:
 //   tools/run.exe -Gate build      G0.1, G0.2, G0.3
 //   tools/run.exe -Calibrate       G0.4
 //   tools/run.exe -CountLines      the src/** line budget
@@ -148,7 +148,7 @@ static void pm_proc_free(PmProc* p) {
   p->out = 0;
 }
 
-// Runs a command line with the pmini directory as the working directory and
+// Runs a command line with the cprime directory as the working directory and
 // captures stdout and stderr together.  Nothing is inherited except the pipe the
 // child writes to, so a run leaves nothing behind.  `timeout_ms` of 0 waits
 // forever; otherwise the child is killed at the deadline and `*hung` is set.
@@ -261,7 +261,7 @@ enum { PM_SPAWN_TIMEOUT = 0x7FFFFFF0u };   // a killed child's exit code
 
 // `timeout_ms` of 0 waits forever; otherwise the child is killed at the deadline
 // and `p->exit` is the sentinel below, which every caller already treats as
-// failure.  The G8.3 census needs this: CPrime ships a stress test pmini answers
+// failure.  The G8.3 census needs this: CPrime ships a stress test cprime answers
 // in 145 ms once and does not answer at all another time, and a census may not
 // hang on one input.
 static int pm_spawn_silent(cstr cmd, PmProc* p, u32 timeout_ms) {
@@ -356,7 +356,7 @@ static u32 pm_count_sources(cstr cmd) {
 // --- G0.1, G0.2, G0.3: the build gate --------------------------------------
 
 // The recorded command with its output path replaced.  The build gate builds two
-// *distinct* files: it used to build both to `build/pmini.exe` and then digest
+// *distinct* files: it used to build both to `build/cprime.exe` and then digest
 // that one file, so a failed second build left the first build's bytes in place
 // and the gate printed `byte-identical: yes` beside `build 2: exit 1` - the
 // comparison was against itself.  (Measured: five consecutive `-Gate core` runs
@@ -397,14 +397,14 @@ static int gate_build() {
   // Two *distinct* outputs, each digested from the file that build wrote - the
   // whole point of the fix above.
   static char cmd1[2048], cmd2[2048];
-  pm_cmd_out(cmd, "build/pmini-1.exe", cmd1, sizeof(cmd1));
-  pm_cmd_out(cmd, "build/pmini-2.exe", cmd2, sizeof(cmd2));
+  pm_cmd_out(cmd, "build/cprime-1.exe", cmd1, sizeof(cmd1));
+  pm_cmd_out(cmd, "build/cprime-2.exe", cmd2, sizeof(cmd2));
   u64 size1 = 0, size2 = 0, d1 = 0, d2 = 0;
   PmProc p1;
   int ran1 = pm_spawn(cmd1, &p1);
   u32 exit1 = p1.exit;
   if (ran1) pm_proc_free(&p1);
-  int got1 = pm_digest_file("build/pmini-1.exe", &size1, &d1);
+  int got1 = pm_digest_file("build/cprime-1.exe", &size1, &d1);
 
   PmProc p2;
   int ran2 = pm_spawn(cmd2, &p2);
@@ -420,28 +420,28 @@ static int gate_build() {
     PmProc p2b;
     if (pm_spawn(cmd2, &p2b)) { exit2 = p2b.exit; ran2 = 1; pm_proc_free(&p2b); }
   }
-  int got2 = pm_digest_file("build/pmini-2.exe", &size2, &d2);
+  int got2 = pm_digest_file("build/cprime-2.exe", &size2, &d2);
 
-  // The artifact the other gates run is build/pmini.exe; installing it is a
+  // The artifact the other gates run is build/cprime.exe; installing it is a
   // *copy* of build 1, and it can fail when a child from an earlier gate still
   // holds the image (the host does not let a running image be overwritten).
   // That is reported by name rather than hidden: it is the flake's symptom.
-  int installed = CopyFileA("build/pmini-1.exe", "build/pmini.exe", 0) ? 1 : 0;
+  int installed = CopyFileA("build/cprime-1.exe", "build/cprime.exe", 0) ? 1 : 0;
   int held = 0;
   if (!installed) {
     // A second attempt after a short wait: the holder is a process that is
     // exiting, and the image is free a moment later.
     for (u32 k = 0; k < 40 && !installed; k++) {
       Sleep(50);
-      installed = CopyFileA("build/pmini-1.exe", "build/pmini.exe", 0) ? 1 : 0;
+      installed = CopyFileA("build/cprime-1.exe", "build/cprime.exe", 0) ? 1 : 0;
     }
     if (!installed) held = 1;
   }
 
   PmProc h;
-  int ran3 = pm_spawn("build/pmini-1.exe -h", &h);
+  int ran3 = pm_spawn("build/cprime-1.exe -h", &h);
   int has_usage = ran3 && h.exit == 0
-                  && pm_contains(h.out, h.out_len, "usage: pmini");
+                  && pm_contains(h.out, h.out_len, "usage: cprime");
   if (ran3) {
     pm_write_file("build/g0-usage.txt", h.out, h.out_len);
     pm_proc_free(&h);
@@ -474,16 +474,16 @@ static int gate_build() {
   text_str(&t, " bytes, fnv1a64 "); text_hex(&t, d2); text_str(&t, "\r\n");
   if (retried2) text_line(&t, "build 2: retried once - a child that outlived an earlier gate may have been holding the image");
   text_line(&t, identical ? "byte-identical: yes" : "byte-identical: NO");
-  text_line(&t, installed ? "artifact build/pmini.exe: installed from build 1"
-                          : "artifact build/pmini.exe: NOT installed - a child process may still hold the image");
+  text_line(&t, installed ? "artifact build/cprime.exe: installed from build 1"
+                          : "artifact build/cprime.exe: NOT installed - a child process may still hold the image");
   text_str(&t, "source inputs named by the command: ");
   text_u64(&t, sources); text_str(&t, "\r\n");
   text_line(&t, sources == 1 ? "one translation unit: yes"
                              : "one translation unit: NO");
   text_line(&t, names_c_source ? "C translation unit: src/pm.c"
                                : "C translation unit: NOT src/pm.c");
-  text_line(&t, has_usage ? "pmini -h: exit 0, usage text printed"
-                          : "pmini -h: FAILED");
+  text_line(&t, has_usage ? "cprime -h: exit 0, usage text printed"
+                          : "cprime -h: FAILED");
   text_line(&t, "usage captured in build/g0-usage.txt");
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
 
@@ -556,15 +556,15 @@ static int gate_calibrate() {
   // before the corpus exists.
   pm_write_file("build/empty.cpp", "", 0);
 
-  Timing help       = pm_time_command("build/pmini.exe -h", 15);
-  Timing empty      = pm_time_command("build/pmini.exe build/empty.cpp", 15);
+  Timing help       = pm_time_command("build/cprime.exe -h", 15);
+  Timing empty      = pm_time_command("build/cprime.exe build/empty.cpp", 15);
   // No -nostdinc here: cpc pre-includes its own header, and the preprocess
   // comparison is against cpc as it ships.
   Timing cpc_empty  = pm_time_command("../cprime_old/cpc.exe -E build/empty.cpp", 15);
   Timing cpc_verify = pm_time_command("../cprime_old/cpc.exe -v", 15);
   if (help.median_us < 0 || empty.median_us < 0
       || cpc_empty.median_us < 0 || cpc_verify.median_us < 0) {
-    pm_ws(o, "FAIL: a timed command could not be started (is pmini built?)\r\n");
+    pm_ws(o, "FAIL: a timed command could not be started (is cprime built?)\r\n");
     return 1;
   }
 
@@ -573,14 +573,14 @@ static int gate_calibrate() {
   Text t;
   text_init(&t, mem, 1 << 16);
 
-  text_line(&t, "# pmini rig baseline (G0.4)");
+  text_line(&t, "# cprime rig baseline (G0.4)");
   text_line(&t, "host-compiler: ../cprime_old/cpc.exe 0.9.28");
   text_line(&t, "method: repeated serial runs, one process at a time, median");
   text_line(&t, "command                              runs  median us   min us   exit");
 
   const cstr names[4] = {
-    "pmini -h",
-    "pmini build/empty.cpp",
+    "cprime -h",
+    "cprime build/empty.cpp",
     "cpc -E build/empty.cpp",
     "cpc -v"
   };
@@ -603,7 +603,7 @@ static int gate_calibrate() {
     text_str(&t, "\r\n");
   }
 
-  text_str(&t, "ratio: pmini empty / cpc empty = ");
+  text_str(&t, "ratio: cprime empty / cpc empty = ");
   text_u64(&t, cpc_empty.median_us > 0
                  ? (u64)((empty.median_us * 1000) / cpc_empty.median_us) : 0);
   text_str(&t, " / 1000\r\n");
@@ -722,14 +722,14 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
     pm_append(exe, sizeof(exe), ".exe");
 
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o ");
     pm_append(cmd, sizeof(cmd), exe);
     pm_append(cmd, sizeof(cmd), " ");
     pm_append(cmd, sizeof(cmd), c->path);
     PmProc build;
     if (!pm_spawn(cmd, &build)) {
       text_str(&t, "  "); text_str(&t, c->name);
-      text_line(&t, ": could not start pmini");
+      text_line(&t, ": could not start cprime");
       failed++;
       continue;
     }
@@ -737,7 +737,7 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
     int build_ok = (build_exit == 0);
     if (!build_ok) {
       text_str(&t, "  "); text_str(&t, c->name);
-      text_str(&t, ": pmini exited "); text_u64(&t, build_exit);
+      text_str(&t, ": cprime exited "); text_u64(&t, build_exit);
       text_str(&t, " (");
       for (u64 k = 0; k < build.out_len && k < 200; k++) {
         if (t.n + 1 < t.cap && build.out[k] != '\r' && build.out[k] != '\n') {
@@ -973,7 +973,7 @@ static int gate_asm(void) {
 
   int emitted = 0, assembled = 0, linked = 0, ran = 0, text_ok = 0;
   PmProc p;
-  if (pm_spawn("build/pmini.exe -S -o build/asm-roundtrip.s tests/asm/roundtrip.cpp", &p)) {
+  if (pm_spawn("build/cprime.exe -S -o build/asm-roundtrip.s tests/asm/roundtrip.cpp", &p)) {
     emitted = p.exit == 0 && pm_file_exists("build/asm-roundtrip.s");
     pm_proc_free(&p);
   }
@@ -990,14 +990,14 @@ static int gate_asm(void) {
                         : "-S contains labels and mnemonics: FAIL");
 
   if (emitted) {
-    if (pm_spawn("build/pmini.exe -c -o build/asm-roundtrip.obj build/asm-roundtrip.s", &p)) {
+    if (pm_spawn("build/cprime.exe -c -o build/asm-roundtrip.obj build/asm-roundtrip.s", &p)) {
       assembled = p.exit == 0 && pm_file_exists("build/asm-roundtrip.obj");
       pm_proc_free(&p);
     }
   }
   text_line(&t, assembled ? "mnemonic text -> object: yes" : "mnemonic text -> object: FAIL");
   if (assembled) {
-    if (pm_spawn("build/pmini.exe build/asm-roundtrip.obj -o build/asm-roundtrip.exe", &p)) {
+    if (pm_spawn("build/cprime.exe build/asm-roundtrip.obj -o build/asm-roundtrip.exe", &p)) {
       linked = p.exit == 0 && pm_file_exists("build/asm-roundtrip.exe");
       pm_proc_free(&p);
     }
@@ -1011,7 +1011,7 @@ static int gate_asm(void) {
   text_line(&t, ran ? "-S round trip ran: asm 37" : "-S round trip: FAIL");
 
   int shapes = 0;
-  if (pm_spawn("build/pmini.exe -S -o build/asm-shapes.s tests/asm/roundtrip_shapes.cpp", &p)) {
+  if (pm_spawn("build/cprime.exe -S -o build/asm-shapes.s tests/asm/roundtrip_shapes.cpp", &p)) {
     shapes = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1032,11 +1032,11 @@ static int gate_asm(void) {
     }
     shapes = shape_mnemonics;
   }
-  if (shapes && pm_spawn("build/pmini.exe -c -o build/asm-shapes.obj build/asm-shapes.s", &p)) {
+  if (shapes && pm_spawn("build/cprime.exe -c -o build/asm-shapes.obj build/asm-shapes.s", &p)) {
     shapes = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (shapes && pm_spawn("build/pmini.exe build/asm-shapes.obj -o build/asm-shapes.exe", &p)) {
+  if (shapes && pm_spawn("build/cprime.exe build/asm-shapes.obj -o build/asm-shapes.exe", &p)) {
     shapes = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1049,15 +1049,15 @@ static int gate_asm(void) {
                     : "-S wide emitter-shape round trip: FAIL");
 
   int bytes_direct = 0, bytes_exact = 0, bytes_asm = 0;
-  if (pm_spawn("build/pmini.exe -c -o build/asm-byte-direct.obj tests/asm/roundtrip.cpp", &p)) {
+  if (pm_spawn("build/cprime.exe -c -o build/asm-byte-direct.obj tests/asm/roundtrip.cpp", &p)) {
     bytes_direct = p.exit == 0 && pm_file_exists("build/asm-byte-direct.obj");
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe -Sbytes -o build/asm-bytes.s tests/asm/roundtrip.cpp", &p)) {
+  if (pm_spawn("build/cprime.exe -Sbytes -o build/asm-bytes.s tests/asm/roundtrip.cpp", &p)) {
     bytes_exact = p.exit == 0 && pm_file_exists("build/asm-bytes.s");
     pm_proc_free(&p);
   }
-  if (bytes_exact && pm_spawn("build/pmini.exe -c -o build/asm-bytes.obj build/asm-bytes.s", &p)) {
+  if (bytes_exact && pm_spawn("build/cprime.exe -c -o build/asm-bytes.obj build/asm-bytes.s", &p)) {
     bytes_asm = p.exit == 0 && pm_file_exists("build/asm-bytes.obj");
     pm_proc_free(&p);
   }
@@ -1067,7 +1067,7 @@ static int gate_asm(void) {
   text_line(&t, bytes_exact ? "-Sbytes section bytes: exact" : "-Sbytes section bytes: FAIL");
 
   int hand = 0, hand_exit = 0;
-  if (pm_spawn("build/pmini.exe tests/asm/hello.s -o build/asm-hello.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/hello.s -o build/asm-hello.exe", &p)) {
     hand = p.exit == 0 && pm_file_exists("build/asm-hello.exe");
     pm_proc_free(&p);
   }
@@ -1080,7 +1080,7 @@ static int gate_asm(void) {
                      : "mnemonic .s links and returns 42: FAIL");
 
   int features = 0, mixed = 0, macros = 0, inline_ok = 0, inline_rt = 0;
-  if (pm_spawn("build/pmini.exe tests/asm/features.s tests/asm/features_main.cpp -o build/asm-features.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/features.s tests/asm/features_main.cpp -o build/asm-features.exe", &p)) {
     features = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1091,7 +1091,7 @@ static int gate_asm(void) {
   text_line(&t, features ? "assembler directives, expressions, FP/MMX/SSE, prefixes: pass"
                          : "assembler directives, expressions, FP/MMX/SSE, prefixes: FAIL");
 
-  if (pm_spawn("build/pmini.exe tests/asm/mixed_main.cpp tests/asm/mixed_add.s -o build/asm-mixed.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/mixed_main.cpp tests/asm/mixed_add.s -o build/asm-mixed.exe", &p)) {
     mixed = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1102,7 +1102,7 @@ static int gate_asm(void) {
   text_line(&t, mixed ? "mixed C++/.s module link and run: yes"
                       : "mixed C++/.s module link and run: FAIL");
 
-  if (pm_spawn("build/pmini.exe tests/asm/macros_main.cpp tests/asm/macros.S -o build/asm-macros.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/macros_main.cpp tests/asm/macros.S -o build/asm-macros.exe", &p)) {
     macros = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1113,7 +1113,7 @@ static int gate_asm(void) {
   text_line(&t, macros ? ".S macros, conditionals, and include: yes"
                        : ".S macros, conditionals, and include: FAIL");
 
-  if (pm_spawn("build/pmini.exe tests/asm/inline.cpp -o build/asm-inline.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/inline.cpp -o build/asm-inline.exe", &p)) {
     inline_ok = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1121,15 +1121,15 @@ static int gate_asm(void) {
     inline_ok = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (inline_ok && pm_spawn("build/pmini.exe -S -o build/asm-inline.s tests/asm/inline.cpp", &p)) {
+  if (inline_ok && pm_spawn("build/cprime.exe -S -o build/asm-inline.s tests/asm/inline.cpp", &p)) {
     inline_rt = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (inline_rt && pm_spawn("build/pmini.exe -c -o build/asm-inline.obj build/asm-inline.s", &p)) {
+  if (inline_rt && pm_spawn("build/cprime.exe -c -o build/asm-inline.obj build/asm-inline.s", &p)) {
     inline_rt = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (inline_rt && pm_spawn("build/pmini.exe build/asm-inline.obj -o build/asm-inline.rt.exe", &p)) {
+  if (inline_rt && pm_spawn("build/cprime.exe build/asm-inline.obj -o build/asm-inline.rt.exe", &p)) {
     inline_rt = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1141,7 +1141,7 @@ static int gate_asm(void) {
                                        : "general inline asm and -S round trip: FAIL");
 
   int global_asm = 0, bswap_inline = 0;
-  if (pm_spawn("build/pmini.exe tests/asm/global_asm.cpp -o build/asm-global.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/global_asm.cpp -o build/asm-global.exe", &p)) {
     global_asm = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1149,7 +1149,7 @@ static int gate_asm(void) {
     global_asm = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe tests/cl/gnu_asm_bswap.cpp -o build/asm-bswap.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/cl/gnu_asm_bswap.cpp -o build/asm-bswap.exe", &p)) {
     bswap_inline = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1164,14 +1164,14 @@ static int gate_asm(void) {
 
   int pre_stdout = 0, pre_file = 0, pre_s_comments = 0, pre_multi = 0;
   int pre_dash = 0, pre_c = 0;
-  if (pm_spawn("build/pmini.exe -E tests/asm/macros.S", &p)) {
+  if (pm_spawn("build/cprime.exe -E tests/asm/macros.S", &p)) {
     pre_stdout = p.exit == 0
                  && pm_contains(p.out, p.out_len, "movl $42, %eax")
                  && !pm_contains(p.out, p.out_len, "ASM_ANSWER")
                  && !pm_contains(p.out, p.out_len, "#if");
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe -E tests/asm/macros.S -o build/asm-macros.i", &p)) {
+  if (pm_spawn("build/cprime.exe -E tests/asm/macros.S -o build/asm-macros.i", &p)) {
     PmBytes f;
     f.data = 0;
     if (p.exit == 0 && pm_read_file("build/asm-macros.i", &f)) {
@@ -1181,23 +1181,23 @@ static int gate_asm(void) {
     }
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe -E tests/asm/hello.s", &p)) {
+  if (pm_spawn("build/cprime.exe -E tests/asm/hello.s", &p)) {
     pre_s_comments = p.exit == 0
                      && pm_contains(p.out, p.out_len, "main:")
                      && pm_contains(p.out, p.out_len, "movl $42, %eax");
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe -E tests/asm/hello.s tests/asm/macros.S", &p)) {
+  if (pm_spawn("build/cprime.exe -E tests/asm/hello.s tests/asm/macros.S", &p)) {
     pre_multi = p.exit == 0
                 && pm_contains(p.out, p.out_len, "main:")
                 && pm_contains(p.out, p.out_len, "asm_pre_answer:");
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe -E -o - tests/asm/macros.S", &p)) {
+  if (pm_spawn("build/cprime.exe -E -o - tests/asm/macros.S", &p)) {
     pre_dash = p.exit == 0 && pm_contains(p.out, p.out_len, "movl $42, %eax");
     pm_proc_free(&p);
   }
-  if (pm_spawn("build/pmini.exe -E tests/c/basics.c -o build/asm-pre-c.i", &p)) {
+  if (pm_spawn("build/cprime.exe -E tests/c/basics.c -o build/asm-pre-c.i", &p)) {
     pre_c = p.exit == 0 && pm_file_exists("build/asm-pre-c.i")
             && !pm_file_exists("build/asm-pre-c.obj")
             && !pm_file_exists("build/asm-pre-c.exe");
@@ -1209,7 +1209,7 @@ static int gate_asm(void) {
                     : "-E assembly and -o file/stdout: FAIL");
 
   int line_macros = 0;
-  if (pm_spawn("build/pmini.exe -E tests/asm/line_macros.S", &p)) {
+  if (pm_spawn("build/cprime.exe -E tests/asm/line_macros.S", &p)) {
     line_macros = p.exit == 0
                   && pm_contains(p.out, p.out_len, "\r\n20\r\n")
                   && pm_contains(p.out, p.out_len, "\r\n40\r\n")
@@ -1220,7 +1220,7 @@ static int gate_asm(void) {
                             : "-E expands #line file and line macros: FAIL");
 
   int named_variadic = 0;
-  if (pm_spawn("build/pmini.exe tests/asm/named_variadic.S -o build/asm-named-variadic.exe", &p)) {
+  if (pm_spawn("build/cprime.exe tests/asm/named_variadic.S -o build/asm-named-variadic.exe", &p)) {
     named_variadic = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1232,7 +1232,7 @@ static int gate_asm(void) {
                                : "GNU named variadic .S macro expands and runs: FAIL");
 
   int pp_text = 0;
-  if (pm_spawn("build/pmini.exe -S tests/asm/macros.S -o build/asm-macros-text.s", &p)) {
+  if (pm_spawn("build/cprime.exe -S tests/asm/macros.S -o build/asm-macros-text.s", &p)) {
     PmBytes f;
     f.data = 0;
     if (p.exit == 0 && pm_read_file("build/asm-macros-text.s", &f)) {
@@ -1243,11 +1243,11 @@ static int gate_asm(void) {
     }
     pm_proc_free(&p);
   }
-  if (pp_text && pm_spawn("build/pmini.exe -c build/asm-macros-text.s -o build/asm-macros-text.obj", &p)) {
+  if (pp_text && pm_spawn("build/cprime.exe -c build/asm-macros-text.s -o build/asm-macros-text.obj", &p)) {
     pp_text = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (pp_text && pm_spawn("build/pmini.exe tests/asm/macros_main.cpp build/asm-macros-text.obj -o build/asm-macros-text.exe", &p)) {
+  if (pp_text && pm_spawn("build/cprime.exe tests/asm/macros_main.cpp build/asm-macros-text.obj -o build/asm-macros-text.exe", &p)) {
     pp_text = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1259,22 +1259,22 @@ static int gate_asm(void) {
                         : "-S .S preprocessed text reassembles and runs: FAIL");
 
   int pp_bytes = 0;
-  if (pm_spawn("build/pmini.exe -c tests/asm/macros.S -o build/asm-macros-direct.obj", &p)) {
+  if (pm_spawn("build/cprime.exe -c tests/asm/macros.S -o build/asm-macros-direct.obj", &p)) {
     pp_bytes = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (pp_bytes && pm_spawn("build/pmini.exe -Sbytes tests/asm/macros.S -o build/asm-macros-bytes.s", &p)) {
+  if (pp_bytes && pm_spawn("build/cprime.exe -Sbytes tests/asm/macros.S -o build/asm-macros-bytes.s", &p)) {
     pp_bytes = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (pp_bytes && pm_spawn("build/pmini.exe -c build/asm-macros-bytes.s -o build/asm-macros-bytes.obj", &p)) {
+  if (pp_bytes && pm_spawn("build/cprime.exe -c build/asm-macros-bytes.s -o build/asm-macros-bytes.obj", &p)) {
     pp_bytes = p.exit == 0;
     pm_proc_free(&p);
   }
   pp_bytes = pp_bytes
              && coff_sections_equal("build/asm-macros-direct.obj",
                                     "build/asm-macros-bytes.obj");
-  if (pp_bytes && pm_spawn("build/pmini.exe tests/asm/macros_main.cpp build/asm-macros-bytes.obj -o build/asm-macros-bytes.exe", &p)) {
+  if (pp_bytes && pm_spawn("build/cprime.exe tests/asm/macros_main.cpp build/asm-macros-bytes.obj -o build/asm-macros-bytes.exe", &p)) {
     pp_bytes = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1286,7 +1286,7 @@ static int gate_asm(void) {
                          : "-Sbytes .S matches direct object and runs: FAIL");
 
   int typed = 0, forced_c = 0, forced_bin = 0;
-  if (pm_spawn("build/pmini.exe -x a tests/asm/typed_add.src -x n tests/asm/mixed_main.cpp -o build/asm-typed.exe", &p)) {
+  if (pm_spawn("build/cprime.exe -x a tests/asm/typed_add.src -x n tests/asm/mixed_main.cpp -o build/asm-typed.exe", &p)) {
     typed = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1297,7 +1297,7 @@ static int gate_asm(void) {
   text_line(&t, typed ? "-x a preprocesses arbitrary input; -x n restores auto: yes"
                       : "-x a preprocesses arbitrary input; -x n restores auto: FAIL");
 
-  if (pm_spawn("build/pmini.exe -x c tests/asm/c_forced.txt -o build/asm-c-forced.exe", &p)) {
+  if (pm_spawn("build/cprime.exe -x c tests/asm/c_forced.txt -o build/asm-c-forced.exe", &p)) {
     forced_c = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1308,11 +1308,11 @@ static int gate_asm(void) {
   text_line(&t, forced_c ? "-x c compiles a non-C extension: yes"
                          : "-x c compiles a non-C extension: FAIL");
 
-  if (pm_spawn("build/pmini.exe -c tests/asm/hello.s -o build/asm-blink.obj", &p)) {
+  if (pm_spawn("build/cprime.exe -c tests/asm/hello.s -o build/asm-blink.obj", &p)) {
     forced_bin = p.exit == 0;
     pm_proc_free(&p);
   }
-  if (forced_bin && pm_spawn("build/pmini.exe -x b build/asm-blink.obj -o build/asm-blink.exe", &p)) {
+  if (forced_bin && pm_spawn("build/cprime.exe -x b build/asm-blink.obj -o build/asm-blink.exe", &p)) {
     forced_bin = p.exit == 0;
     pm_proc_free(&p);
   }
@@ -1324,7 +1324,7 @@ static int gate_asm(void) {
                            : "-x b links an explicitly typed binary input: FAIL");
 
   int stdin_asm = 0, stdin_c = 0, stdin_pipe = 0;
-  if (pm_spawn("cmd /d /c \"build/pmini.exe -x a - -o build/asm-stdin-a.exe < tests/asm/hello.s\"", &p)) {
+  if (pm_spawn("cmd /d /c \"build/cprime.exe -x a - -o build/asm-stdin-a.exe < tests/asm/hello.s\"", &p)) {
     stdin_asm = p.exit == 0 && pm_file_exists("build/asm-stdin-a.exe");
     pm_proc_free(&p);
   }
@@ -1332,7 +1332,7 @@ static int gate_asm(void) {
     stdin_asm = p.exit == 42;
     pm_proc_free(&p);
   }
-  if (pm_spawn("cmd /d /c \"build/pmini.exe -x c - -o build/asm-stdin-c.exe < tests/asm/c_forced.txt\"", &p)) {
+  if (pm_spawn("cmd /d /c \"build/cprime.exe -x c - -o build/asm-stdin-c.exe < tests/asm/c_forced.txt\"", &p)) {
     stdin_c = p.exit == 0 && pm_file_exists("build/asm-stdin-c.exe");
     pm_proc_free(&p);
   }
@@ -1340,7 +1340,7 @@ static int gate_asm(void) {
     stdin_c = p.exit == 42;
     pm_proc_free(&p);
   }
-  if (pm_spawn("cmd /d /c \"type tests/asm/hello.s | build/pmini.exe -x a - -o build/asm-pipe-a.exe\"", &p)) {
+  if (pm_spawn("cmd /d /c \"type tests/asm/hello.s | build/cprime.exe -x a - -o build/asm-pipe-a.exe\"", &p)) {
     stdin_pipe = p.exit == 0 && pm_file_exists("build/asm-pipe-a.exe");
     pm_proc_free(&p);
   }
@@ -1353,7 +1353,7 @@ static int gate_asm(void) {
                     : "stdin assembly/C from file and pipe compile and run: FAIL");
 
   int multi_s_rejected = 0;
-  if (pm_spawn("build/pmini.exe -S tests/asm/roundtrip.cpp tests/asm/roundtrip_shapes.cpp -o build/asm-multi.s", &p)) {
+  if (pm_spawn("build/cprime.exe -S tests/asm/roundtrip.cpp tests/asm/roundtrip_shapes.cpp -o build/asm-multi.s", &p)) {
     multi_s_rejected = p.exit != 0
                        && pm_contains(p.out, p.out_len, "PM0001")
                        && !pm_file_exists("build/asm-multi.s");
@@ -1390,11 +1390,11 @@ static int gate_clang(void) {
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G2.6 standard C99 Clang host build");
   pm_mkdir("build");
-  DeleteFileA("build/pmini-clang.exe");
+  DeleteFileA("build/cprime-clang.exe");
   PmProc p;
   int built = 0;
-  if (pm_spawn("powershell -ExecutionPolicy Bypass -File tools/build-clang.ps1 -Out build/pmini-clang.exe", &p)) {
-    built = p.exit == 0 && pm_file_exists("build/pmini-clang.exe");
+  if (pm_spawn("powershell -ExecutionPolicy Bypass -File tools/build-clang.ps1 -Out build/cprime-clang.exe", &p)) {
+    built = p.exit == 0 && pm_file_exists("build/cprime-clang.exe");
     pm_proc_free(&p);
   }
   text_line(&t, built ? "Clang host build: yes" : "Clang host build: FAIL");
@@ -1403,11 +1403,11 @@ static int gate_clang(void) {
   u64 s1 = 0, s2 = 0, d1 = 0, d2 = 0;
   if (built) {
     int ok1 = 0, ok2 = 0;
-    if (pm_spawn("build/pmini.exe -c -o build/clang-cpc.obj src/pm.c", &p)) {
+    if (pm_spawn("build/cprime.exe -c -o build/clang-cpc.obj src/pm.c", &p)) {
       ok1 = p.exit == 0;
       pm_proc_free(&p);
     }
-    if (pm_spawn("build/pmini-clang.exe -c -o build/clang-clang.obj src/pm.c", &p)) {
+    if (pm_spawn("build/cprime-clang.exe -c -o build/clang-clang.obj src/pm.c", &p)) {
       ok2 = p.exit == 0;
       pm_proc_free(&p);
     }
@@ -1417,7 +1417,7 @@ static int gate_clang(void) {
                && s1 == s2 && d1 == d2;
 
     int made = 0;
-    if (pm_spawn("build/pmini-clang.exe -o build/clang-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
+    if (pm_spawn("build/cprime-clang.exe -o build/clang-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
       made = p.exit == 0 && pm_file_exists("build/clang-roundtrip.exe");
       pm_proc_free(&p);
     }
@@ -1426,10 +1426,10 @@ static int gate_clang(void) {
       pm_proc_free(&p);
     }
   }
-  text_line(&t, identity ? "CPrime- and Clang-built pmini emit identical objects: yes"
-                         : "CPrime- and Clang-built pmini emit identical objects: FAIL");
-  text_line(&t, behaved ? "Clang-built pmini compiled and ran the round trip: yes"
-                        : "Clang-built pmini compiled and ran the round trip: FAIL");
+  text_line(&t, identity ? "CPrime- and Clang-built cprime emit identical objects: yes"
+                         : "CPrime- and Clang-built cprime emit identical objects: FAIL");
+  text_line(&t, behaved ? "Clang-built cprime compiled and ran the round trip: yes"
+                        : "Clang-built cprime compiled and ran the round trip: FAIL");
 
   Timing base;
   Timing fast;
@@ -1438,9 +1438,9 @@ static int gate_clang(void) {
   int faster = 0;
   if (built) {
     base = pm_time_command(
-      "build/pmini.exe -c -o build/clang-time-cpc.obj src/pm.c", 3);
+      "build/cprime.exe -c -o build/clang-time-cpc.obj src/pm.c", 3);
     fast = pm_time_command(
-      "build/pmini-clang.exe -c -o build/clang-time-clang.obj src/pm.c", 3);
+      "build/cprime-clang.exe -c -o build/clang-time-clang.obj src/pm.c", 3);
     faster = base.exit == 0 && fast.exit == 0
              && base.median_us > 0 && fast.median_us > 0
              && fast.median_us < base.median_us;
@@ -1450,8 +1450,8 @@ static int gate_clang(void) {
   text_str(&t, ", Clang-built ");
   text_u64(&t, fast.median_us > 0 ? (u64)fast.median_us : 0);
   text_line(&t, "");
-  text_line(&t, faster ? "Clang-built pmini is faster: yes"
-                       : "Clang-built pmini is faster: FAIL");
+  text_line(&t, faster ? "Clang-built cprime is faster: yes"
+                       : "Clang-built cprime is faster: FAIL");
   int pass = built && identity && behaved && faster;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g2-clang.txt", t.p, t.n);
@@ -1567,9 +1567,9 @@ static int gate_alloc(void) {
   }
   PmProc p;
   static char cmd[1024];
-  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -stats build/pp-1m.cpp");
+  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -stats build/pp-1m.cpp");
   if (!pm_spawn(cmd, &p) || p.exit != 0) {
-    text_line(&t, "  pmini could not preprocess the unit");
+    text_line(&t, "  cprime could not preprocess the unit");
     pm_proc_free(&p);
     text_line(&t, "result: FAIL");
     pm_write_file("build/g1-alloc.txt", t.p, t.n);
@@ -1581,7 +1581,7 @@ static int gate_alloc(void) {
   i64 chunks = pp_num_after(p.out, p.out_len, "arena chunks ");
   i64 bytes = pp_num_after(p.out, p.out_len, "arena bytes ");
   text_line(&t, "the unit: 1000000 lines, 1000000 pp-tokens");
-  text_str(&t, "pmini: tokens "); text_u64(&t, toks < 0 ? 0 : (u64)toks);
+  text_str(&t, "cprime: tokens "); text_u64(&t, toks < 0 ? 0 : (u64)toks);
   text_str(&t, ", arena chunks "); text_u64(&t, chunks < 0 ? 0 : (u64)chunks);
   text_str(&t, ", arena bytes "); text_u64(&t, bytes < 0 ? 0 : (u64)bytes);
   text_line(&t, "");
@@ -1608,11 +1608,11 @@ static int gate_alloc(void) {
 // --- G8.3: the CPrime exploration ------------------------------------------
 //
 // The plan's learning instrument: compile a named, growing subset of CPrime's
-// C++17 conformance tests with pmini, and file every divergence against a
+// C++17 conformance tests with cprime, and file every divergence against a
 // clause.  `baseline/explore.txt` holds the subset - `pass` lines must compile
 // and `wip` lines record a divergence with the clause it belongs to - and the
 // census walks the whole `features/**/pass` tree for the headline number: how
-// much of CPrime's C++17 pmini now models.  The tree is outside this repository,
+// much of CPrime's C++17 cprime now models.  The tree is outside this repository,
 // so a machine without it reports the named subset and says the census was not
 // run rather than failing.
 static int str_has(cstr s, cstr sub) {
@@ -1630,7 +1630,7 @@ static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
   u64 n = pm_len(dir);
   while (n && dir[n - 1] != '\\' && dir[n - 1] != '/') n--;
   dir[n] = 0;
-  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -c -I");
+  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -c -I");
   pm_append(cmd, sizeof(cmd), dir);
   pm_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
   pm_append(cmd, sizeof(cmd), path);
@@ -1639,7 +1639,7 @@ static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
   u32 e = p.exit;
   if (diag_out && e != 0) {
     u64 k = 0;
-    // The first line, with the `pmini: error PMnnnn: ` prefix trimmed away.
+    // The first line, with the `cprime: error PMnnnn: ` prefix trimmed away.
     u64 i = 0;
     while (i < p.out_len && p.out[i] != '\r' && p.out[i] != '\n') i++;
     u64 at = 0;
@@ -1774,7 +1774,7 @@ static int gate_explore(void) {
       if (!str_has(cases[k].path, "/pass/")) continue;
       attempted++;
       {
-        // Bounded: a file pmini cannot answer is a divergence with a name, not a
+        // Bounded: a file cprime cannot answer is a divergence with a name, not a
         // census that never finishes.  The deadline is baseline/rig.txt's.
         static char cmd[2048];
         char dir[1024];
@@ -1782,7 +1782,7 @@ static int gate_explore(void) {
         u64 dn = pm_len(dir);
         while (dn && dir[dn - 1] != '\\' && dir[dn - 1] != '/') dn--;
         dir[dn] = 0;
-        pm_copy(cmd, sizeof(cmd), "build/pmini.exe -c -I");
+        pm_copy(cmd, sizeof(cmd), "build/cprime.exe -c -I");
         pm_append(cmd, sizeof(cmd), dir);
         pm_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
         pm_append(cmd, sizeof(cmd), cases[k].path);
@@ -1795,7 +1795,7 @@ static int gate_explore(void) {
         } else if (pm_exit_is_crash(q.exit)) {
           // A crash used to be counted as "did not compile", which is the one
           // answer it must never be: the census is the only place this tree
-          // feeds two thousand real units to pmini, so a crash here is silent
+          // feeds two thousand real units to cprime, so a crash here is silent
           // unless it is named.  Every crash costs a working set of the
           // machine's commit while it faults, and a compile that runs away
           // commits gigabytes before it dies - that is what left an agent's
@@ -1825,7 +1825,7 @@ static int gate_explore(void) {
           u32 link_exit = 0;
           {
             static char lcmd[2048];
-            pm_copy(lcmd, sizeof(lcmd), "build/pmini.exe -I");
+            pm_copy(lcmd, sizeof(lcmd), "build/cprime.exe -I");
             pm_append(lcmd, sizeof(lcmd), dir);
             pm_append(lcmd, sizeof(lcmd), " -o build/explore.tmp.exe ");
             pm_append(lcmd, sizeof(lcmd), cases[k].path);
@@ -1907,10 +1907,10 @@ static int gate_explore(void) {
   return pass ? 0 : 1;
 }
 
-// `pmini1` (this build) compiles its own source to `pmini2`; `pmini2` compiles
-// the same source to `pmini3`; the two must be byte-identical.  A fixpoint is
+// `cprime1` (this build) compiles its own source to `cprime2`; `cprime2` compiles
+// the same source to `cprime3`; the two must be byte-identical.  A fixpoint is
 // necessary and not sufficient: a *miscompilation* also reaches a fixpoint, so
-// the gate runs the C++ corpus through `pmini2` as well and compares it with the
+// the gate runs the C++ corpus through `cprime2` as well and compares it with the
 // same goldens the cpp gate uses.  The report names which half failed, because
 // "it self-hosts" and "the self-hosted compiler is right" are two claims.
 static int sh_run(cstr cmd, u32* exit_out) {
@@ -1941,9 +1941,9 @@ static int gate_selfhost(void) {
 
   u32 e1 = 0, e2 = 0;
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/sh-p2.exe src/pm.c");
+  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/sh-p2.exe src/pm.c");
   u32 s1 = (u32)sh_run(cmd, &e1);
-  text_str(&t, "  pmini1 builds pmini2: ");
+  text_str(&t, "  cprime1 builds cprime2: ");
   text_line(&t, e1 == 0 ? "ok" : "FAILED");
   if (e1 != 0) {
     text_line(&t, "result: FAIL");
@@ -1954,7 +1954,7 @@ static int gate_selfhost(void) {
   }
   pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o build/sh-p3.exe src/pm.c");
   u32 s2 = (u32)sh_run(cmd, &e2);
-  text_str(&t, "  pmini2 builds pmini3: ");
+  text_str(&t, "  cprime2 builds cprime3: ");
   text_line(&t, e2 == 0 ? "ok" : "FAILED");
 
   PmBytes a, b;
@@ -1962,7 +1962,7 @@ static int gate_selfhost(void) {
   int have_b = pm_read_file("build/sh-p3.exe", &b);
   int fixpoint = have_a && have_b && a.len == b.len
                  && bytes_eq(a.data, b.data, a.len);
-  text_str(&t, "  pmini2 == pmini3: ");
+  text_str(&t, "  cprime2 == cprime3: ");
   text_line(&t, fixpoint ? "yes" : "NO");
   text_str(&t, "  sizes: "); text_u64(&t, have_a ? a.len : 0);
   text_str(&t, " / "); text_u64(&t, have_b ? b.len : 0);
@@ -1990,7 +1990,7 @@ static int gate_selfhost(void) {
     sh_run(cmd, &be);
     if (be != 0) {
       text_str(&t, "  "); text_str(&t, cases[i].name);
-      text_line(&t, ": pmini2 rejected it");
+      text_line(&t, ": cprime2 rejected it");
       badc++;
       continue;
     }
@@ -2025,7 +2025,7 @@ static int gate_selfhost(void) {
       // Name what differed, not just that something did: the exit code and the
       // byte count of the output are what tell a real miscompile apart from a
       // capture that came back short.
-      text_str(&t, ": pmini2's program differs from the golden (exit ");
+      text_str(&t, ": cprime2's program differs from the golden (exit ");
       text_u64(&t, r.exit);
       text_str(&t, ", output bytes ");
       text_u64(&t, r.out_len);
@@ -2033,7 +2033,7 @@ static int gate_selfhost(void) {
       badc++;
     }
   }
-  text_str(&t, "  corpus through pmini2: "); text_u64(&t, nc);
+  text_str(&t, "  corpus through cprime2: "); text_u64(&t, nc);
   text_str(&t, " cases, "); text_u64(&t, okc);
   text_str(&t, " matching, "); text_u64(&t, badc);
   text_line(&t, " differing");
@@ -2045,7 +2045,7 @@ static int gate_selfhost(void) {
   return pass ? 0 : 1;
 }
 
-// `pmini -why-expr` over tests/why/**, compared byte for byte against
+// `cprime -why-expr` over tests/why/**, compared byte for byte against
 // tests/golden/why/**.  The compiler prints one row per resolved call.
 static int gate_why(int record) {
   handle o = GetStdHandle(PM_STD_OUT);
@@ -2067,7 +2067,7 @@ static int gate_why(int record) {
   for (u32 i = 0; i < g_c_ncases; i++) {
     CCase* c = &g_c_cases[i];
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -why-expr ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -why-expr ");
     pm_append(cmd, sizeof(cmd), c->path);
     PmProc p;
     if (!pm_spawn(cmd, &p)) { failed++; continue; }
@@ -2109,7 +2109,7 @@ static int gate_why(int record) {
 
 // --- G3.3: every fence is a located diagnostic -----------------------------
 
-// A construct pmini does not accept must exit non-zero with one coded,
+// A construct cprime does not accept must exit non-zero with one coded,
 // located diagnostic.  Never a crash, never a silent acceptance.
 static int gate_negative() {
   handle o = GetStdHandle(PM_STD_OUT);
@@ -2127,11 +2127,11 @@ static int gate_negative() {
   for (u32 i = 0; i < g_c_ncases; i++) {
     CCase* c = &g_c_cases[i];
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
     pm_append(cmd, sizeof(cmd), c->path);
     PmProc p;
     if (!pm_spawn(cmd, &p)) { failed++; continue; }
-    int ok = p.exit != 0 && pm_contains(p.out, p.out_len, "pmini: error PM");
+    int ok = p.exit != 0 && pm_contains(p.out, p.out_len, "cprime: error PM");
     if (!ok) {
       text_str(&t, "  "); text_str(&t, c->name);
       text_str(&t, ": exit "); text_u64(&t, p.exit);
@@ -2192,7 +2192,7 @@ static void pp_walk(cstr dir, cstr rel) {
   FindClose(find);
 }
 
-// The preprocess-shaped gates: run pmini over tests/pp/** with `flags` and
+// The preprocess-shaped gates: run cprime over tests/pp/** with `flags` and
 // compare against `golden_dir`.  `-Record` writes the golden instead of
 // comparing, which is how a golden is made; the gate itself never writes one.
 // G1.1 is `-E` (the preprocessed text) and G1.2 is `-E -tokens` (the token
@@ -2218,7 +2218,7 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
   for (u32 i = 0; i < g_pp_ncases; i++) {
     PpCase* c = &g_pp_cases[i];
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe ");
     pm_append(cmd, sizeof(cmd), flags);
     pm_append(cmd, sizeof(cmd), " -Itests/pp ");
     pm_append(cmd, sizeof(cmd), c->path);
@@ -2226,7 +2226,7 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
     if (!pm_spawn(cmd, &p)) {
       text_str(&t, "  ");
       text_str(&t, c->rel);
-      text_line(&t, ": could not run pmini");
+      text_line(&t, ": could not run cprime");
       failed++;
       continue;
     }
@@ -2234,7 +2234,7 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
     int negative = pm_eq_n(c->rel, "/negative/", 10);
     int ok = 0;
     if (negative) {
-      ok = p.exit != 0 && pm_contains(p.out, p.out_len, "pmini: error");
+      ok = p.exit != 0 && pm_contains(p.out, p.out_len, "cprime: error");
       if (!ok) {
         text_str(&t, "  ");
         text_str(&t, c->rel);
@@ -2470,7 +2470,7 @@ static int gate_size() {
   Counts c;
   pm_zero(&c, sizeof(c));
   pm_count_dir("src", &c);
-  u64 bin = pm_file_size("build/pmini.exe");
+  u64 bin = pm_file_size("build/cprime.exe");
   u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
                               PM_PAGE_READWRITE);
   Text t;
@@ -2494,7 +2494,7 @@ static int gate_size() {
 
 // --- the diagnostic shape --------------------------------------------------
 //
-// Every rejection is `pmini: error PM####: <path>:<line>:<col>: <message>`, and
+// Every rejection is `cprime: error PM####: <path>:<line>:<col>: <message>`, and
 // every fence in this tree is written that way.  `pm_diag_shaped` is the whole
 // test: a code of four digits, a location with all three parts, and a message
 // that is present.  It returns the byte offset past the diagnostic, or 0.
@@ -2551,7 +2551,7 @@ static int gate_reject() {
   text_line(&t, "gate: G5.4 what is still owed is rejected cleanly (work list)");
   for (u32 i = 0; i < nc; i++) {
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
     pm_append(cmd, sizeof(cmd), cases[i].path);
     PmProc p;
     u32 hung = 0;
@@ -2593,7 +2593,7 @@ static int gate_diagnostics() {
   text_line(&t, "gate: G6.2 every diagnostic is shaped (code, location, message)");
   for (u32 i = 0; i < nc; i++) {
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
     pm_append(cmd, sizeof(cmd), cases[i].path);
     PmProc p;
     u32 hung = 0;
@@ -2643,7 +2643,7 @@ static int gate_runaway() {
   text_line(&t, "gate: G4.4 runaway instantiation stops with a diagnostic");
   for (u32 i = 0; i < nc; i++) {
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/neg-tmp.exe ");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
     pm_append(cmd, sizeof(cmd), cases[i]);
     PmProc p;
     u32 hung = 0;
@@ -2687,7 +2687,7 @@ static int pm_case_golden_ok(cstr path, cstr name, u32* exit_out) {
   pm_append(exe, sizeof(exe), name);
   pm_append(exe, sizeof(exe), ".exe");
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o ");
+  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o ");
   pm_append(cmd, sizeof(cmd), exe);
   pm_append(cmd, sizeof(cmd), " ");
   pm_append(cmd, sizeof(cmd), path);
@@ -2912,7 +2912,7 @@ static int gate_lib() {
     pm_append(src, sizeof(src), ">\r\nint main() { return 0; }\r\n");
     if (!pm_write_file("build/lib_hdr.cpp", src, pm_len(src))) { not_compiled++; continue; }
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/pmini.exe -o build/lib_hdr.exe build/lib_hdr.cpp");
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/lib_hdr.exe build/lib_hdr.cpp");
     PmProc p;
     if (!pm_spawn(cmd, &p)) {
       text_line(&t, "  could not start the compiler for the header");
@@ -3387,7 +3387,7 @@ static int gate_obj() {
   {
     static char build2[1024];
     pm_copy(build2, sizeof(build2),
-            "../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini_b.exe src/pm.c");
+            "../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/cprime_b.exe src/pm.c");
     if (pm_spawn(build2, &b)) { built = (b.exit == 0); }
     pm_proc_free(&b);
   }
@@ -3400,17 +3400,17 @@ static int gate_obj() {
   text_str(&t, "second compiler built: "); text_line(&t, built ? "yes" : "no");
   for (u32 i = 0; i < nc; i++) {
     u64 h1 = 0, h2 = 0, h3 = 0;
-    if (!pm_obj_hash("build/pmini.exe", cases[i].path, &h1)) continue;
+    if (!pm_obj_hash("build/cprime.exe", cases[i].path, &h1)) continue;
     checked++;
     int ok = 1;
-    if (!pm_obj_hash("build/pmini.exe", cases[i].path, &h2) || h1 != h2) {
+    if (!pm_obj_hash("build/cprime.exe", cases[i].path, &h2) || h1 != h2) {
       text_str(&t, "  two runs differ: "); text_line(&t, cases[i].name);
       ok = 0;
     } else {
       twice++;
     }
     if (built) {
-      if (!pm_obj_hash("build/pmini_b.exe", cases[i].path, &h3) || h1 != h3) {
+      if (!pm_obj_hash("build/cprime_b.exe", cases[i].path, &h3) || h1 != h3) {
         text_str(&t, "  a rebuild differs: "); text_line(&t, cases[i].name);
         ok = 0;
       } else {
@@ -3425,7 +3425,7 @@ static int gate_obj() {
   text_str(&t, ", differing: "); text_u64(&t, failed);
   text_line(&t, "");
 
-  // `pmini @batch.txt` runs one job per line and is the path CL's project
+  // `cprime @batch.txt` runs one job per line and is the path CL's project
   // driver uses.  A batch job must emit the same COFF object as the same flags
   // on the command line; an uninitialized output-mode field previously made
   // the batch path emit assembly text while direct `-c` emitted an object.
@@ -3435,10 +3435,10 @@ static int gate_obj() {
   pm_write_file("build/obj-batch.rsp", batch_args, pm_len(batch_args));
   DeleteFileA("build/obj-batch.obj");
   u64 batch_direct = 0, batch_hash = 0;
-  if (pm_obj_hash("build/pmini.exe", "tests/c/basics.c", &batch_direct)) {
+  if (pm_obj_hash("build/cprime.exe", "tests/c/basics.c", &batch_direct)) {
     PmProc bp;
     pm_zero(&bp, sizeof(bp));
-    if (pm_spawn("build/pmini.exe @build/obj-batch.rsp", &bp) && bp.exit == 0) {
+    if (pm_spawn("build/cprime.exe @build/obj-batch.rsp", &bp) && bp.exit == 0) {
       PmBytes bb;
       if (pm_read_file("build/obj-batch.obj", &bb)) {
         batch_hash = pm_fnv1a(bb.data, bb.len);
@@ -3457,11 +3457,11 @@ static int gate_obj() {
   // in distinct objects and uses a multi-word .bss layout.
   int separate_init_ok = 1;
   static const cstr sep_cmds[] = {
-    "build/pmini.exe -c tests/obj/separate_init_state.cpp -o build/obj-init-state.obj",
-    "build/pmini.exe -c tests/obj/separate_init_use.cpp -o build/obj-init-use.obj",
-    "build/pmini.exe -c tests/obj/separate_init_main.cpp -o build/obj-init-main.obj",
-    "build/pmini.exe -ar rcs build/obj-init-state.lib build/obj-init-state.obj",
-    "build/pmini.exe build/obj-init-main.obj build/obj-init-use.obj build/obj-init-state.lib -o build/obj-init.exe",
+    "build/cprime.exe -c tests/obj/separate_init_state.cpp -o build/obj-init-state.obj",
+    "build/cprime.exe -c tests/obj/separate_init_use.cpp -o build/obj-init-use.obj",
+    "build/cprime.exe -c tests/obj/separate_init_main.cpp -o build/obj-init-main.obj",
+    "build/cprime.exe -ar rcs build/obj-init-state.lib build/obj-init-state.obj",
+    "build/cprime.exe build/obj-init-main.obj build/obj-init-use.obj build/obj-init-state.lib -o build/obj-init.exe",
     "build/obj-init.exe"
   };
   for (u32 i = 0; i < sizeof(sep_cmds) / sizeof(sep_cmds[0]); i++) {
@@ -3485,11 +3485,11 @@ static int gate_obj() {
   // also carries a dead function naming an absent external.
   int separate_names_ok = 1;
   static const cstr name_cmds[] = {
-    "build/pmini.exe -c tests/obj/separate_names_def.cpp -o build/separate-names-def.obj",
-    "build/pmini.exe -c tests/obj/separate_names_use.cpp -o build/separate-names-use.obj",
-    "build/pmini.exe -c tests/obj/separate_names_c.c -o build/separate-names-c.obj",
-    "build/pmini.exe -c tests/obj/separate_names_main.cpp -o build/separate-names-main.obj",
-    "build/pmini.exe build/separate-names-main.obj build/separate-names-use.obj build/separate-names-def.obj build/separate-names-c.obj -o build/separate-names.exe",
+    "build/cprime.exe -c tests/obj/separate_names_def.cpp -o build/separate-names-def.obj",
+    "build/cprime.exe -c tests/obj/separate_names_use.cpp -o build/separate-names-use.obj",
+    "build/cprime.exe -c tests/obj/separate_names_c.c -o build/separate-names-c.obj",
+    "build/cprime.exe -c tests/obj/separate_names_main.cpp -o build/separate-names-main.obj",
+    "build/cprime.exe build/separate-names-main.obj build/separate-names-use.obj build/separate-names-def.obj build/separate-names-c.obj -o build/separate-names.exe",
     "build/separate-names.exe"
   };
   for (u32 i = 0; i < sizeof(name_cmds) / sizeof(name_cmds[0]); i++) {
@@ -3512,10 +3512,10 @@ static int gate_obj() {
   // must neither append a second extension nor ignore the directive.
   int link_directive_ok = 1;
   static const cstr directive_cmds[] = {
-    "build/pmini.exe -c tests/obj/link_directive_lib.cpp -o build/link-directive-lib.obj",
-    "build/pmini.exe -ar rcs build/PragmaProbe.lib build/link-directive-lib.obj",
-    "build/pmini.exe -c tests/obj/link_directive_use.cpp -o build/link-directive-use.obj",
-    "build/pmini.exe -L build build/link-directive-use.obj -o build/link-directive.exe",
+    "build/cprime.exe -c tests/obj/link_directive_lib.cpp -o build/link-directive-lib.obj",
+    "build/cprime.exe -ar rcs build/PragmaProbe.lib build/link-directive-lib.obj",
+    "build/cprime.exe -c tests/obj/link_directive_use.cpp -o build/link-directive-use.obj",
+    "build/cprime.exe -L build build/link-directive-use.obj -o build/link-directive.exe",
     "build/link-directive.exe"
   };
   for (u32 i = 0; i < sizeof(directive_cmds) / sizeof(directive_cmds[0]); i++) {
@@ -3557,7 +3557,7 @@ static int gate_obj() {
 //      wrong compile - and the poisoned install is left incomplete rather than
 //      marked ready.
 //
-// The install root is `%PMINI_HOME%` here, which is what that variable is for:
+// The install root is `%CPRIME_HOME%` here, which is what that variable is for:
 // a gate owns its install, and a machine can put the unpack where it chooses.
 
 // Delete a directory tree the gate owns.  Only paths under `build/` are ever
@@ -3665,7 +3665,7 @@ static int gate_pack() {
 
   // 1. pack the tree into a copy of the image.
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/pmini.exe -pack include -o build/pack/packed.exe");
+  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -pack include -o build/pack/packed.exe");
   PmProc pk;
   u32 pack_exit = 0;
   int packed = pm_spawn(cmd, &pk) && pk.exit == 0 && pm_file_exists("build/pack/packed.exe");
@@ -3694,7 +3694,7 @@ static int gate_pack() {
   text_str(&t, " files, "); text_u64(&t, paylen); text_line(&t, " payload bytes");
 
   // 2. the copy that is run: nothing beside it, no -I on the command line.
-  CopyFileA("build/pack/packed.exe", "build/pack/run/pmini.exe", 0);
+  CopyFileA("build/pack/packed.exe", "build/pack/run/cprime.exe", 0);
   const char* src =
     "#include <cstdio>\r\n"
     "#include <type_traits>\r\n"
@@ -3703,9 +3703,9 @@ static int gate_pack() {
   pm_write_file("build/pack/run/hello.cpp", src, pm_len(src));
   CopyFileA("build/pack/run/hello.cpp", "build/pack/bad/hello.cpp", 0);
 
-  SetEnvironmentVariableA("PMINI_HOME", home_abs);
+  SetEnvironmentVariableA("CPRIME_HOME", home_abs);
   pm_copy(cmd, sizeof(cmd), run_abs);
-  pm_append(cmd, sizeof(cmd), "/pmini.exe -o hello.exe hello.cpp");
+  pm_append(cmd, sizeof(cmd), "/cprime.exe -o hello.exe hello.cpp");
   PmProc c1;
   int started = pm_spawn_in(cmd, run_abs, &c1);
   u32 compile_exit = c1.exit;
@@ -3749,7 +3749,7 @@ static int gate_pack() {
   pm_copy(probe, sizeof(probe), home_abs);
   pm_append(probe, sizeof(probe), "/.ready");
   int readied = pm_file_exists(probe);
-  text_str(&t, "install under %PMINI_HOME%: ");
+  text_str(&t, "install under %CPRIME_HOME%: ");
   text_line(&t, installed && readied ? "include/cstdio and .ready present" : "MISSING");
 
   // 3. the same image with one payload byte changed must be a diagnostic.
@@ -3759,14 +3759,14 @@ static int gate_pack() {
     if (pm_read_file("build/pack/packed.exe", &b) && b.len > 48 + paylen) {
       u64 payload_at = b.len - 48 - paylen;
       b.data[payload_at + 3] = (u8)(b.data[payload_at + 3] ^ 0x5A);
-      tampered = pm_write_file("build/pack/bad/pmini.exe", b.data, b.len);
+      tampered = pm_write_file("build/pack/bad/cprime.exe", b.data, b.len);
       VirtualFree(b.data, 0, PM_MEM_RELEASE);
     }
   }
   if (tampered) {
-    SetEnvironmentVariableA("PMINI_HOME", home_bad_abs);
+    SetEnvironmentVariableA("CPRIME_HOME", home_bad_abs);
     pm_copy(cmd, sizeof(cmd), bad_abs);
-    pm_append(cmd, sizeof(cmd), "/pmini.exe -o hello.exe hello.cpp");
+    pm_append(cmd, sizeof(cmd), "/cprime.exe -o hello.exe hello.cpp");
     PmProc c2;
     if (pm_spawn_in(cmd, bad_abs, &c2)) {
       rejected = c2.exit != 0 && pm_contains(c2.out, c2.out_len, "payload");
@@ -3776,7 +3776,7 @@ static int gate_pack() {
     pm_append(probe, sizeof(probe), "/.ready");
     poisoned_ready = pm_file_exists(probe);
   }
-  SetEnvironmentVariableA("PMINI_HOME", 0);
+  SetEnvironmentVariableA("CPRIME_HOME", 0);
 
   text_line(&t, tampered ? (rejected ? "tampered payload: rejected with a diagnostic"
                                      : "tampered payload: NOT rejected")
@@ -3824,18 +3824,18 @@ static int gate_libapi() {
 
   int built = 0, hosted = 0;
   if (have_lib) {
-    DeleteFileA("build/libpmini.dll");
+    DeleteFileA("build/libcprime.dll");
     PmProc b;
-    if (pm_spawn(lib_cmd, &b)) built = b.exit == 0 && pm_file_exists("build/libpmini.dll");
+    if (pm_spawn(lib_cmd, &b)) built = b.exit == 0 && pm_file_exists("build/libcprime.dll");
     pm_proc_free(&b);
   }
   if (have_host) {
     PmProc b;
-    if (pm_spawn(host_cmd, &b)) hosted = b.exit == 0 && pm_file_exists("build/pminirun.exe");
+    if (pm_spawn(host_cmd, &b)) hosted = b.exit == 0 && pm_file_exists("build/cprimerun.exe");
     pm_proc_free(&b);
   }
-  u64 dll_size = pm_file_size("build/libpmini.dll");
-  text_str(&t, "libpmini.dll: ");
+  u64 dll_size = pm_file_size("build/libcprime.dll");
+  text_str(&t, "libcprime.dll: ");
   text_u64(&t, dll_size);
   text_line(&t, built ? " bytes (built)" : " bytes (NOT BUILT)");
 
@@ -3843,7 +3843,7 @@ static int gate_libapi() {
   int inproc = 0, callback = 0;
   if (hosted) {
     PmProc h;
-    if (pm_spawn("build/pminirun.exe", &h)) {
+    if (pm_spawn("build/cprimerun.exe", &h)) {
       inproc = h.exit == 0 && pm_contains(h.out, h.out_len, "multiply(6, 7) = 142");
       // 142 is 6*7 from the compiled loop plus 100 from the host's own
       // function, reached through the symbol the host handed the compiler.
@@ -3865,7 +3865,7 @@ static int gate_libapi() {
     pm_mkdir("build/libapi");
     pm_write_file("build/libapi/main.cpp", src, pm_len(src));
     PmProc w;
-    if (pm_spawn("build/pminirun.exe -out build/libapi/prog.exe build/libapi/main.cpp", &w)) {
+    if (pm_spawn("build/cprimerun.exe -out build/libapi/prog.exe build/libapi/main.cpp", &w)) {
       written = w.exit == 0 && pm_file_exists("build/libapi/prog.exe");
     }
     pm_proc_free(&w);
@@ -3877,7 +3877,7 @@ static int gate_libapi() {
       pm_proc_free(&r);
     }
   }
-  text_line(&t, written ? "pmini_output_file wrote a program: yes" : "pmini_output_file: FAILED");
+  text_line(&t, written ? "cprime_output_file wrote a program: yes" : "cprime_output_file: FAILED");
   text_line(&t, ran_exe ? "that program ran: from a library-built exe" : "that program: FAILED");
 
   // The export list is what a host links against, so it has to name exactly the
@@ -3885,8 +3885,8 @@ static int gate_libapi() {
   u32 in_def = 0, in_hdr = 0;
   {
     PmBytes def, hdr;
-    int have_def = pm_read_file("sdk/libpmini.def", &def);
-    int have_hdr = pm_read_file("sdk/pmini.h", &hdr);
+    int have_def = pm_read_file("sdk/libcprime.def", &def);
+    int have_hdr = pm_read_file("sdk/cprime.h", &hdr);
     if (have_def && have_hdr) {
       u64 i = 0;
       while (i < def.len) {
@@ -3895,8 +3895,8 @@ static int gate_libapi() {
         u64 end = i;
         if (i < def.len) i++;
         while (line < end && (def.data[line] == ' ' || def.data[line] == '\t')) line++;
-        if (end - line < 7) continue;
-        if (!pm_eq_n((cstr)def.data + line, "pmini_", 6)) continue;
+        if (end - line < 8) continue;
+        if (!pm_eq_n((cstr)def.data + line, "cprime_", 7)) continue;
         u64 nl = end - line;
         while (nl > 0 && (def.data[line + nl - 1] == '\r' || def.data[line + nl - 1] == ' ')) nl--;
         char name[64];
@@ -3912,8 +3912,8 @@ static int gate_libapi() {
     if (have_def) VirtualFree(def.data, 0, PM_MEM_RELEASE);
     if (have_hdr) VirtualFree(hdr.data, 0, PM_MEM_RELEASE);
   }
-  text_str(&t, "exports in sdk/libpmini.def: "); text_u64(&t, in_def);
-  text_str(&t, ", declared in sdk/pmini.h: "); text_u64(&t, in_hdr);
+  text_str(&t, "exports in sdk/libcprime.def: "); text_u64(&t, in_def);
+  text_str(&t, ", declared in sdk/cprime.h: "); text_u64(&t, in_hdr);
   text_line(&t, "");
 
   int pass = built && hosted && dll_size > 0 && inproc && callback && written && ran_exe
@@ -3929,9 +3929,9 @@ static int gate_libapi() {
 //
 // The implementation is C, so an independent chain starts at TCC:
 //
-//   TCC -> build/seed/pmini1.exe -> pmini2.exe -> pmini3.exe
+//   TCC -> build/seed/cprime1.exe -> cprime2.exe -> cprime3.exe
 //
-// pmini1 must run, pmini2 must build a byte-identical pmini3, and pmini2 must
+// cprime1 must run, cprime2 must build a byte-identical cprime3, and cprime2 must
 // reproduce both behaviour corpora.  The TCC command comes from
 // baseline/bootstrap.txt (`seed-command:`); no part of this gate invokes CPrime.
 static int gate_seed() {
@@ -3940,7 +3940,7 @@ static int gate_seed() {
                               PM_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
-  text_line(&t, "gate: G8.2 TCC bootstraps pmini without CPrime");
+  text_line(&t, "gate: G8.2 TCC bootstraps cprime without CPrime");
   pm_mkdir("build");
   pm_mkdir("build/seed");
 
@@ -3975,37 +3975,37 @@ static int gate_seed() {
   text_line(&t, source_is_c ? "seed source is src/pm.c: yes"
                             : "seed source is src/pm.c: NO");
 
-  // 1. TCC builds the first pmini from the C source.
+  // 1. TCC builds the first cprime from the C source.
   u32 e1 = 1;
   int built1 = 0;
   if (have_cmd) {
     u32 s1 = (u32)sh_run(seed_cmd, &e1);
-    built1 = e1 == 0 && pm_file_exists("build/seed/pmini1.exe");
+    built1 = e1 == 0 && pm_file_exists("build/seed/cprime1.exe");
     (void)s1;
   }
-  text_str(&t, "TCC builds pmini1: ");
+  text_str(&t, "TCC builds cprime1: ");
   text_line(&t, built1 ? "ok" : "FAILED");
 
-  // 2. pmini1 builds pmini2, then pmini2 reaches its own fixpoint.
+  // 2. cprime1 builds cprime2, then cprime2 reaches its own fixpoint.
   u32 e2 = 1, e3 = 1;
   if (built1) {
     pm_copy(cmd, sizeof(cmd),
-            "build/seed/pmini1.exe -o build/seed/pmini2.exe src/pm.c");
+            "build/seed/cprime1.exe -o build/seed/cprime2.exe src/pm.c");
     sh_run(cmd, &e2);
     pm_copy(cmd, sizeof(cmd),
-            "build/seed/pmini2.exe -o build/seed/pmini3.exe src/pm.c");
+            "build/seed/cprime2.exe -o build/seed/cprime3.exe src/pm.c");
     sh_run(cmd, &e3);
   }
   PmBytes a, b;
-  int have_a = pm_read_file("build/seed/pmini2.exe", &a);
-  int have_b = pm_read_file("build/seed/pmini3.exe", &b);
+  int have_a = pm_read_file("build/seed/cprime2.exe", &a);
+  int have_b = pm_read_file("build/seed/cprime3.exe", &b);
   int fixpoint = e2 == 0 && e3 == 0 && have_a && have_b && a.len == b.len
                  && bytes_eq(a.data, b.data, a.len);
-  text_str(&t, "pmini1 builds pmini2: ");
+  text_str(&t, "cprime1 builds cprime2: ");
   text_line(&t, e2 == 0 ? "ok" : "FAILED");
-  text_str(&t, "pmini2 builds pmini3: ");
+  text_str(&t, "cprime2 builds cprime3: ");
   text_line(&t, e3 == 0 ? "ok" : "FAILED");
-  text_line(&t, fixpoint ? "pmini2 == pmini3: yes" : "pmini2 == pmini3: NO");
+  text_line(&t, fixpoint ? "cprime2 == cprime3: yes" : "cprime2 == cprime3: NO");
 
   // 3. The fixpoint is a compiler only if it reproduces both corpora.
   static CCase cases[512];
@@ -4018,7 +4018,7 @@ static int gate_seed() {
     pm_copy(exe, sizeof(exe), "build/seed/t-");
     pm_append(exe, sizeof(exe), cases[i].name);
     pm_append(exe, sizeof(exe), ".exe");
-    pm_copy(cmd, sizeof(cmd), "build/seed/pmini2.exe -o ");
+    pm_copy(cmd, sizeof(cmd), "build/seed/cprime2.exe -o ");
     pm_append(cmd, sizeof(cmd), exe);
     pm_append(cmd, sizeof(cmd), " ");
     pm_append(cmd, sizeof(cmd), cases[i].path);
@@ -4051,22 +4051,22 @@ static int gate_seed() {
     VirtualFree(gm, 0, PM_MEM_RELEASE);
     checked++;
   }
-  text_str(&t, "pmini2 reproduces both corpora: ");
+  text_str(&t, "cprime2 reproduces both corpora: ");
   text_u64(&t, good); text_str(&t, "/"); text_u64(&t, checked);
   text_line(&t, " cases match the goldens");
 
-  // pmini2 must be the compiler, not merely a file with the right size.
+  // cprime2 must be the compiler, not merely a file with the right size.
   int identifies = 0;
   {
     PmProc h;
-    if (pm_spawn("build/seed/pmini2.exe -h", &h)) {
+    if (pm_spawn("build/seed/cprime2.exe -h", &h)) {
       identifies = h.exit == 0
                    && pm_contains(h.out, h.out_len,
-                                  "pmini - a small, fast C++17 compiler");
+                                  "cprime - a small, fast C++17 compiler");
       pm_proc_free(&h);
     }
-    text_line(&t, identifies ? "pmini2 identifies itself as pmini: yes"
-                             : "pmini2 identifies itself as pmini: NO");
+    text_line(&t, identifies ? "cprime2 identifies itself as cprime: yes"
+                             : "cprime2 identifies itself as cprime: NO");
   }
   if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
   if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
@@ -4189,7 +4189,7 @@ static int pm_tool_main(cstr* argv, u32 argc) {
   if (pm_eq(cmd, "-CountLines")) return do_count_lines();
 
   if (cmd[0] == 0 || pm_eq(cmd, "-h")) {
-    pm_ws(o, "pmini gate runner\r\n");
+    pm_ws(o, "cprime gate runner\r\n");
     pm_ws(o, "usage: run.exe -Gate build | -Calibrate | -CountLines | -Gate list\r\n");
     return cmd[0] ? 0 : 1;
   }

@@ -1,4 +1,4 @@
-// pmini - the byte sink and the module it fills.
+// cprime - the byte sink and the module it fills.
 //
 // The backend is one function surface: pm_stmt() decides what to emit at the
 // point of parse and the encoder writes the bytes; the object writer that turns
@@ -49,7 +49,7 @@ static void pm_buf_grow(PmBuf* b) {
 }
 
 // The sink is written one machine-code byte at a time by the encoder, and the
-// compiler pmini ships from does not inline: G7.1 put this one function at 70
+// compiler cprime ships from does not inline: G7.1 put this one function at 70
 // per-mille of the corpus profile - a call, a prologue and an epilogue per byte
 // of code.  The fast path is a bounds test and a store, in place; only a full
 // buffer reaches the function.  `b` and `v` are the parameters and neither is a
@@ -179,10 +179,10 @@ struct PmArchiveFile {
 };
 
 // A conservative alias from a native MSVC C++ decorated spelling to the
-// spelling pmini uses for the same simple class/namespace member.  Ambiguous
+// spelling cprime uses for the same simple class/namespace member.  Ambiguous
 // aliases are retained but never extracted.
 struct PmArchiveEquiv {
-  cstr              name;       // pmini spelling
+  cstr              name;       // cprime spelling
   cstr              decorated;  // MSVC decorated spelling
   PmArchiveMember*  member;
   PmArchiveEquiv*   next;
@@ -222,7 +222,7 @@ struct PmOutSym {
   PmOutSym*   weak_target;  // COFF weak external's default target, when present
   u32         index;       // this symbol's own position in `syms`: its symbol id
   // A *host* address: a symbol the caller of the runtime-code-generation library
-  // supplied with `pmini_add_symbol`, so compiled code can call back into the
+  // supplied with `cprime_add_symbol`, so compiled code can call back into the
   // program that is compiling it.  Zero means "no", and the linker then resolves
   // the symbol the way the object writer does - against the image's own sections
   // or against a DLL export.

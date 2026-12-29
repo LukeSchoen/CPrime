@@ -1,4 +1,4 @@
-// pmini's shipped <vector> - a dynamic array, written from scratch.  It is the
+// cprime's shipped <vector> - a dynamic array, written from scratch.  It is the
 // subset the rest of C++ is written with: the size and fill constructors, the
 // initializer-list constructor (and the class-template deduction that makes
 // `std::vector v{1, 2, 3}` a `std::vector<int>`), `push_back`/`pop_back`, the
@@ -8,11 +8,11 @@
 // Storage is one `new T[cap]`; the live prefix is `size_` elements long.  The
 // header holds to one discipline the compiler's allocation path asks for: an
 // array allocation hands back *zero* storage and does not run the element type's
-// constructor (`new T[n]` is storage-only in pmini), so a type whose all-zero
+// constructor (`new T[n]` is storage-only in cprime), so a type whose all-zero
 // state is its empty state is the shape that lives in a vector.  `vector`, and
 // the shipped `string` beside it, keep that shape.
-#ifndef PMINI_VECTOR
-#define PMINI_VECTOR
+#ifndef CPRIME_VECTOR
+#define CPRIME_VECTOR
 
 #include <cstddef>
 #include <initializer_list>

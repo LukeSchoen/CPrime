@@ -2,7 +2,7 @@
 // definition writes no `static` (the standard forbids it), so taking the flag
 // from the definition's specifier list cleared it and `R::Set(29)` then read as
 // "a member used outside a member function" (`build/mgr-probe13.cpp`, where cpc
-// exits 0 and pmini exited 5).  The static data member is defined out of class
+// exits 0 and cprime exited 5).  The static data member is defined out of class
 // here too, which is the same shape.
 extern "C" int printf(const char*, ...);
 

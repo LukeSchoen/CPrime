@@ -1,8 +1,8 @@
-// Compatibility bridge for CPrime's exception runtime header.  The pmini
+// Compatibility bridge for CPrime's exception runtime header.  The cprime
 // runtime keeps the same observable handles; these inline names let source
-// written against CPrime's __cpc_eh_* API use pmini's <exception> state.
-#ifndef PMINI_CPRIME_EXCEPTION_H
-#define PMINI_CPRIME_EXCEPTION_H
+// written against CPrime's __cpc_eh_* API use cprime's <exception> state.
+#ifndef CPRIME_EXCEPTION_H
+#define CPRIME_EXCEPTION_H
 
 #include <exception>
 

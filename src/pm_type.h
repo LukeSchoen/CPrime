@@ -1,4 +1,4 @@
-// pmini - the type model.
+// cprime - the type model.
 //
 // A type is one small value in the arena with a pointer to its compound parts,
 // which is what the architecture asks for: one derivation per use, identity by
@@ -336,7 +336,7 @@ static PmType* pm_strip_cv(PmType* t) {
 // of the referenced type is used").  Forgetting this answered 8 for
 // `sizeof(int&)` - the reference is pointer-sized here - which is a silent wrong
 // answer wherever a header sizes a type it wrote as `T&&`
-// (`sizeof(decltype(std::declval<T>()))`, `build/rf1.cpp`: cpc 4 / pmini 8).
+// (`sizeof(decltype(std::declval<T>()))`, `build/rf1.cpp`: cpc 4 / cprime 8).
 static u32 pm_sizeof_measure(PmType* t, int want_align) {
   t = pm_strip_cv(t);
   while (t && (t->kind == PM_TY_LREF || t->kind == PM_TY_RREF)) {

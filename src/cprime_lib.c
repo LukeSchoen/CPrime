@@ -1,4 +1,4 @@
-// pmini - the library translation unit.
+// cprime - the library translation unit.
 //
 // The same stage chunks the executable is built from, in the same order, with
 // the *library* driver in place of the command-line one.  Nothing else differs:

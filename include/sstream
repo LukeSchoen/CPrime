@@ -1,4 +1,4 @@
-// pmini's shipped <sstream> - `basic_stringbuf` and the three string streams,
+// cprime's shipped <sstream> - `basic_stringbuf` and the three string streams,
 // written from scratch.  The buffer is a `std::string` and a cursor: the put
 // side writes at the cursor (appending when it is at the end, exactly what the
 // `app` open mode asks for) and the get side reads at it, so one object serves
@@ -6,7 +6,7 @@
 //
 // The three stream classes derive from *both* `basic_istream` and
 // `basic_ostream` so that `std::istream& in = s; std::ostream& out = s;` works
-// the way the standard says.  pmini has no virtual base classes yet, so the two
+// the way the standard says.  cprime has no virtual base classes yet, so the two
 // `basic_ios` subobjects are two, and the string stream's own members - state,
 // `clear`, `rdbuf`, `str` - forward to the one shared buffer and to the *input*
 // side's state bits, which is where a read records what it saw.

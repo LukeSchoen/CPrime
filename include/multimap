@@ -1,8 +1,8 @@
 // <multimap> - the standard keeps the sorted associative container next to its
 // unique-key sibling, so this header is the one `<map>` already defines
 // `std::multimap` in (equal keys kept in insertion order).
-#ifndef PMINI_MULTIMAP
-#define PMINI_MULTIMAP
+#ifndef CPRIME_MULTIMAP
+#define CPRIME_MULTIMAP
 
 #include <map>
 

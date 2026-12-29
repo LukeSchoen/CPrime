@@ -8,7 +8,7 @@
 //   - the same for a class with a virtual function and no written constructor.
 // The order of the two constructor calls is fixed: the namespace-scope object is
 // built before `main`, the local static on its first execution.  The golden is
-// recorded from pmini and `-Gate goldens` proves it against cpc.
+// recorded from cprime and `-Gate goldens` proves it against cpc.
 #include <cstdio>
 
 int constructions = 0;

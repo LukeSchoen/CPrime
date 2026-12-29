@@ -1,4 +1,4 @@
-// pmini's shipped <string_view> - a non-owning view of a character array, written
+// cprime's shipped <string_view> - a non-owning view of a character array, written
 // from scratch.  It is deliberately the subset the rest of C++ is written with:
 // construction from a `const char*` or a (pointer, count) pair, `size`/`data`,
 // `substr`, the trimming mutations, `compare`/`find`, and the comparison
@@ -6,16 +6,16 @@
 //
 // The members are not `constexpr` here: a view used in a constant expression is a
 // later decision, and a non-constexpr member is callable at run time either way.
-#ifndef PMINI_STRING_VIEW
-#define PMINI_STRING_VIEW
+#ifndef CPRIME_STRING_VIEW
+#define CPRIME_STRING_VIEW
 
 #include <cstddef>
 #include <cstring>
 
 namespace std {
 
-#ifndef PMINI_CHAR_TRAITS_DEFINED
-#define PMINI_CHAR_TRAITS_DEFINED
+#ifndef CPRIME_CHAR_TRAITS_DEFINED
+#define CPRIME_CHAR_TRAITS_DEFINED
 template <class CharT>
 struct char_traits {
   typedef CharT char_type;

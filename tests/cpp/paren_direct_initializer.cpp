@@ -1,11 +1,11 @@
 // A parenthesised *value* after a declarator name is a direct-initializer, not a
 // parameter list.  cpc accepts `int number(9);` at file scope and
-// `const char* text("tiny");` in a body; pmini refused both at the parameter
+// `const char* text("tiny");` in a body; cprime refused both at the parameter
 // list until the suffix learned to leave the `(` alone (the rule is at
 // `pm_paren_cannot_be_params` in src/pm_parse.h).  The controls beside them -
 // a prototype, a function-typed declarator and a class-typed object - must keep
 // their meaning, which is what `declared` and `wrapped` are for.  The golden is
-// recorded from pmini and `-Gate goldens` proves it against cpc.
+// recorded from cprime and `-Gate goldens` proves it against cpc.
 #include <cstdio>
 
 int seed = 7;

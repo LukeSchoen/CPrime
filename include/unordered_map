@@ -8,8 +8,8 @@
 // Shipped: `operator[]`, insert/find/count/at/erase(rekey)/erase(iterator)/
 // clear, `reserve`, begin/end, size/empty, copy and move.  Not shipped: the
 // local iterators, `bucket_count`/`load_factor` and the node handles.
-#ifndef PMINI_UNORDERED_MAP
-#define PMINI_UNORDERED_MAP
+#ifndef CPRIME_UNORDERED_MAP
+#define CPRIME_UNORDERED_MAP
 
 #include <cstddef>
 #include <functional>

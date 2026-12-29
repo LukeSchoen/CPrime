@@ -1,4 +1,4 @@
-// pmini's shipped <istream> - `basic_istream`, written from scratch.  The
+// cprime's shipped <istream> - `basic_istream`, written from scratch.  The
 // unformatted operations (`read`, `get`, `getline`, `ignore`, `peek`) go
 // through the buffer, `gcount()` is what the last one extracted, and the
 // formatted `operator>>` overloads skip leading whitespace (unless `skipws` is

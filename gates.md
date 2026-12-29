@@ -1,4 +1,4 @@
-# pmini gates
+# cprime gates
 
 A gate is a command and a pass condition. A claim without a passing command is
 not evidence. Gate commands write transient reports under `build/`; they do not
@@ -9,7 +9,7 @@ write project logs or maintain historical run records.
 From the repository root:
 
 ```text
-..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\cprime.exe src\pm.c
 ..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
@@ -49,7 +49,7 @@ powershell -File tools\cppcensus.ps1 -Filter 'test_filesystem*'
 Rows carrying `-fcoroutines` are C++20 and reported separately. Rows requiring a
 link library outside the kernel32-only contract are compile-checked and marked
 `platform-compile-only`; multi-source rows are marked until object-set linking
-is exposed by the pmini command line.
+is exposed by the cprime command line.
 
 ## Commands
 
@@ -90,7 +90,7 @@ size; `-Gate list` prints the implemented command list.
 
 ### G0 - build
 
-- G0.1: two consecutive builds are byte-identical, `pmini -h` exits 0, and the
+- G0.1: two consecutive builds are byte-identical, `cprime -h` exits 0, and the
   runner builds the expected artifact.
 - G0.2: `baseline/bootstrap.txt` names one host command and one link set.
 - G0.3: the build names `src/pm.c` as its only translation unit.
@@ -105,7 +105,7 @@ size; `-Gate list` prints the implemented command list.
 ### G2 - objects and C
 
 - G2.1: every C case compiles, links, runs, and matches its golden.
-- G2.2: `pmini -run` returns the program exit code and output.
+- G2.2: `cprime -run` returns the program exit code and output.
 - G2.3: every ABI vector matches the host ABI golden.
 - G2.4: repeated object builds and compiler rebuilds produce identical objects.
 - G2.5: `-S` emits mnemonic AT&T assembly from the instruction-emission path
@@ -163,11 +163,11 @@ size; `-Gate list` prints the implemented command list.
 
 ### G8 - bootstrap and coverage
 
-- G8.1: `pmini1` builds `pmini2`, `pmini2` builds `pmini3`,
-  `pmini2 == pmini3`, and the self-built compiler reproduces corpus goldens.
-- G8.2: the checked-in TCC host builds `pmini1` from `src/pm.c` without
-  invoking CPrime, `pmini1` builds `pmini2`, `pmini2` builds a byte-identical
-  `pmini3`, and `pmini2` reproduces both behavior corpora.
+- G8.1: `cprime1` builds `cprime2`, `cprime2` builds `cprime3`,
+  `cprime2 == cprime3`, and the self-built compiler reproduces corpus goldens.
+- G8.2: the checked-in TCC host builds `cprime1` from `src/pm.c` without
+  invoking CPrime, `cprime1` builds `cprime2`, `cprime2` builds a byte-identical
+  `cprime3`, and `cprime2` reproduces both behavior corpora.
 - G8.3: the named CPrime subset compiles, divergences name their clause, the
   census has no crashes, and neither coverage column drops below its zero-loss
   baseline.
@@ -180,7 +180,7 @@ the host-compiler-only required tiers.
 
 - G9.1: a packed image carries its headers, installs into an isolated directory,
   compiles without `-I`, runs, and rejects a modified payload.
-- G9.2: `libpmini` compiles an in-memory source, links it in-process, calls the
+- G9.2: `libcprime` compiles an in-memory source, links it in-process, calls the
   result, supports a host callback, writes a runnable executable, and matches
   its export declarations.
 

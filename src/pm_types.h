@@ -1,4 +1,4 @@
-// pmini - forward typedefs for every compiler record.
+// cprime - forward typedefs for every compiler record.
 //
 // C does not put struct and enum tags in the ordinary identifier namespace.
 // These declarations give every tag one stable typedef before any stage header
@@ -34,8 +34,8 @@ typedef struct PmFnLocal PmFnLocal;
 typedef struct PmFnState PmFnState;
 typedef struct PmFuncSpec PmFuncSpec;
 typedef struct PmHide PmHide;
-typedef struct PminiExt PminiExt;
-typedef struct PminiState PminiState;
+typedef struct CprimeExt CprimeExt;
+typedef struct CprimeState CprimeState;
 typedef struct PmJmp PmJmp;
 typedef struct PmKwRow PmKwRow;
 typedef struct PmLexBlk PmLexBlk;

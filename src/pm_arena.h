@@ -1,4 +1,4 @@
-// pmini - the arena.
+// cprime - the arena.
 //
 // One bump allocator for the whole run; it never frees.  It is a chain of
 // fixed-size chunks rather than one block so that it can grow without moving

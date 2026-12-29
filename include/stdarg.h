@@ -1,7 +1,7 @@
-// pmini's <stdarg.h> - a va_list is the byte cursor into the Microsoft x64
+// cprime's <stdarg.h> - a va_list is the byte cursor into the Microsoft x64
 // eight-byte argument slots; the compiler builtins spill and advance it.
-#ifndef PMINI_STDARG_H
-#define PMINI_STDARG_H
+#ifndef CPRIME_STDARG_H
+#define CPRIME_STDARG_H
 
 typedef char* __builtin_va_list;
 typedef char* va_list;

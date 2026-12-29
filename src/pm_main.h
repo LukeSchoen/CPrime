@@ -1,6 +1,6 @@
-// pmini - the driver: the command line, the file reader, and the run.
+// cprime - the driver: the command line, the file reader, and the run.
 //
-// Phase 0 deliverable: a pmini that builds, prints usage, and tokenises a file
+// Phase 0 deliverable: a cprime that builds, prints usage, and tokenises a file
 // without emitting anything (plan.md).  The options that arrive with later
 // phases are recognised here and answered with a coded diagnostic naming the
 // phase they belong to, so the command line is complete from the start and
@@ -79,8 +79,8 @@ struct PmArgs {
 };
 
 static void pm_usage(handle h) {
-  pm_ws(h, "pmini - a small, fast C++17 compiler\r\n");
-  pm_ws(h, "usage: pmini [-h] [-E] [-tokens] [-stats] [-c] [-S] [-run] [-why-expr]\r\n");
+  pm_ws(h, "cprime - a small, fast C++17 compiler\r\n");
+  pm_ws(h, "usage: cprime [-h] [-E] [-tokens] [-stats] [-c] [-S] [-run] [-why-expr]\r\n");
   pm_ws(h, "             [-Idir] [-Dname[=value]] [-Uname] [-o out] file\r\n");
   pm_ws(h, "  -h         print this help and exit\r\n");
   pm_ws(h, "  -E         preprocess only                  (phase 1)\r\n");
@@ -106,7 +106,7 @@ static void pm_usage(handle h) {
   pm_ws(h, "  input       .c/.cpp/.cc/.cxx compile, .s/.S/.asm assemble,\r\n");
   pm_ws(h, "              .obj/.lib link, or - for stdin\r\n");
   pm_ws(h, "  -pack <dir>  copy the image with <dir>'s tree appended as its payload,\r\n");
-  pm_ws(h, "               which a packed pmini unpacks under %LOCALAPPDATA% on first use\r\n");
+  pm_ws(h, "               which a packed cprime unpacks under %LOCALAPPDATA% on first use\r\n");
   pm_ws(h, "  -print-search-dirs  print the include and library layout and exit\r\n");
 }
 
@@ -561,7 +561,7 @@ static int pm_pp_prepare_paths(PmArgs* a, Pp* pp, PmArena* arena,
 
 static void pm_print_stats(const PmUnit* u, const PmArena* ar) {
   handle o = GetStdHandle(PM_STD_OUT);
-  pm_ws(o, "pmini: tokens ");
+  pm_ws(o, "cprime: tokens ");
   pm_write_u64(o, u->ntoks - 1);   // the END token is the terminator, not input
   pm_ws(o, ", decls ");
   pm_write_u64(o, u->decls);
@@ -591,7 +591,7 @@ static void pm_print_stats(const PmUnit* u, const PmArena* ar) {
 static void pm_write_function_map(PmP* p, cstr path) {
   static char buf[1 << 16];
   u64 n = 0;
-  cstr head = "# pmini function map: name offset size\n";
+  cstr head = "# cprime function map: name offset size\n";
   for (u32 i = 0; head[i] && n + 1 < sizeof(buf); i++) buf[n++] = head[i];
   for (u32 i = 0; i < p->obj->nsyms && n + 128 < sizeof(buf); i++) {
     PmOutSym* s = p->obj->syms[i];
@@ -822,7 +822,7 @@ static u32 pm_run_link_inputs(PmArgs* a, handle out, handle err, PmArena* arena)
       pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "cannot write the archive");
       return PM_E_INTERNAL;
     }
-    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, "cprime: wrote ");
     pm_ws(out, path);
     pm_ws(out, "\r\n");
     return PM_OK;
@@ -853,7 +853,7 @@ static u32 pm_run_link_inputs(PmArgs* a, handle out, handle err, PmArena* arena)
   cstr* resolved = (cstr*)pm_alloc0(arena, (a->libs.n + 1) * sizeof(cstr), 8);
   cstr* direct = (cstr*)pm_alloc0(arena, (a->libs.n + 1) * sizeof(cstr), 8);
   if (!resolved || !direct) {
-    pm_ws(err, "pmini: link arena used ");
+    pm_ws(err, "cprime: link arena used ");
     pm_write_u64(err, arena->total);
     pm_ws(err, " bytes before the allocation failed\r\n");
     pm_diag(err, "PM0004", a->input, 0, 0, "the linker could not start");
@@ -871,7 +871,7 @@ static u32 pm_run_link_inputs(PmArgs* a, handle out, handle err, PmArena* arena)
       }
     }
     // Keep the conventional library name available as a DLL fallback even
-    // when its import archive was loaded; some exports (and pmini's CRT name
+    // when its import archive was loaded; some exports (and cprime's CRT name
     // aliases) are resolved by the loader by DLL name.
     direct[ndirect++] = a->libs.v[i];
   }
@@ -905,7 +905,7 @@ static u32 pm_run_link_inputs(PmArgs* a, handle out, handle err, PmArena* arena)
     }
   }
   pm_write_link_dep(path, a, resolved, nresolved);
-  pm_ws(out, "pmini: wrote ");
+  pm_ws(out, "cprime: wrote ");
   pm_ws(out, path);
   pm_ws(out, "\r\n");
   return PM_OK;
@@ -956,7 +956,7 @@ static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a,
         return PM_E_INTERNAL;
       }
     }
-    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, "cprime: wrote ");
     pm_ws(out, path);
     pm_ws(out, "\r\n");
     return PM_OK;
@@ -966,7 +966,7 @@ static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a,
       pm_diag(err, "PM0031", path, 0, 0, lerr ? lerr : "cannot write assembly");
       return PM_E_INTERNAL;
     }
-    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, "cprime: wrote ");
     pm_ws(out, path);
     pm_ws(out, "\r\n");
     return PM_OK;
@@ -977,7 +977,7 @@ static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a,
       return PM_E_INTERNAL;
     }
     if (!a->run) {
-      pm_ws(out, "pmini: wrote ");
+      pm_ws(out, "cprime: wrote ");
       pm_ws(out, path);
       pm_ws(out, "\r\n");
       return PM_OK;
@@ -1002,7 +1002,7 @@ static u32 pm_write_assembled_image(PmObj* obj, PmArgs* a,
       return PM_E_INTERNAL;
     }
     if (!a->run) {
-      pm_ws(out, "pmini: wrote ");
+      pm_ws(out, "cprime: wrote ");
       pm_ws(out, path);
       pm_ws(out, "\r\n");
       return PM_OK;
@@ -1243,7 +1243,7 @@ static int pm_merge_obj(PmObj* dst, PmObj* src, cstr* err) {
   for (u32 i = 0; i < src->nsyms; i++) {
     PmOutSym* s = src->syms[i];
     PmOutSym* d = 0;
-    int special = pm_eq(s->name, "__pmini_init") || pm_eq(s->name, "__pmini_fini");
+    int special = pm_eq(s->name, "__cprime_init") || pm_eq(s->name, "__cprime_fini");
     int local = !s->is_global || special
                 || (s->name[0] == '.' && s->name[1] == 'L');
     if (s->defined && local) {
@@ -1379,7 +1379,7 @@ static u32 pm_build_combined(PmArgs* a, PmArena* arena,
   }
   pm_write_link_dep(path, a, resolved, nresolved);
   if (!a->run) {
-    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, "cprime: wrote ");
     pm_ws(out, path);
     pm_ws(out, "\r\n");
     return PM_OK;
@@ -1690,13 +1690,13 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
                 : pm_obj_write_asm_bytes(obj, path, &lerr);
     if (!wrote) {
       handle e2 = GetStdHandle(PM_STD_ERR);
-      pm_ws(e2, "pmini: error PM0031: cannot write assembly: ");
+      pm_ws(e2, "cprime: error PM0031: cannot write assembly: ");
       pm_ws(e2, lerr ? lerr : "unknown reason");
       pm_ws(e2, "\r\n");
       return PM_E_INTERNAL;
     }
     pm_write_source_dep(a, pp);
-    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, "cprime: wrote ");
     pm_ws(out, path);
     pm_ws(out, "\r\n");
     return PM_OK;
@@ -1706,14 +1706,14 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
     // and the base relocations are the image's business and are not reached.
     if (!pm_obj_write_coff(obj, path, &lerr)) {
       handle e2 = GetStdHandle(PM_STD_ERR);
-      pm_ws(e2, "pmini: error PM0031: cannot write the object: ");
+      pm_ws(e2, "cprime: error PM0031: cannot write the object: ");
       pm_ws(e2, lerr ? lerr : "unknown reason");
       pm_ws(e2, "\r\n");
       return PM_E_INTERNAL;
     }
     if (!a->run) {
       pm_write_source_dep(a, pp);
-      pm_ws(out, "pmini: wrote ");
+      pm_ws(out, "cprime: wrote ");
       pm_ws(out, path);
       pm_ws(out, "\r\n");
       return PM_OK;
@@ -1721,7 +1721,7 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
   }
   if (!pm_obj_write_exe(&k, path, a->libs.v, a->libs.n, "_start", &lerr)) {
       handle e2 = GetStdHandle(PM_STD_ERR);
-      pm_ws(e2, "pmini: error PM0031: cannot link: ");
+      pm_ws(e2, "cprime: error PM0031: cannot link: ");
       pm_ws(e2, lerr ? lerr : "unknown reason");
       pm_ws(e2, "\r\n");
       return PM_E_INTERNAL;
@@ -1738,7 +1738,7 @@ static u32 pm_run_inner(PmArgs* a, PmArena* arena) {
       pm_write_u64(out, hz ? (u64)((t_d - t_c) * 1000000 / hz) : 0);
       pm_ws(out, "\r\n");
     }
-    pm_ws(out, "pmini: wrote ");
+    pm_ws(out, "cprime: wrote ");
     pm_ws(out, path);
     pm_ws(out, "\r\n");
     return PM_OK;
@@ -1780,7 +1780,7 @@ static u32 pm_run_batch(cstr path, int keep_going, int markers) {
   PmBytes file;
   if (!pm_read_file(path, &file)) {
     handle e = GetStdHandle(PM_STD_ERR);
-    pm_ws(e, "pmini: error PM0018: cannot read batch file: ");
+    pm_ws(e, "cprime: error PM0018: cannot read batch file: ");
     pm_ws(e, path);
     pm_ws(e, "\r\n");
     return PM_E_FILE;

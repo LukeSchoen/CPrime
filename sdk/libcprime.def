@@ -1,0 +1,21 @@
+LIBRARY libcprime.dll
+
+; The exports of libcprime.dll - the whole public surface, one name per function
+; in sdk/cprime.h, and nothing else.  The library is built with -rdynamic, so
+; this file is not what puts the names in the export table; it is the list a
+; reader checks the table against, and the import library a host links with when
+; it would rather link than call LoadLibraryA itself.
+EXPORTS
+    cprime_new
+    cprime_delete
+    cprime_error
+    cprime_set_error_func
+    cprime_add_include_path
+    cprime_define_symbol
+    cprime_add_library
+    cprime_add_symbol
+    cprime_compile_string
+    cprime_compile_string_file
+    cprime_relocate
+    cprime_get_symbol
+    cprime_output_file

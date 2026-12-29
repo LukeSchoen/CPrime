@@ -1,6 +1,6 @@
-// pmini's shipped <errno.h> - the C spelling of <cerrno>.
-#ifndef PMINI_ERRNO_H
-#define PMINI_ERRNO_H
+// cprime's shipped <errno.h> - the C spelling of <cerrno>.
+#ifndef CPRIME_ERRNO_H
+#define CPRIME_ERRNO_H
 
 #include <cerrno>
 

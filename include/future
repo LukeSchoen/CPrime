@@ -1,8 +1,8 @@
-// pmini's <future>: shared result state, deferred execution and the launch-policy
+// cprime's <future>: shared result state, deferred execution and the launch-policy
 // async surface.  Jobs are arity-specialized because member packs are not
 // expressible in either compiler this tree targets.
-#ifndef PMINI_FUTURE
-#define PMINI_FUTURE
+#ifndef CPRIME_FUTURE
+#define CPRIME_FUTURE
 
 #include <cstddef>
 #include <condition_variable>

@@ -1,4 +1,4 @@
-// pmini - one translation unit.
+// cprime - one translation unit.
 //
 // Every file under src/ is #included here, in dependency order, and nothing else
 // is compiled (gates.md, G0.3): one translation unit means the hot loop can be

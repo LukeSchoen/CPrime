@@ -3,11 +3,11 @@
 // parameters and nested type aliases.  It is deliberately a subset; a trait is
 // here when it is built from those pieces, not merely declared.
 //
-// Every trait below is compiled by pmini itself, so the header is also a
+// Every trait below is compiled by cprime itself, so the header is also a
 // conformance test: if the compiler loses one of those mechanisms, this file
 // stops compiling and a gate goes red.
-#ifndef PMINI_TYPE_TRAITS
-#define PMINI_TYPE_TRAITS
+#ifndef CPRIME_TYPE_TRAITS
+#define CPRIME_TYPE_TRAITS
 
 #include <cstddef>
 

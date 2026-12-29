@@ -1,12 +1,12 @@
-# pmini exploration of CPrime's C++17 conformance corpus (G8.3).
+# cprime exploration of CPrime's C++17 conformance corpus (G8.3).
 #
 # Each line is `<verdict> <path> <clause>`.
-#   pass  the file must compile with `pmini -c`; the gate fails if it does not.
+#   pass  the file must compile with `cprime -c`; the gate fails if it does not.
 #   wip   the file does not compile yet; the divergence is recorded with the
 #         clause it belongs to, and does not fail the gate.  Growing this list
 #         into the `pass` list is what the exploration measures.
 #
-# Paths are relative to the pmini directory.  Files that `#include "..."` a
+# Paths are relative to the cprime directory.  Files that `#include "..."` a
 # sibling are left out until the include path is part of the run.
 
 # --- the named subset that must compile ---

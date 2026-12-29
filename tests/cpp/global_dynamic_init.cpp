@@ -1,6 +1,6 @@
 // A namespace-scope object built by a constructor: `P g(5);`, `P g{7};` and
-// `P g = P(9);` (elided).  The bytes are built by a synthesised `__pmini_init`
-// that `_start` runs before main, and the destructors by `__pmini_fini` after it
+// `P g = P(9);` (elided).  The bytes are built by a synthesised `__cprime_init`
+// that `_start` runs before main, and the destructors by `__cprime_fini` after it
 // returns - in reverse order of construction.
 extern "C" int printf(const char*, ...);
 

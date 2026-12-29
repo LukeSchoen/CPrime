@@ -1,4 +1,4 @@
-// pmini - the object writer: a PE32+ image with an import table.
+// cprime - the object writer: a PE32+ image with an import table.
 //
 // The compiler emits one module and this turns it into a Windows executable.  A
 // symbol the module does not define is looked for in the libraries named on the
@@ -149,7 +149,7 @@ static u32 pm_link_resolve(PmLink* k, cstr* missing_name) {
           return 0;
         }
         handle e = GetStdHandle(PM_STD_ERR);
-        pm_ws(e, "pmini: unresolved dll: ");
+        pm_ws(e, "cprime: unresolved dll: ");
         pm_ws(e, s->import_dll_name);
         pm_ws(e, "\r\n");
         nmissing++;
@@ -215,7 +215,7 @@ static u32 pm_link_resolve(PmLink* k, cstr* missing_name) {
         return 0;
       }
       handle e = GetStdHandle(PM_STD_ERR);
-      pm_ws(e, "pmini: unresolved symbol: ");
+      pm_ws(e, "cprime: unresolved symbol: ");
       pm_ws(e, s->name);
       pm_ws(e, "\r\n");
       nmissing++;
@@ -230,7 +230,7 @@ static u32 pm_link_resolve(PmLink* k, cstr* missing_name) {
 
 // --- CRT compatibility entry points ----------------------------------------
 //
-// A pmini image imports the ordinary C runtime from msvcrt.  Native MSVC
+// A cprime image imports the ordinary C runtime from msvcrt.  Native MSVC
 // objects compiled for the UCRT can still arrive inside static libraries, and
 // their inline stdio wrappers reference `__stdio_common_*`; the CL platform
 // headers also name `__acrt_iob_func` and `_ftelli64`, neither of which is
@@ -291,7 +291,7 @@ static int pm_link_emit_crt_compat(PmObj* o) {
     PmOutSym* s = pm_link_compat_begin(o, "__stdio_common_vfprintf");
     if (s) {
       PmOutSym* vf = pm_link_crt_import(
-        o, "__pmini_msvcrt_vfprintf", "msvcrt", "vfprintf");
+        o, "__cprime_msvcrt_vfprintf", "msvcrt", "vfprintf");
       if (!vf) return 0;
       x_mov_rr(b, X_10, X_8);
       x_mov_rm(b, X_8, X_SP, 0x28);
@@ -312,7 +312,7 @@ static int pm_link_emit_crt_compat(PmObj* o) {
     PmOutSym* s = pm_link_compat_begin(o, "__stdio_common_vsprintf");
     if (s) {
       PmOutSym* vs = pm_link_crt_import(
-        o, "__pmini_msvcrt_vsnprintf", "msvcrt", "_vsnprintf");
+        o, "__cprime_msvcrt_vsnprintf", "msvcrt", "_vsnprintf");
       if (!vs) return 0;
       x_mov_rr(b, X_10, X_9);
       x_mov_rm(b, X_9, X_SP, 0x30);
@@ -336,7 +336,7 @@ static int pm_link_emit_crt_compat(PmObj* o) {
     PmOutSym* s = pm_link_compat_begin(o, "__stdio_common_vsscanf");
     if (s) {
       PmOutSym* ss = pm_link_crt_import(
-        o, "__pmini_msvcrt_sscanf", "msvcrt", "sscanf");
+        o, "__cprime_msvcrt_sscanf", "msvcrt", "sscanf");
       if (!ss) return 0;
       enum { PM_SCAN_FORWARD = 16 };
       x_mov_rm(b, X_10, X_SP, 0x30);       // r10 = va_list
@@ -367,7 +367,7 @@ static int pm_link_emit_crt_compat(PmObj* o) {
     PmOutSym* s = pm_link_compat_begin(o, "__acrt_iob_func");
     if (s) {
       PmOutSym* iob = pm_link_crt_import(
-        o, "__pmini_msvcrt_iob_func", "msvcrt", "__iob_func");
+        o, "__cprime_msvcrt_iob_func", "msvcrt", "__iob_func");
       if (!iob) return 0;
       x_sub_ri(b, X_SP, 0x28);
       x_mov_mr(b, X_SP, 0x20, X_CX);
@@ -387,9 +387,9 @@ static int pm_link_emit_crt_compat(PmObj* o) {
     PmOutSym* s = pm_link_compat_begin(o, "_ftelli64");
     if (s) {
       PmOutSym* fd = pm_link_crt_import(
-        o, "__pmini_msvcrt_fileno", "msvcrt", "_fileno");
+        o, "__cprime_msvcrt_fileno", "msvcrt", "_fileno");
       PmOutSym* tell = pm_link_crt_import(
-        o, "__pmini_msvcrt_telli64", "msvcrt", "_telli64");
+        o, "__cprime_msvcrt_telli64", "msvcrt", "_telli64");
       if (!fd || !tell) return 0;
       x_sub_ri(b, X_SP, 0x28);
       pm_link_emit_call(o, fd);
@@ -409,7 +409,7 @@ static int pm_link_emit_crt_compat(PmObj* o) {
     PmOutSym* s = pm_link_compat_begin(o, "__vdecl_sin2");
     if (s) {
       PmOutSym* sin_fn = pm_link_crt_import(
-        o, "__pmini_msvcrt_sin", "msvcrt", "sin");
+        o, "__cprime_msvcrt_sin", "msvcrt", "sin");
       if (!sin_fn) return 0;
       x_sub_ri(b, X_SP, 0x38);
       static const u8 save_pair[] = {
@@ -477,7 +477,7 @@ struct PeSecInfo {
 // no entry point**, and with every symbol the unit does not define left
 // undefined, which is the whole point of a companion file
 // (`Classes/pass/static_member_linkage_other.cpp` defines what its partner
-// declares, and neither has a `main`).  A real linker consumes this; pmini's own
+// declares, and neither has a `main`).  A real linker consumes this; cprime's own
 // `-o`/`-run` path is untouched and still writes an image.
 static void coff_u16(PmBuf* b, u32 v) {
   pm_emit_byte(b, (u8)v);
@@ -496,7 +496,7 @@ static int pm_obj_write_coff(PmObj* o, cstr path, cstr* err_out) {
     0, ".text", ".rdata", ".data", ".bss", ".rsrc", ".drectve"
   };
   // Bits 20..23 hold log2(alignment)+1.  16-byte sections cover the x64
-  // natural alignment of every object pmini emits; leaving the field at zero
+  // natural alignment of every object cprime emits; leaving the field at zero
   // made static objects in the second translation unit start at a one-byte
   // boundary when the linker combined sections, even though each object's
   // offsets assumed its declared alignment.
@@ -794,10 +794,10 @@ static int pm_link_mark_live(PmLink* k, cstr entry_name) {
   for (u32 i = 0; i < o->nsyms; i++) {
     PmOutSym* s = o->syms[i];
     if (s->defined && s->is_func && s->section == PM_SEC_TEXT
-        && ((pm_eq_n(s->name, "__pmini_init", 12)
-             && (!s->name[12] || s->name[12] == '$'))
-            || (pm_eq_n(s->name, "__pmini_fini", 12)
-                && (!s->name[12] || s->name[12] == '$'))))
+        && ((pm_eq_n(s->name, "__cprime_init", 13)
+             && (!s->name[13] || s->name[13] == '$'))
+            || (pm_eq_n(s->name, "__cprime_fini", 13)
+                && (!s->name[13] || s->name[13] == '$'))))
       pm_link_mark_sym(o, live, queue, &tail, i);
   }
 

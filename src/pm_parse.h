@@ -1,4 +1,4 @@
-// pmini - the loop: declarations, statements and expressions, emitting as they
+// cprime - the loop: declarations, statements and expressions, emitting as they
 // are parsed.
 //
 // Everything the language has flows through here.  The parser never builds a
@@ -156,7 +156,7 @@ struct PmScope {
   int      borrowed;
   // The class whose members belong *at this scope*: the class's own name lookup
   // sits between the innermost block and the enclosing namespace
-  // ([basic.lookup.unqual]), and pmini keeps that position here rather than
+  // ([basic.lookup.unqual]), and cprime keeps that position here rather than
   // searching `class_sym` only after the whole chain.  A member body reads its
   // own data members through this, and a *namespace-scope* name of the same
   // spelling (`std::count`, `std::size`) must not win over them.
@@ -289,7 +289,7 @@ struct PmOutOfLineTmpl {
 
 // A namespace-scope object whose bytes are built at run time: `T g(args);` or
 // `T g{args};` where T has a constructor.  The storage lives in .bss and the
-// initializer's token span is kept, so a synthesised `__pmini_init` can run the
+// initializer's token span is kept, so a synthesised `__cprime_init` can run the
 // constructor before `main` (C++) - the same way a function-local static's
 // initializer would run on first use, except that a global runs at load.
 struct PmPendingInit {
@@ -769,7 +769,7 @@ struct PmP {
   // the evaluator's cells (`addr`) and the emitted object (`sym`), because the
   // same run must answer the same object in both.  The cap is a *translation
   // unit's* distinct literals: the self-host compiles `src/**`, which is more
-  // than the 64 an early cut allowed (pmini1 built pmini2 and then stopped at
+  // than the 64 an early cut allowed (cprime1 built cprime2 and then stopped at
   // pm_token.h with "too many distinct string literals"), so it is sized for the
   // compiler's own source.
   u32        lit_n;
@@ -814,7 +814,7 @@ struct PmP {
                             // (index + 1) for the call that follows
   PmPendingInit* ginits;    // namespace-scope objects built at run time
   PmPendingInit* ginit_tail;
-  u8         fini_emitted;  // `__pmini_fini` was emitted
+  u8         fini_emitted;  // `__cprime_fini` was emitted
   u8*        ce_mem;        // the constexpr evaluator's memory
   u32        ce_mem_n;
   PmType*    ce_last_ty;    // the type of the last object-valued operand, which
@@ -1043,7 +1043,7 @@ static void pm_perr_name(PmP* p, cstr pre, cstr name) {
 
 // The token readers and the four predicates are macros, not functions.  They
 // are asked once or more per token - G7.1 put `tk` and `tk_punct` together at
-// 112 per-mille of the corpus profile - and the compiler pmini ships from does
+// 112 per-mille of the corpus profile - and the compiler cprime ships from does
 // not inline at all (cpc -O1 emits a real call with a prologue for the smallest
 // static function), so every one of those was a call with a prologue and an
 // epilogue around two loads.  A macro is the same two loads with nothing around
@@ -4035,7 +4035,7 @@ static void gen_arith_immscale(PmP* p, u64 scale, int reg) {
     // value is *already* in RCX - the pointer compound assignment `p += n`
     // passes RCX here - because the load replaces the value with the scale and
     // `imul rcx, rcx` squares it: `Big* p; p += 2;` moved by 2*32*32 bytes
-    // instead of 2*32 (probe build/rs3.cpp, wrong under pmini and right under
+    // instead of 2*32 (probe build/rs3.cpp, wrong under cprime and right under
     // cpc).
     x_imul_ri(b, reg, (i32)scale);
   }
@@ -4243,7 +4243,7 @@ not_virtual:
   // A *pointer to data member* is the member's byte offset **plus one**: zero is
   // the null member pointer, so `int V::*p = &V::a;` where `a` sits at offset 0
   // must not read as null.  Folding the bare offset made `p == nullptr` true for
-  // every first member (probe `build/mp1.cpp`: cpc 0 / pmini 1 - a wrong answer,
+  // every first member (probe `build/mp1.cpp`: cpc 0 / cprime 1 - a wrong answer,
   // pre-existing), and `bool(p)`/`if (p)` false with it.  The dereference
   // subtracts the one back (`gen_member_ptr_access`, `pm_ce_member_ptr_place`).
   off++;
@@ -6854,7 +6854,7 @@ static cstr pm_pure_virtual_stub(PmP* p) {
   if (!p->pure_stub) {
     PmObj* o = p->obj;
     PmBuf* b = &o->sec[PM_SEC_TEXT];
-    PmOutSym* os = pm_obj_sym(o, "__pmini_pure_virtual");
+    PmOutSym* os = pm_obj_sym(o, "__cprime_pure_virtual");
     os->section = PM_SEC_TEXT;
     os->offset = b->n;
     os->defined = 1;
@@ -6865,7 +6865,7 @@ static cstr pm_pure_virtual_stub(PmP* p) {
     os->size = 3;
     p->pure_stub = 1;
   }
-  return "__pmini_pure_virtual";
+  return "__cprime_pure_virtual";
 }
 
 // Collect the dynamic class's complete-object hierarchy for its RTTI table.
@@ -6911,7 +6911,7 @@ static void pm_rtti_collect(PmType* root, PmType* ty, u32 at,
 //
 // The function slots themselves begin at vftable[0], matching the MSVC x64
 // vftable ABI.  Externally compiled objects install MSVC tables, so reserving
-// positive slots for pmini's own RTTI made a virtual call through such an object
+// positive slots for cprime's own RTTI made a virtual call through such an object
 // land two entries past the function it named.
 static void pm_emit_table_slots(PmP* p, cstr name, PmSym** slots, u32 n,
                                 PmType* ti_of) {
@@ -15722,7 +15722,7 @@ static PmType* pm_declarator_1(PmP* p, PmType* ty, PmTypeDecl* out) {
     } else if (tk_kw(p, PM_KW_NEW) || tk_kw(p, PM_KW_DELETE)) {
       // An allocation function: `operator new`, `operator delete` and the array
       // forms.  The name is spelled out so that a declaration and its definition
-      // meet.  pmini's own `new`/`delete` go straight to the frame allocator and
+      // meet.  cprime's own `new`/`delete` go straight to the frame allocator and
       // do not route through these, which is the limit this declaration records.
       cstr kw = tk_kw(p, PM_KW_NEW) ? "new" : "delete";
       tk_next(p);
@@ -16114,7 +16114,7 @@ static PmType* pm_type_suffix(PmP* p, PmType* ty) {
             pm_skip_attr_seq(p);
             // A parameter written with an array type is adjusted to a pointer
             // ([dcl.fct]): `int f(int out[4])` takes an `int*`, and a call may
-            // pass either an array or a pointer.  Real headers and pmini's own
+            // pass either an array or a pointer.  Real headers and cprime's own
             // source both write this.
             if (pty && pty->kind == PM_TY_ARRAY) pty = pm_ty_ptr(p->c, pty->base);
             // A parameter written with a function type - directly or, as CL's
@@ -16744,7 +16744,7 @@ static void eh_context_r10(PmP* p) {
   }
   x_mov_rm_sym32(p->obj, X_11, p->eh_tls_sym, 0);
   // TlsAlloc/TlsSetValue use the 64-entry TlsSlots array in the TEB (0x1480),
-  // not NT_TIB's static-ThreadLocalStoragePointer (0x58).  pmini allocates its
+  // not NT_TIB's static-ThreadLocalStoragePointer (0x58).  cprime allocates its
   // single index at process entry, so it is always in this first bank.
   static const u8 load[] = {
     0x4F, 0x8B, 0x94, 0xDA, 0x80, 0x14, 0x00, 0x00
@@ -18705,7 +18705,7 @@ static PmType* pm_type_of_unevaluated_ex(PmP* p, int unary_only) {
   // no longer exists) and a jump-list entry that the function's end patch would
   // write a displacement into - landing in *other* code.  `decltype(true ? 1 : 2)`
   // did exactly that and produced a program that faults
-  // (probe `build/tc1.cpp`: `pmini -run` exits 0xC0000409; every binary from run
+  // (probe `build/tc1.cpp`: `cprime -run` exits 0xC0000409; every binary from run
   // 195 back does the same, so this is pre-existing).  The label count, the jump
   // count and the definitions of the discarded labels are restored with the
   // bytes.  Every jump the operand makes is *inside* it - the operand is one
@@ -19029,7 +19029,7 @@ static void pm_structured_binding(PmP* p, int is_const, int is_ref, int is_rref,
     PmType* mt = m ? m->type : etys[i];
     PmType* dty = mt;
     if (is_const) dty = pm_ty_qual(p->c, dty, 1, 0);
-    // A bit-field binds to its storage unit's address, which pmini can take (a
+    // A bit-field binds to its storage unit's address, which cprime can take (a
     // packed field would be a read-modify-write; the corpus's fields are alone in
     // their unit, and the standard's own bit-field binding is a copy only for the
     // *value* case).
@@ -19869,7 +19869,7 @@ static void pm_local_declaration_ex(PmP* p, int is_condition, PmSym** out_first)
         // tests it, sets it, calls the constructor with the static's own
         // address and falls through on every later execution.  Before this the
         // storage simply stayed zero, so the object was never constructed:
-        // `build/mgr-fs3.cpp` answered 1 where cpc answers 0, and pmini's own
+        // `build/mgr-fs3.cpp` answered 1 where cpc answers 0, and cprime's own
         // shipped `<system_error>` left both category objects zeroed the same
         // way (include/system_error:181 and 186).
         char gfull[256];
@@ -20705,7 +20705,7 @@ static void gen_stmt(PmP* p) {
   // A statement nests inside a statement: `else if` is a nested `if`, so a
   // chain of them is a chain of frames - and a long enough one overflows the
   // stack.  CPrime's own suite carries an 11,000-branch `else if` chain (its
-  // parser-stack regression), which crashed pmini here.  A parser may reject a
+  // parser-stack regression), which crashed cprime here.  A parser may reject a
   // construct, but it may not crash on it (readme.md F5), so the depth is
   // bounded like the expression and instantiation budgets and the crossing is a
   // located diagnostic.  gen_stmt has a single exit, so the count is balanced
@@ -22615,7 +22615,7 @@ static PmSym* pm_find_conv_to_sym(PmType* cls, PmType* pt, PmType* refer) {
 static u32 pm_rank_one(PmP* p, PmType* A, PmType* P, int a_null);
 // one-argument constructor whose parameter that value converts to
 // ([dcl.init]/17.6.3 - `Text text = "ok";` calls `Text(const char*)`).  The best
-// rank wins, and a by-value record parameter is skipped: pmini's ABI hands such
+// rank wins, and a by-value record parameter is skipped: cprime's ABI hands such
 // a callee the address of a copy the *caller* made, which this path does not
 // build.
 // The converting constructor of `cls` for a source of type `from`, or 0.  A
@@ -24034,7 +24034,7 @@ static void gen_call_emit(PmP* p, PmSym* csym, PmSym** cands, u32 ncands,
       && cname[2] == 'm' && cname[3] == '_'
       && pm_simd_intrinsic(p, cname, ftype, argslots, argaddrs, argv,
                            nargs, out)) {
-    // Intrinsic declarations in the PMINI header have no out-of-line body;
+    // Intrinsic declarations in the CPRIME header have no out-of-line body;
     // the lowering above is the whole implementation.  Some call-resolution
     // paths mark the selected declaration used before reaching this emitter.
     if (csym && !csym->defined) csym->used = 0;
@@ -24802,7 +24802,7 @@ static void gen_call_emit(PmP* p, PmSym* csym, PmSym** cands, u32 ncands,
     gen_load_temp(p, virt_slot, 0, X_AX);
     if (csym && csym->is_dtor) {
       // MSVC's virtual destructor slot is its scalar deleting destructor, whose
-      // second argument says whether to free the object.  pmini frees after an
+      // second argument says whether to free the object.  cprime frees after an
       // explicit destructor or delete itself, so it asks only for destruction.
       x_xor_rr32(b, X_DX, X_DX);
     }
@@ -28647,7 +28647,7 @@ static u32 pm_va_first_gpr(PmP* p) {
   if (ret && ret->kind == PM_TY_RECORD && ret->size > 8) n++;
   if (p->cls && p->cur_func->is_member && !p->cur_func->is_static) n++;
   // Every fixed argument consumes one positional register slot, whether it is
-  // integer or floating-point.  pmini's va_list walks the single Microsoft
+  // integer or floating-point.  cprime's va_list walks the single Microsoft
   // register-save sequence, where each slot is eight bytes and varargs floating
   // values have their GPR shadow in the same position.
   n += ft->nparams;
@@ -29560,7 +29560,7 @@ static void gen_primary(PmP* p, PmVal* v) {
       // `l`/`L` is `long double`, and neither is `double`.  Only the `f` case was
       // read here, so `1.0L` came out `double` and `which(1.0L)` chose the
       // `double` overload - a silent wrong answer at run time
-      // (`build/mgr-probe6`, where pmini returned 3 and cpc 0).  The suffix is
+      // (`build/mgr-probe6`, where cprime returned 3 and cpc 0).  The suffix is
       // the *last* character, not any occurrence: a hexadecimal literal's digits
       // include `f` (`0x1.Fp3` is a plain `double`).
       char last = t->len ? t->text[t->len - 1] : 0;
@@ -29740,7 +29740,7 @@ static void gen_primary(PmP* p, PmVal* v) {
       // `noexcept(...)` around it must not see anything in it throw.  This used
       // to run `gen_unary` for real and keep only the type, so the operand *was*
       // executed - `int calls; int f(){ return ++calls; } int n = sizeof(f());`
-      // left `calls` at 1 (probe `build/sw1.cpp`, cpc 0 / pmini 10), the
+      // left `calls` at 1 (probe `build/sw1.cpp`, cpc 0 / cprime 10), the
       // forbidden silent wrong answer.  The type now comes from the
       // emit-and-roll-back probe, which also suspends the `noexcept` probe.
       //
@@ -30408,7 +30408,7 @@ static void gen_primary(PmP* p, PmVal* v) {
       // supply its own allocation call.
       PmSym* y = pm_find_name(p, nm);
       if (!y) {
-        // pmini has no prelude, so `operator new(n)` reaches the same entry this
+        // cprime has no prelude, so `operator new(n)` reaches the same entry this
         // compiler's own `new` uses - `_pm_alloc` with the size in RCX - and
         // `operator delete(p)` reaches `_pm_free` with the pointer in RCX.  The
         // signature is the ABI's, so the ordinary call path emits exactly that
@@ -31769,7 +31769,7 @@ static void gen_postfix(PmP* p, PmVal* v) {
         if (!ncands) { pm_perr(p, "member function lookup failed"); return; }
         // A *called* member function is what this path emits.  A member function
         // named as a value (`s.f` with no call - a bound member pointer, which
-        // pmini does not model) has to be a diagnostic: treating it as a call
+        // cprime does not model) has to be a diagnostic: treating it as a call
         // read an argument list that is not there.
         if (!exh && !tk_punct(p, PM_PP_LPAREN)) {
           pm_perr(p, "a member function used as a value is not modelled here");
@@ -33845,7 +33845,7 @@ static void pm_define_out_of_line(PmP* p, PmType* ret, PmSpec* sp) {
     // static member function writes no `static` (the standard forbids it), so
     // taking the flag from this definition's specifier list cleared it and the
     // later call to `R::Set` saw a non-static member
-    // (`build/mgr-probe13.cpp`: pmini exits 5 with "a member used outside a
+    // (`build/mgr-probe13.cpp`: cprime exits 5 with "a member used outside a
     // member function", cpc exits 0).  Only a written `static` sets it.
     if (sp->is_static) y->is_static = 1;
   }
@@ -34644,7 +34644,7 @@ static void pm_global_object(PmP* p, PmSym* y, PmType* ty) {
       // call's symbol defined (`test_template_bool_functional_cast_arguments`,
       // `test_assignment_conversion_temporary_preserves_destination`).
       if (own_ctor) dc->used = 1;
-      // The `__pmini_fini` drain calls the destructor of every object it
+      // The `__cprime_fini` drain calls the destructor of every object it
       // constructed, so a destructor that has a body has to have it emitted for
       // the same reason the constructor's does.
       { PmSym* dt = pm_find_dtor(ty); if (dt) dt->used = 1; }
@@ -34668,7 +34668,7 @@ static void pm_global_object(PmP* p, PmSym* y, PmType* ty) {
     p->obj->nrel = rel_mark;
   }
   // The initializer is not a constant.  The object moves to `.bss` and the
-  // initializer's tokens are kept for `__pmini_init`, which runs before `main`
+  // initializer's tokens are kept for `__cprime_init`, which runs before `main`
   // ([basic.start.dynamic]) - the shape `int early = observe();` needs, and the
   // one `int scaled = base * 2;` shares.  The `.data` allocation is given back:
   // it is the last thing appended to that section, so the cursor is what has to
@@ -35827,7 +35827,7 @@ static void pm_global_declaration(PmP* p) {
         // A declaration only: the definition is elsewhere.
         y->section = 0;
       } else if (dyn_init) {
-        // Storage in .bss; the constructor runs from `__pmini_init` before main.
+        // Storage in .bss; the constructor runs from `__cprime_init` before main.
         // The initializer's tokens are skipped here and re-read there, so the
         // argument types are parsed once, in the function that emits the call.
         u64 size = ty->size ? ty->size : 8;
@@ -35858,7 +35858,7 @@ static void pm_global_declaration(PmP* p) {
             if (ctor->is_ctor) ctor->used = 1;
           }
         }
-        // `__pmini_fini` destroys every namespace-scope object that was
+        // `__cprime_fini` destroys every namespace-scope object that was
         // constructed at load time.  With class member bodies deferred to the
         // unit drain, that late reference must be visible as a use now or an
         // inline destructor is left as an unresolved symbol.
@@ -35943,7 +35943,7 @@ static void pm_global_declaration(PmP* p) {
         // required - an array bound, a static_assert, a template argument.
         // A dynamic initializer has only reserved its .bss storage so far;
         // treating those still-zero bytes as the value folded `const int x =
-        // f();` to 0 at every use after `__pmini_init` had assigned the real
+        // f();` to 0 at every use after `__cprime_init` had assigned the real
         // answer.
         int runtime_init = p->ginit_tail && p->ginit_tail->sym == y;
         if (!p->failed && (sp.is_const || sp.is_constexpr) && y->section
@@ -40625,7 +40625,7 @@ static void pm_emit_runtime(PmP* p) {
           s->is_func = 1;
           PmFnState fs; x_fn_init(&fs, b->n, p->c->arena);
           u32 l_null = x_label(&fs);
-          // The parameter is a record by value, which pmini passes as the
+          // The parameter is a record by value, which cprime passes as the
           // *address* of the object: [rcx] is the handle, and the handle points
           // at the pair.
           x_mov_rm(b, X_AX, X_CX, 0);
@@ -40788,7 +40788,7 @@ static void pm_emit_global_inits(PmP* p) {
   PmBuf* b = &o->sec[PM_SEC_TEXT];
   PmFnState fs;
   x_fn_init(&fs, b->n, o->arena);
-  PmOutSym* os = pm_obj_sym(o, "__pmini_init");
+  PmOutSym* os = pm_obj_sym(o, "__cprime_init");
   os->section = PM_SEC_TEXT;
   os->offset = fs.start;
   os->defined = 1;
@@ -40904,7 +40904,7 @@ static void pm_emit_global_inits(PmP* p) {
   x_epilogue(b, fs.saved_rbx);
   x_finish_fn(o, &fs);
   os->size = (u32)(b->n - fs.start);
-  // `__pmini_fini`: the destructors, in reverse order of construction, which is
+  // `__cprime_fini`: the destructors, in reverse order of construction, which is
   // what a program returns to after `main` ([basic.start.term]).
   {
     PmPendingInit* arr[64];
@@ -40917,7 +40917,7 @@ static void pm_emit_global_inits(PmP* p) {
     if (n && !p->failed) {
       PmFnState fs2;
       x_fn_init(&fs2, b->n, o->arena);
-      PmOutSym* os2 = pm_obj_sym(o, "__pmini_fini");
+      PmOutSym* os2 = pm_obj_sym(o, "__cprime_fini");
       os2->section = PM_SEC_TEXT;
       os2->offset = fs2.start;
       os2->defined = 1;
@@ -40981,7 +40981,7 @@ static void pm_emit_global_inits(PmP* p) {
   p->ce_break = saved_ce_break;
   p->ce_continue = saved_ce_cont;
   // Replaying a namespace-scope initializer can instantiate a function
-  // template after the unit's normal queues were drained.  `__pmini_init` is
+  // template after the unit's normal queues were drained.  `__cprime_init` is
   // closed now, so emit those bodies before startup/runtime finalisation;
   // otherwise the initializer's call has a relocation but no definition (the
   // `static const ... = clMaxValue<...>()` shape in CL).
@@ -41007,7 +41007,7 @@ static void pm_emit_global_inits(PmP* p) {
 static void pm_emit_startup(PmP* p) {
   // Run the namespace-scope objects' constructors first: they are built by a
   // function emitted here, and `_start` below calls it before `main`.
-  PmOutSym* emitted_init = pm_obj_sym(p->obj, "__pmini_init");
+  PmOutSym* emitted_init = pm_obj_sym(p->obj, "__cprime_init");
   if (p->ginits && (!emitted_init || !emitted_init->defined))
     pm_emit_global_inits(p);
   if (p->failed) return;
@@ -41051,13 +41051,13 @@ static void pm_emit_startup(PmP* p) {
       x_mov_ri32(b, X_CX, 1);                    // argc
       x_lea(b, X_DX, X_SP, 32);
     }
-  if (p->ginits) x_call_sym(o, pm_sym_index(p, "__pmini_init"));
+  if (p->ginits) x_call_sym(o, pm_sym_index(p, "__cprime_init"));
   x_call_sym(o, pm_sym_index(p, main_sym->asm_name));
   // main's result is the process's exit code: park it while the globals'
   // destructors run, because the call overwrites RAX.
   if (p->fini_emitted) {
     x_mov_mr(b, X_SP, 48, X_AX);
-    x_call_sym(o, pm_sym_index(p, "__pmini_fini"));
+    x_call_sym(o, pm_sym_index(p, "__cprime_fini"));
     x_mov_rm(b, X_AX, X_SP, 48);
   }
   x_mov_rr(b, X_CX, X_AX);
