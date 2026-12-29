@@ -1572,6 +1572,24 @@ static PmSym* pm_scope_using_tok(PmScope* s, const PmTok* name) {
   return 0;
 }
 
+// A using-directive/declaration imports an overload *set*, not just the first
+// symbol that happened to be linked under the name.  Keep identical imports out
+// when the same namespace is reached by two paths, but let distinct overloads
+// with the same source name coexist in the destination scope.
+static int pm_scope_has_imported(PmScope* s, PmSym* src) {
+  for (PmSym* q = s ? s->first : 0; q; q = q->next) {
+    if (!q->name || !src || !src->name || !str_eq(q->name, src->name)) continue;
+    for (PmSym* c = q; c; c = c->ovl) {
+      if (src->tmpl && c->tmpl == src->tmpl) return 1;
+      if (src->asm_name && c->asm_name
+          && str_eq(src->asm_name, c->asm_name)) return 1;
+      if (!src->asm_name && !c->asm_name && c->kind == src->kind
+          && c->type == src->type) return 1;
+    }
+  }
+  return 0;
+}
+
 static PmSym* pm_find(PmP* p, const PmTok* name) {
   for (PmScope* s = p->scope; s; s = s->parent) {
     PmSym* y = pm_scope_find_tok(s, name);
@@ -3594,6 +3612,7 @@ static cstr pm_diag_new(PmP* p, cstr name, cstr qual, PmType* ftype,
 static int pm_bind_func(PmP* p, PmTmpl* tm, PmType** expl, u32 nexpl,
                         PmType** argt, u8* arglv, u32 nargs, PmType** binds);
 static int pm_types_same(PmType* a, PmType* b);
+static int pm_types_same_cv(PmType* a, PmType* b);
 static PmType* pm_instantiate_class(PmP* p, PmSym* ts, PmType** args, u32 nargs);
 // The partial-pattern matcher the class templates use; a variable template's
 // partial specialization is matched with the same one (see
@@ -12292,10 +12311,12 @@ static int pm_builtin_query(PmP* p, i64* out) {
       } else {
         PmType* aa = pm_strip_cv(a);
         PmType* bb = pm_strip_cv(b);
-        r = (aa == bb) ? 1 : 0;
+        r = pm_types_same_cv(a, b);
         // Two spellings of one class-template specialization must name the same
         // type even when the type graph allocated independent record nodes.
-        if (!r && aa && bb && aa->kind == PM_TY_RECORD
+        if (!r
+            && ((a->flags ^ b->flags) & (PM_TF_CONST | PM_TF_VOLATILE)) == 0
+            && aa && bb && aa->kind == PM_TY_RECORD
             && bb->kind == PM_TY_RECORD) {
           PmClassInstance* ai = pm_cinst_by_type(p, aa);
           PmClassInstance* bi = pm_cinst_by_type(p, bb);
@@ -40096,12 +40117,9 @@ static void pm_parse_unit(PmP* p) {
           // namespace, not a name of the file scope
           // (`build/mgr-probe17.cpp`'s second half: `outer::Item`).
           cstr uname = tk_dup(p, tk(p));
-          PmSym* target = pm_scope_find_in(&p->file_scope, uname);
-          if (!target) {
-            for (PmScope* sc = p->scope; sc && !target; sc = sc->parent) {
-              target = pm_scope_find_in(sc, uname);
-            }
-          }
+          PmSym* target = 0;
+          for (PmScope* sc = p->scope; sc && !target; sc = sc->parent)
+            target = pm_scope_find_in(sc, uname);
           tk_next(p);
           // A nested namespace in the directive (`using namespace
           // std::literals::chrono_literals;`) is one qualified name.  Reading
@@ -40115,6 +40133,7 @@ static void pm_parse_unit(PmP* p) {
           }
           if (target) {
             for (PmSym* m = target->members; m; m = m->next) {
+              for (PmSym* src = m; src; src = src->ovl) {
               // The copy goes into the *current* scope (the enclosing namespace,
               // or the file scope), so a qualified name finds it from there.
               // A class template has a tag/typedef companion with the same
@@ -40123,23 +40142,25 @@ static void pm_parse_unit(PmP* p) {
               // though the qualified spelling worked.  Template declarations
               // therefore enter the importing scope even when a same-named tag
               // was copied first.
-              if (!pm_scope_find_in(p->scope, m->name)) {
-                PmSym* copy = pm_sym_new(p, m->name, m->type, m->kind);
-                copy->asm_name = m->asm_name;
-                copy->tmpl = m->tmpl;
-                copy->is_member = m->is_member;
-                copy->access = m->access;
-                copy->section = m->section;
-                copy->offset = m->offset;
-                copy->defined = m->defined;
-                copy->is_static = m->is_static;
-                copy->is_extern = m->is_extern;
-                if (!m->tmpl) copy->members = m->members;
-                copy->is_inline = m->is_inline;
-                copy->is_tag = m->is_tag;
-                copy->is_type_member = m->is_type_member;
-                copy->own_cls = m->own_cls;
-                pm_declare(p, copy);
+              if (!pm_scope_has_imported(p->scope, src)) {
+                PmSym* copy = pm_sym_new(p, src->name, src->type, src->kind);
+                copy->asm_name = src->asm_name;
+                copy->tmpl = src->tmpl;
+                copy->is_member = src->is_member;
+                copy->access = src->access;
+                copy->section = src->section;
+                copy->offset = src->offset;
+                copy->defined = src->defined;
+                copy->is_static = src->is_static;
+                copy->is_extern = src->is_extern;
+                if (!src->tmpl) copy->members = src->members;
+                copy->is_inline = src->is_inline;
+                copy->is_tag = src->is_tag;
+                copy->is_type_member = src->is_type_member;
+                copy->own_cls = src->own_cls;
+                if (copy->kind == PM_SYM_FUNC) pm_declare_func(p, copy);
+                else pm_declare(p, copy);
+              }
               }
             }
           }
@@ -40159,6 +40180,8 @@ static void pm_parse_unit(PmP* p) {
       } else if (tk_punct(p, PM_PP_SCOPE)) {
         // `using ns::name;`
         PmSym* found = alias[0] ? pm_scope_find_in(&p->file_scope, alias) : 0;
+        PmSym* owner = 0;
+        cstr final_name = 0;
         int leading_global = (!alias[0]
                               && tk_at(p, 1)->kind == PM_TK_IDENT);
         while (eat_punct(p, PM_PP_SCOPE)) {
@@ -40166,33 +40189,64 @@ static void pm_parse_unit(PmP* p) {
           cstr part = tk_dup(p, tk(p));
           tk_next(p);
           PmSym* next = 0;
+          owner = 0;
           if (found) {
+            owner = found;
             for (PmSym* m = found->members; m; m = m->next)
-              if (str_eq(m->name, part)) next = m;
+              if (str_eq(m->name, part)) { next = m; break; }
           }
           if (!next && leading_global) {
             next = pm_scope_find_in(&p->file_scope, part);
             leading_global = 0;
+            owner = 0;
           }
           if (!next && !found) {
-            for (PmScope* sc = p->scope; sc && !next; sc = sc->parent)
+            for (PmScope* sc = p->scope; sc && !next; sc = sc->parent) {
               next = pm_scope_find_in(sc, part);
+              if (next) owner = 0;
+            }
           }
           found = next;
           alias = part;
+          final_name = part;
         }
-        if (found) {
+        int imported = 0;
+        if (owner && final_name) {
+          for (PmSym* m = owner->members; m; m = m->next) {
+            for (PmSym* src = m; src; src = src->ovl) {
+              if (!src->name || !str_eq(src->name, final_name)) continue;
+              imported = 1;
+              if (pm_scope_has_imported(p->scope, src)) continue;
+              PmSym* y = pm_sym_new(p, alias, src->type, src->kind);
+              y->asm_name = src->asm_name;
+              y->section = src->section;
+              y->offset = src->offset;
+              y->defined = src->defined;
+              if (!src->tmpl) y->members = src->members;
+              y->tmpl = src->tmpl;
+              y->is_type_member = src->is_type_member;
+              y->is_static = src->is_static;
+              y->access = src->access;
+              y->is_member = src->is_member;
+              if (y->kind == PM_SYM_FUNC) pm_declare_func(p, y);
+              else pm_declare(p, y);
+            }
+          }
+        }
+        if (!imported && found) {
           PmSym* y = pm_sym_new(p, alias, found->type, found->kind);
           y->asm_name = found->asm_name;
           y->section = found->section;
           y->offset = found->offset;
           y->defined = found->defined;
-          y->members = found->members;
+          if (!found->tmpl) y->members = found->members;
           y->tmpl = found->tmpl;
           y->is_type_member = found->is_type_member;
           y->is_static = found->is_static;
           y->access = found->access;
-          pm_declare(p, y);
+          y->is_member = found->is_member;
+          if (y->kind == PM_SYM_FUNC) pm_declare_func(p, y);
+          else pm_declare(p, y);
         }
       }
       while (!tk_punct(p, PM_PP_SEMI) && !tk_end(p)) tk_next(p);

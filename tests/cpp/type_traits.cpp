@@ -22,6 +22,10 @@ static_assert(std::is_same<std::uintptr_t, unsigned long long>::value,
               "std::uintptr_t alias");
 static_assert(std::is_same<std::intptr_t, long long>::value,
               "std::intptr_t alias");
+static_assert(!std::is_same<const int, int>::value,
+              "is_same distinguishes cv qualification");
+static_assert(std::is_same<const int, const int>::value,
+              "is_same identifies equal cv qualification");
 static_assert(std::is_same<std::underlying_type_t<Code>, unsigned char>::value,
               "underlying_type_t");
 static_assert(std::is_same<std::common_type<int, double>::type, double>::value,
