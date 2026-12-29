@@ -16,6 +16,23 @@ asm_features:
   cmpq $42, %rax
   jne .Lfail1
 
+  # Unsuffixed mnemonics keep their full spelling even when it ends in a size
+  # letter: `sub`, `shl`, and `imul` infer the width from their operands.
+  movq $84, %rax
+  sub $21, %rax
+  sub $21, %rax
+  cmpq $42, %rax
+  jne .Lfail8
+  movq $6, %rax
+  movq $7, %rcx
+  imul %rcx, %rax
+  cmpq $42, %rax
+  jne .Lfail9
+  shl $1, %rax
+  shr $1, %rax
+  cmpq $42, %rax
+  jne .Lfail10
+
   movl $3, %ecx
 1:
   decl %ecx
@@ -93,6 +110,15 @@ asm_features:
   jmp .Ldone
 .Lfail7:
   movl $7, %eax
+  jmp .Ldone
+.Lfail8:
+  movl $8, %eax
+  jmp .Ldone
+.Lfail9:
+  movl $9, %eax
+  jmp .Ldone
+.Lfail10:
+  movl $10, %eax
 .Ldone:
   leave
   ret

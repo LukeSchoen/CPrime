@@ -2591,6 +2591,14 @@ static int pmg_instruction(PmGas* a) {
   cstr base = 0;
   int width = 0;
   int has_suffix = pmg_split_size(a, mnem, &base, &width);
+  // An unsuffixed mnemonic may itself end in b/w/l/q (`sub`, `shl`, `imul`,
+  // `mul`, `sbb`).  The suffix splitter must not turn those names into a
+  // non-family stem when the complete spelling is already a family.
+  if (!pmg_is_family(base) && pmg_is_family(mnem)) {
+    base = mnem;
+    width = 0;
+    has_suffix = 0;
+  }
   if (!pmg_is_family(base)) {
     pmg_skip(a);
     if (pmg_end(a) && pmg_eq(mnem, "nop"))
