@@ -38,8 +38,8 @@ project history.
 Run from this directory:
 
 ```text
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
 The authoritative build, library, and seed commands are in

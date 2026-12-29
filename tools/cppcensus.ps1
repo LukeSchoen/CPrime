@@ -1,5 +1,5 @@
 param(
-  [string]$CasesRoot = (Join-Path $PSScriptRoot '..\..\CPrime\tasks\C++17Compatibility\tests\features'),
+  [string]$CasesRoot = (Join-Path $PSScriptRoot '..\..\cprime_old\tasks\C++17Compatibility\tests\features'),
   [string]$Pmini = (Join-Path $PSScriptRoot '..\build\pmini.exe'),
   [int]$TimeoutMs = 5000,
   [string]$Filter = '*',

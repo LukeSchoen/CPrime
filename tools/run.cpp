@@ -560,8 +560,8 @@ static int gate_calibrate() {
   Timing empty      = pm_time_command("build/pmini.exe build/empty.cpp", 15);
   // No -nostdinc here: cpc pre-includes its own header, and the preprocess
   // comparison is against cpc as it ships.
-  Timing cpc_empty  = pm_time_command("../CPrime/cpc.exe -E build/empty.cpp", 15);
-  Timing cpc_verify = pm_time_command("../CPrime/cpc.exe -v", 15);
+  Timing cpc_empty  = pm_time_command("../cprime_old/cpc.exe -E build/empty.cpp", 15);
+  Timing cpc_verify = pm_time_command("../cprime_old/cpc.exe -v", 15);
   if (help.median_us < 0 || empty.median_us < 0
       || cpc_empty.median_us < 0 || cpc_verify.median_us < 0) {
     pm_ws(o, "FAIL: a timed command could not be started (is pmini built?)\r\n");
@@ -574,7 +574,7 @@ static int gate_calibrate() {
   text_init(&t, mem, 1 << 16);
 
   text_line(&t, "# pmini rig baseline (G0.4)");
-  text_line(&t, "host-compiler: ../CPrime/cpc.exe 0.9.28");
+  text_line(&t, "host-compiler: ../cprime_old/cpc.exe 0.9.28");
   text_line(&t, "method: repeated serial runs, one process at a time, median");
   text_line(&t, "command                              runs  median us   min us   exit");
 
@@ -1541,7 +1541,7 @@ static int gate_explore(void) {
   int have_tree = 0;
   {
     PmFindData fd;
-    handle find = FindFirstFileA("../CPrime/tasks/C++17Compatibility/tests/features/*", &fd);
+    handle find = FindFirstFileA("../cprime_old/tasks/C++17Compatibility/tests/features/*", &fd);
     if ((u64)find != PM_INVALID_HANDLE) {
       have_tree = 1;
       FindClose(find);
@@ -1550,7 +1550,7 @@ static int gate_explore(void) {
   if (have_tree) {
     static CCase cases[8192];
     u32 nc = 0;
-    pm_walk_inputs("../CPrime/tasks/C++17Compatibility/tests/features", cases, &nc, 8192);
+    pm_walk_inputs("../cprime_old/tasks/C++17Compatibility/tests/features", cases, &nc, 8192);
     // The gate computes its own census and writes the per-file rows beside the
     // report so a failing coverage change can be inspected directly.
     text_line(&t, "rows: build/explore-rows.tsv");
@@ -2516,7 +2516,7 @@ static int pm_golden_matches_cpc(cstr path, cstr name, cstr* why) {
   pm_append(exe, sizeof(exe), ".exe");
   DeleteFileA(exe);
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "../CPrime/cpc.exe -o ");
+  pm_copy(cmd, sizeof(cmd), "../cprime_old/cpc.exe -o ");
   pm_append(cmd, sizeof(cmd), exe);
   pm_append(cmd, sizeof(cmd), " ");
   pm_append(cmd, sizeof(cmd), path);
@@ -2566,8 +2566,8 @@ static int gate_goldens() {
   text_line(&t, "gate: G3.5 every behaviour golden is the host's answer");
   pm_mkdir("build");
   pm_mkdir("build/gold");
-  if (!pm_file_exists("../CPrime/cpc.exe")) {
-    text_line(&t, "  ../CPrime/cpc.exe is not present: the sweep did not run");
+  if (!pm_file_exists("../cprime_old/cpc.exe")) {
+    text_line(&t, "  ../cprime_old/cpc.exe is not present: the sweep did not run");
     text_line(&t, "result: FAIL");
     pm_write_file("build/g3-goldens.txt", t.p, t.n);
     pm_write(o, t.p, t.n);
@@ -3159,7 +3159,7 @@ static int gate_obj() {
   {
     static char build2[1024];
     pm_copy(build2, sizeof(build2),
-            "../CPrime/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini_b.exe src/pm.c");
+            "../cprime_old/cpc.exe -nostdlib -lkernel32 -O1 -o build/pmini_b.exe src/pm.c");
     if (pm_spawn(build2, &b)) { built = (b.exit == 0); }
     pm_proc_free(&b);
   }

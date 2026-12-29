@@ -1,6 +1,6 @@
 # pmini rig baseline (G0.4)
 # Every speed gate refers to this file.
-host-compiler: ../CPrime/cpc.exe 0.9.28
+host-compiler: ../cprime_old/cpc.exe 0.9.28
 method: repeated serial runs, one process at a time, median
 command                              runs  median us   min us   exit
 pmini -h                            15     4061     3317     0

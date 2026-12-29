@@ -11,7 +11,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $rootArg = if ($repo) { $repo } else { (Get-Location).Path }
 
 if (-not $Clang) {
-  $candidate = Join-Path $rootArg "..\CPrime\src\third-party\clang\bin\clang.exe"
+  $candidate = Join-Path $rootArg "..\cprime_old\src\third-party\clang\bin\clang.exe"
   if (Test-Path -LiteralPath $candidate) { $Clang = $candidate }
 }
 if (-not $Clang -or -not (Test-Path -LiteralPath $Clang)) {

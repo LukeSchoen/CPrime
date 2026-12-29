@@ -27,8 +27,8 @@ the language/library ledger, and `plan.md` for the completion sequence.
 Run from this directory:
 
 ```text
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
-..\CPrime\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\pmini.exe src\pm.c
+..\cprime_old\cpc.exe -nostdlib -lkernel32 -O1 -o build\run.exe tools\run.cpp
 ```
 
 `baseline/bootstrap.txt` records the authoritative compiler, flags, link set,
