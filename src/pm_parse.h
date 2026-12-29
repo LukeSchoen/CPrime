@@ -464,6 +464,7 @@ struct PmClassInstance {
   u8               completing; // its deferred primary body is being replayed
   PmClassInstance* hnext;   // the instantiation index's chain (pm_cinst_bucket)
   PmClassInstance* tnext;   // the by-produced-type chain (pm_cinst_ty_bucket)
+  PmClassInstance* order_next; // all instances, in deterministic creation order
 };
 
 // The class-instantiation cache is looked up once per instantiation and once
@@ -746,6 +747,8 @@ struct PmP {
   PmPending* pending_busy;  // the body the drain is emitting now
   PmClassInstance* cinst_buckets[PM_CINST_BUCKETS];  // instances, by argument list
   PmClassInstance* cinst_ty[PM_CINST_BUCKETS];       // instances, by produced type
+  PmClassInstance* cinst_order;
+  PmClassInstance* cinst_order_tail;
   PmPartialSpec*   partials; // the class partial specializations
   int        gt_pending;    // one '>' is owed because '>>' was one token
   u32        class_serial;  // names the next class-template instance
@@ -988,6 +991,10 @@ static void pm_cinst_add(PmP* p, PmClassInstance* ci, u32 nargs) {
   u32 tb = pm_cinst_ty_bucket(ci->ty);
   ci->tnext = p->cinst_ty[tb];
   p->cinst_ty[tb] = ci;
+  ci->order_next = 0;
+  if (p->cinst_order_tail) p->cinst_order_tail->order_next = ci;
+  else p->cinst_order = ci;
+  p->cinst_order_tail = ci;
 }
 
 // The instance that produced `ty`, or 0.  Each instance produces one distinct
@@ -6018,13 +6025,11 @@ static u32 pm_lit_sym(PmP* p, u32 esz, u64 len, u8* bytes) {
   u32 i = pm_lit_slot(p, esz, len, bytes);
   if (i == 0xFFFFFFFFu) return 0xFFFFFFFFu;
   if (p->lit_sym[i]) return p->lit_sym[i];
-  static u64 serial = 0;
-  serial++;
   char full[64];
   u32 k = 0;
   full[k++] = '\x01';
   full[k++] = 'c';
-  u64 v = serial;
+  u64 v = (u64)i + 1;
   char dig[24];
   int d = 0;
   if (!v) dig[d++] = '0';
@@ -37972,50 +37977,46 @@ static void pm_out_of_line_member_tmpl(PmP* p, PmType* cls, PmSym* tag,
 static void pm_apply_cached_out_of_line_member_tmpl(PmP* p, PmSym* tag,
                                                     PmOutOfLineTmpl* mo) {
   if (!tag || !tag->tmpl || !mo) return;
-  for (u32 b = 0; b < PM_CINST_BUCKETS; b++) {
-    for (PmClassInstance* ci = p->cinst_buckets[b]; ci; ci = ci->hnext) {
-      if (ci->tm != tag->tmpl || !ci->ty || !(ci->ty->flags & PM_TF_COMPLETE))
-        continue;
-      pm_out_of_line_member_tmpl(p, ci->ty, ci->ty->def, mo);
-    }
+  for (PmClassInstance* ci = p->cinst_order; ci; ci = ci->order_next) {
+    if (ci->tm != tag->tmpl || !ci->ty || !(ci->ty->flags & PM_TF_COMPLETE))
+      continue;
+    pm_out_of_line_member_tmpl(p, ci->ty, ci->ty->def, mo);
   }
 }
 
 static void pm_apply_cached_out_of_line(PmP* p, PmSym* tag, PmOutOfLine* ol) {
   if (!tag || !tag->tmpl || !ol) return;
-  for (u32 b = 0; b < PM_CINST_BUCKETS; b++) {
-    for (PmClassInstance* ci = p->cinst_buckets[b]; ci; ci = ci->hnext) {
-      if (ci->tm != tag->tmpl || !ci->ty || !(ci->ty->flags & PM_TF_COMPLETE))
-        continue;
-      u32 saved_at = p->at;
-      PmScope* saved_scope = p->scope;
-      PmSym* saved_class = p->class_sym;
-      PmType* saved_cls = p->cls;
-      PmTmplEnv* saved_env = p->tmpl_env;
-      int saved_do = p->declare_only;
-      PmTmplEnv env;
-      env.tm = ci->tm;
-      env.n = 0;
-      for (u32 i = 0; i < ci->tm->nparams && i < 8; i++) {
-        env.names[env.n] = ci->tm->pnames[i];
-        env.types[env.n] = ci->args[i];
-        env.n++;
-      }
-      p->at = ol->start;
-      p->scope = pm_tmpl_scope(p, ci->tm);
-      p->class_sym = ci->ty->def;
-      p->cls = ci->ty;
-      p->tmpl_env = &env;
-      p->declare_only = 0;
-      pm_out_of_line_def(p, ci->ty, ci->ty->def, ol->scope_name);
-      p->at = saved_at;
-      p->scope = saved_scope;
-      p->class_sym = saved_class;
-      p->cls = saved_cls;
-      p->tmpl_env = saved_env;
-      p->declare_only = saved_do;
-      if (p->failed) return;
+  for (PmClassInstance* ci = p->cinst_order; ci; ci = ci->order_next) {
+    if (ci->tm != tag->tmpl || !ci->ty || !(ci->ty->flags & PM_TF_COMPLETE))
+      continue;
+    u32 saved_at = p->at;
+    PmScope* saved_scope = p->scope;
+    PmSym* saved_class = p->class_sym;
+    PmType* saved_cls = p->cls;
+    PmTmplEnv* saved_env = p->tmpl_env;
+    int saved_do = p->declare_only;
+    PmTmplEnv env;
+    env.tm = ci->tm;
+    env.n = 0;
+    for (u32 i = 0; i < ci->tm->nparams && i < 8; i++) {
+      env.names[env.n] = ci->tm->pnames[i];
+      env.types[env.n] = ci->args[i];
+      env.n++;
     }
+    p->at = ol->start;
+    p->scope = pm_tmpl_scope(p, ci->tm);
+    p->class_sym = ci->ty->def;
+    p->cls = ci->ty;
+    p->tmpl_env = &env;
+    p->declare_only = 0;
+    pm_out_of_line_def(p, ci->ty, ci->ty->def, ol->scope_name);
+    p->at = saved_at;
+    p->scope = saved_scope;
+    p->class_sym = saved_class;
+    p->cls = saved_cls;
+    p->tmpl_env = saved_env;
+    p->declare_only = saved_do;
+    if (p->failed) return;
   }
 }
 

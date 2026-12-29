@@ -3483,30 +3483,77 @@ static int gate_obj() {
   text_line(&t, "");
 
   // `cprime @batch.txt` runs one job per line and is the path CL's project
-  // driver uses.  A batch job must emit the same COFF object as the same flags
-  // on the command line; an uninitialized output-mode field previously made
-  // the batch path emit assembly text while direct `-c` emitted an object.
+  // driver uses. Every batch job must emit the same COFF object as the same
+  // flags on the command line, and state from one job must not leak into the
+  // next. The two jobs deliberately share a literal-heavy source: a former
+  // process-global literal-symbol counter changed the second object's names
+  // and optimizer result.
   static const cstr batch_args =
-      "\"-c\" \"tests/c/basics.c\" \"-o\" \"build/obj-batch.obj\"\r\n";
+      "\"-c\" \"tests/c/io.c\" \"-o\" \"build/obj-batch.obj\"\r\n"
+      "\"-c\" \"tests/c/io.c\" \"-o\" \"build/obj-batch-2.obj\"\r\n";
   int batch_ok = 0;
   pm_write_file("build/obj-batch.rsp", batch_args, pm_len(batch_args));
   DeleteFileA("build/obj-batch.obj");
+  DeleteFileA("build/obj-batch-2.obj");
   u64 batch_direct = 0, batch_hash = 0;
-  if (pm_obj_hash("build/cprime.exe", "tests/c/basics.c", &batch_direct)) {
+  u64 batch_hash2 = 0;
+  if (pm_obj_hash("build/cprime.exe", "tests/c/io.c", &batch_direct)) {
     PmProc bp;
     pm_zero(&bp, sizeof(bp));
     if (pm_spawn("build/cprime.exe @build/obj-batch.rsp", &bp) && bp.exit == 0) {
       PmBytes bb;
       if (pm_read_file("build/obj-batch.obj", &bb)) {
         batch_hash = pm_fnv1a(bb.data, bb.len);
-        batch_ok = batch_hash == batch_direct;
         VirtualFree(bb.data, 0, PM_MEM_RELEASE);
       }
+      if (pm_read_file("build/obj-batch-2.obj", &bb)) {
+        batch_hash2 = pm_fnv1a(bb.data, bb.len);
+        VirtualFree(bb.data, 0, PM_MEM_RELEASE);
+      }
+      batch_ok = batch_hash == batch_direct && batch_hash2 == batch_direct;
     }
     pm_proc_free(&bp);
   }
-  text_line(&t, batch_ok ? "batch @file emits the direct object: PASS"
-                         : "batch @file emits the direct object: FAIL");
+  text_line(&t, batch_ok ? "two-job batch @file matches direct objects: PASS"
+                         : "two-job batch @file matches direct objects: FAIL");
+
+  // Out-of-line member definitions are applied to instances cached before the
+  // definition is read. Walking the instance cache in creation order keeps
+  // deferred constructor emission stable across process address layouts.
+  int order_ok = 1;
+  u64 order_hash = 0;
+  for (u32 i = 0; i < 8 && order_ok; i++) {
+    char suffix[2];
+    suffix[0] = (char)('0' + i);
+    suffix[1] = 0;
+    char out[128];
+    pm_copy(out, sizeof(out), "build/obj-order-");
+    pm_append(out, sizeof(out), suffix);
+    pm_append(out, sizeof(out), ".obj");
+    char cmd[512];
+    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -c tests/obj/out_of_line_instance_order.cpp -o ");
+    pm_append(cmd, sizeof(cmd), out);
+    PmProc op;
+    pm_zero(&op, sizeof(op));
+    int ran = pm_spawn(cmd, &op);
+    u32 exit = op.exit;
+    if (ran) pm_proc_free(&op);
+    if (!ran || exit != 0) {
+      order_ok = 0;
+      break;
+    }
+    PmBytes ob;
+    if (!pm_read_file(out, &ob)) {
+      order_ok = 0;
+      break;
+    }
+    u64 h = pm_fnv1a(ob.data, ob.len);
+    VirtualFree(ob.data, 0, PM_MEM_RELEASE);
+    if (!i) order_hash = h;
+    else if (h != order_hash) order_ok = 0;
+  }
+  text_line(&t, order_ok ? "out-of-line template instance order: deterministic"
+                         : "out-of-line template instance order: FAIL");
 
   // Separate compilation must carry dynamic initialization in every object,
   // including an archive member extracted through a reference from another
@@ -3591,7 +3638,7 @@ static int gate_obj() {
   text_str(&t, "compiler link directive resolution: ");
   text_line(&t, link_directive_ok ? "PASS" : "FAIL");
   int pass = (checked > 0) && (failed == 0) && (twice == checked) && batch_ok
-             && (!built || rebuild == checked) && separate_init_ok
+             && order_ok && (!built || rebuild == checked) && separate_init_ok
              && separate_names_ok && link_directive_ok;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   pm_write_file("build/g2-obj.txt", t.p, t.n);

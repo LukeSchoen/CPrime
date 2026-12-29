@@ -25,8 +25,8 @@
 #define CENSUS_COMPILE         1641u
 #define CENSUS_LINK            1552u
 #define CENSUS_TOTAL           2183u
-#define SELF_CPC_US            2132827u
-#define SELF_CLANG_US          1110283u
+#define SELF_CPC_US            2126353u
+#define SELF_CLANG_US          1093132u
 #define CL_DIRECT_PASS         171u
 #define CL_DIRECT_TOTAL        171u
 

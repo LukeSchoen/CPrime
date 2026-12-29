@@ -73,6 +73,6 @@ powershell -ExecutionPolicy Bypass -File tools\cltests.ps1
 | Self-host | Pass: `cpc -> cprime1 -> cprime2 == cprime3`; 247/247 cases reproduced |
 | CL regressions | 101/101 pass |
 | Bundled `cpc.exe` | Clang/lld build, byte-identical self object, round trip passes |
-| Self-compile median | 2.133 s for cpc-built cprime; 1.110 s for Clang-built `cpc.exe` (47.9% faster) |
+| Self-compile median | 2.126 s for cpc-built cprime; 1.093 s for Clang-built `cpc.exe` (48.6% faster) |
 
 cprime is licensed under the [MIT License](LICENSE).

@@ -109,7 +109,9 @@ size; `-Gate list` prints the implemented command list.
 - G2.1: every C case compiles, links, runs, and matches its golden.
 - G2.2: `cprime -run` returns the program exit code and output.
 - G2.3: every ABI vector matches the host ABI golden.
-- G2.4: repeated object builds and compiler rebuilds produce identical objects.
+- G2.4: repeated object builds and compiler rebuilds produce identical objects;
+  multi-job batch compilation matches direct objects, and out-of-line template
+  instance emission order is deterministic.
 - G2.5: `-S` emits mnemonic AT&T assembly from the instruction-emission path
   and a wide C++ shape corpus reassembles and runs; `-Sbytes` round-trips
   section bytes exactly; a mnemonic `.s` file links and runs; a representative
