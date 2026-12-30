@@ -862,6 +862,7 @@ struct CprimeP {
   u32        eh_list_syms[64];
   u32        n_eh_types;
   u32        this_offset;   // the frame slot holding `this`, or 0
+  u8         this_indirect; // `this_offset` holds a subobject address rather than RBX's `this`
   CprimeSym*     this_sym;      // the local symbol for `this`, when in a member body
   CprimeType*    cls;           // the class of the function being emitted
   cstr       cls_prefix;    // the class body being replayed, if any: a nested
@@ -2098,7 +2099,7 @@ static void gen_addr_of_sym(CprimeP* p, CprimeSym* y) {
 // whole function, so repeated member accesses are a register move instead of a
 // frame load.
 static void gen_load_this_reg(CprimeP* p, CprimeBuf* b, int reg) {
-  if (p->fn && p->fn->saved_rbx) {
+  if (p->fn && p->fn->saved_rbx && !p->this_indirect) {
     if (reg != X_BX) x_mov_rr(b, reg, X_BX);
   } else {
     x_mov_rm(b, reg, X_LOC, (i32)(-(i64)p->this_offset));
@@ -2117,7 +2118,7 @@ static void gen_load_home(CprimeP* p, CprimeType* t, CprimeSym* y) {
     gen_load(p, t, X_AX);
     return;
   }
-  if (y == p->this_sym && p->fn && p->fn->saved_rbx) {
+  if (y == p->this_sym && p->fn && p->fn->saved_rbx && !p->this_indirect) {
     x_mov_rr(b, X_AX, X_BX);
     return;
   }
@@ -31049,7 +31050,8 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       // then emits one direct memory operation instead of materializing this,
       // adding the offset, and loading through the result.
       if (m && !outer_this && !p->q_owner && anchor == p->cls
-          && p->fn && p->fn->saved_rbx && !m->is_bitfield && m->type
+          && p->fn && p->fn->saved_rbx && !p->this_indirect
+          && !m->is_bitfield && m->type
           && m->type->kind != CPRIME_TY_FUNC
           && m->type->kind != CPRIME_TY_LREF
           && m->type->kind != CPRIME_TY_RREF) {
@@ -32469,6 +32471,7 @@ static void cprime_apply_dmi(CprimeP* p, CprimeSym* msym, CprimeType* mtype, Cpr
     return;
   }
   u32 save_this = (u32)p->this_offset;
+  u8 save_indirect = p->this_indirect;
   CprimeType* save_cls = p->cls;
   CprimeSym* save_class_sym = p->class_sym;
   u32 save_temp = p->temp_depth;
@@ -32497,10 +32500,12 @@ static void cprime_apply_dmi(CprimeP* p, CprimeSym* msym, CprimeType* mtype, Cpr
   // out of the same base.
   u32 slot = 0;
   cprime_dmi_this_begin(p, msym->own_cls, y, obj_off, &slot);
+  p->this_indirect = 1;
   p->at = msym->dmi_start;
   cprime_local_init(p, mtype, 0, moff);
   p->temp_depth = save_temp;
   p->this_offset = (int)save_this;
+  p->this_indirect = save_indirect;
   p->cls = save_cls;
   p->class_sym = save_class_sym;
   p->scope = save_scope_dmi;
@@ -33303,6 +33308,39 @@ static void cprime_resolve_instance_return(CprimeP* p, CprimeSym* fn) {
   }
 }
 
+static u32* cprime_loop_state_save(CprimeP* p, u32 nb, u32 nc) {
+  if (!nb && !nc) return 0;
+  u32 n = (nb + nc) * 2;
+  u32* saved = (u32*)cprime_alloc(p->c->arena, (u64)n * sizeof(u32), 4);
+  if (!saved) {
+    cprime_perr(p, "out of memory saving loop state");
+    return 0;
+  }
+  u32 k = 0;
+  for (u32 i = 0; i < nb; i++) {
+    saved[k++] = p->break_lbl[i];
+    saved[k++] = p->brk_vla[i];
+  }
+  for (u32 i = 0; i < nc; i++) {
+    saved[k++] = p->cont_lbl[i];
+    saved[k++] = p->cont_vla[i];
+  }
+  return saved;
+}
+
+static void cprime_loop_state_restore(CprimeP* p, const u32* saved, u32 nb, u32 nc) {
+  if (!saved) return;
+  u32 k = 0;
+  for (u32 i = 0; i < nb; i++) {
+    p->break_lbl[i] = saved[k++];
+    p->brk_vla[i] = saved[k++];
+  }
+  for (u32 i = 0; i < nc; i++) {
+    p->cont_lbl[i] = saved[k++];
+    p->cont_vla[i] = saved[k++];
+  }
+}
+
 static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, int push_scope) {
   if (ftype && ftype->ret_auto && !p->probe_ret) {
     CprimeType* got = cprime_probe_return(p, fn, ftype, push_scope);
@@ -33346,7 +33384,9 @@ static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, i
   int saved_ntry = p->n_try;
   u32 saved_temp = p->temp_depth;
   u32 saved_nb = p->nbreak, saved_nc = p->ncont, saved_nl = p->nlabels;
+  u32* saved_loops = cprime_loop_state_save(p, saved_nb, saved_nc);
   u32 saved_this = p->this_offset;
+  u8 saved_indirect = p->this_indirect;
   CprimeSym* saved_this_sym = p->this_sym;
   u32 saved_most_off = p->most_derived_off;
   // The sub-object cleanup list is scoped to the emission of one function.
@@ -33367,6 +33407,7 @@ static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, i
   p->nlabels = 0;
   p->nvla = 0;
   p->this_offset = 0;
+  p->this_indirect = 0;
   p->this_sym = 0;
   p->most_derived_off = 0;
   int is_member = (p->cls != 0) && fn->is_member && !fn->is_static;
@@ -33748,10 +33789,12 @@ static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, i
   p->in_func = saved_in;
   p->n_try = saved_ntry;
   p->temp_depth = saved_temp;
+  cprime_loop_state_restore(p, saved_loops, saved_nb, saved_nc);
   p->nbreak = saved_nb;
   p->ncont = saved_nc;
   p->nlabels = saved_nl;
   p->this_offset = saved_this;
+  p->this_indirect = saved_indirect;
   p->this_sym = saved_this_sym;
   p->most_derived_off = saved_most_off;
   p->subcl_base = saved_subcl_base;
@@ -40842,6 +40885,7 @@ static void cprime_emit_global_inits(CprimeP* p) {
   u32 saved_temp = p->temp_depth;
   u32 saved_at = p->at;
   u32 saved_nb = p->nbreak, saved_nc = p->ncont;
+  u32* saved_loops = cprime_loop_state_save(p, saved_nb, saved_nc);
   u8 saved_ce_break = p->ce_break, saved_ce_cont = p->ce_continue;
   CprimeScope scope;
   cprime_scope_open(&scope, &p->file_scope);
@@ -41016,6 +41060,7 @@ static void cprime_emit_global_inits(CprimeP* p) {
   p->in_func = saved_in;
   p->temp_depth = saved_temp;
   p->at = saved_at;
+  cprime_loop_state_restore(p, saved_loops, saved_nb, saved_nc);
   p->nbreak = saved_nb;
   p->ncont = saved_nc;
   p->ce_break = saved_ce_break;
