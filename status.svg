@@ -1,36 +1,33 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="594" viewBox="0 0 900 594" role="img" aria-label="cprime compiler status">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="484" viewBox="0 0 1000 484" role="img" aria-label="cprime goal progress">
 <style>text{font-family:'Segoe UI',Arial,sans-serif}</style>
-<rect x="0" y="0" width="900" height="594" rx="0" fill="#0b1220"/>
-<text x="30" y="58" font-size="46" fill="#f8fafc" font-weight="700" text-anchor="start">cprime</text>
-<text x="186" y="54" font-size="22" fill="#cbd5e1" font-weight="500" text-anchor="start">C and C++17 compiler for Windows x64</text>
-<rect x="30" y="82" width="840" height="122" rx="16" fill="#1e293b" stroke="#475569" stroke-width="2"/>
-<text x="52" y="114" font-size="20" fill="#94a3b8" font-weight="700" text-anchor="start">C++17 COVERAGE</text>
-<text x="848" y="114" font-size="20" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
-<text x="52" y="166" font-size="38" fill="#60a5fa" font-weight="700" text-anchor="start">75.2%</text>
-<text x="52" y="192" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">1641 / 2183 compile</text>
-<text x="460" y="166" font-size="38" fill="#60a5fa" font-weight="700" text-anchor="start">71.1%</text>
-<text x="460" y="192" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">1552 / 2183 link</text>
-<rect x="30" y="220" width="840" height="154" rx="16" fill="#1e293b" stroke="#475569" stroke-width="2"/>
-<text x="52" y="250" font-size="20" fill="#94a3b8" font-weight="700" text-anchor="start">SIZE</text>
-<text x="52" y="302" font-size="38" fill="#f8fafc" font-weight="700" text-anchor="start">49,353</text>
-<text x="52" y="332" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">source lines</text>
-<text x="52" y="356" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">src/**</text>
-<text x="322" y="302" font-size="38" fill="#f8fafc" font-weight="700" text-anchor="start">1.14 MB</text>
-<text x="322" y="332" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">bundled cpc.exe</text>
-<text x="322" y="356" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">ready to use</text>
-<text x="592" y="302" font-size="38" fill="#f8fafc" font-weight="700" text-anchor="start">3.37 MB</text>
-<text x="592" y="332" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">self-built cprime</text>
-<text x="592" y="356" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">from src/cprime.c</text>
-<rect x="30" y="390" width="840" height="176" rx="16" fill="#1e293b" stroke="#475569" stroke-width="2"/>
-<text x="52" y="422" font-size="20" fill="#94a3b8" font-weight="700" text-anchor="start">SELF-COMPILE SPEED (MEDIAN)</text>
-<rect x="300" y="449" width="420" height="20" rx="10" fill="#334155"/>
-<rect x="300" y="449" width="420" height="20" rx="10" fill="#38bdf8"/>
-<text x="52" y="467" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">self-built cprime</text>
-<text x="848" y="468" font-size="24" fill="#f8fafc" font-weight="700" text-anchor="end">2.142 s</text>
-<rect x="300" y="492" width="420" height="20" rx="10" fill="#334155"/>
-<rect x="300" y="492" width="216" height="20" rx="10" fill="#2dd4bf"/>
-<text x="52" y="510" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">Clang-built cpc.exe</text>
-<text x="848" y="511" font-size="24" fill="#f8fafc" font-weight="700" text-anchor="end">1.103 s</text>
-<text x="52" y="552" font-size="22" fill="#5eead4" font-weight="600" text-anchor="start">Clang-built cpc.exe is 48.5% faster. Objects are byte-identical.</text>
+<rect x="0" y="0" width="1000" height="484" rx="0" fill="#0b1220"/>
+<text x="30" y="58" font-size="44" fill="#f8fafc" font-weight="700" text-anchor="start">cprime</text>
+<text x="970" y="54" font-size="17" fill="#94a3b8" font-weight="700" text-anchor="end">GOAL STATUS</text>
+<rect x="30" y="80" width="940" height="150" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
+<text x="52" y="112" font-size="22" fill="#f8fafc" font-weight="700" text-anchor="start">C++17 compatibility</text>
+<text x="948" y="112" font-size="16" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
+<text x="52" y="145" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">compile</text>
+<text x="800" y="145" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">75.2%</text>
+<text x="948" y="145" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">1641 / 2183</text>
+<rect x="52" y="157" width="896" height="10" rx="5" fill="#293548"/>
+<rect x="52" y="157" width="673" height="10" rx="5" fill="#38bdf8"/>
+<text x="52" y="190" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">link</text>
+<text x="800" y="190" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">71.1%</text>
+<text x="948" y="190" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">1552 / 2183</text>
+<rect x="52" y="202" width="896" height="10" rx="5" fill="#293548"/>
+<rect x="52" y="202" width="637" height="10" rx="5" fill="#38bdf8"/>
+<rect x="30" y="250" width="940" height="204" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
+<text x="52" y="288" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">CL replacement</text>
+<text x="350" y="288" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">171 / 171 files compile; runtime acceptance open</text>
+<text x="948" y="288" font-size="15" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
+<text x="52" y="332" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Fused compiler path</text>
+<text x="350" y="332" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">G7.1: compile path not unified</text>
+<text x="948" y="332" font-size="15" fill="#f87171" font-weight="700" text-anchor="end">OPEN</text>
+<text x="52" y="376" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Pedantic gate</text>
+<text x="350" y="376" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">gate not implemented</text>
+<text x="948" y="376" font-size="15" fill="#f87171" font-weight="700" text-anchor="end">OPEN</text>
+<text x="52" y="420" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Self-host fixpoint</text>
+<text x="350" y="420" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">cprime2 and cprime3 byte-identical</text>
+<text x="948" y="420" font-size="15" fill="#4ade80" font-weight="700" text-anchor="end">DONE</text>
 </svg>

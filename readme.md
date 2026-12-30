@@ -1,47 +1,45 @@
 # cprime
 
-cprime is a C and C++17 compiler for 64-bit Windows. It builds `.obj` files and
-`.exe` programs from C, C++, and assembly source.
+cprime is an ASM, C, and C++17 compiler for Windows x64.
 
-![cprime status](status.svg)
+![cprime goal status](status.svg)
 
 ## Use it
 
-`cpc.exe` is a ready-to-use build of cprime included in this repository, so it
-can be used immediately after cloning:
+`cpc.exe` is included and ready to run:
 
 ```powershell
 .\cpc.exe hello.cpp -o hello.exe
 .\cpc.exe main.cpp helper.s -o app.exe
 ```
 
-C and C++ builds include a preprocessor, standard headers, templates,
-exceptions, RTTI, lambdas, `constexpr`, structured bindings, and class
-template argument deduction. The assembler and linker handle `.s` and `.S`
-files, inline assembly, and mixed C/C++/assembly builds. `-S` emits AT&T/GAS
-assembly, `-Sbytes` emits exact section bytes, `-E` prints preprocessed source,
-and `-pack` embeds the shipped headers in a copy of the compiler.
+One command handles preprocessing, compilation, assembly, and linking. C and
+C++ builds support standard headers, templates, exceptions, RTTI, lambdas,
+`constexpr`, structured bindings, and class template argument deduction.
+The assembler handles `.s` and `.S` files, inline assembly, and mixed-language
+builds. `-S` emits AT&T/GAS assembly, `-E` prints preprocessed source, and
+`-pack` embeds the shipped headers in a copy of the compiler.
 
 ## Build
 
-cprime is self-hosting. Build the next compiler with the included `cpc.exe`:
+cprime builds itself with the included `cpc.exe`:
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
 .\cpc.exe -o build\cprime.exe src\cprime.c
 ```
 
-Other C compilers can build cprime from `src/cprime.c` as well.
+Clang/lld can build `src/cprime.c` as well.
 
 ## Test
 
-Build the test runner first:
+Build the test runner:
 
 ```powershell
 .\cpc.exe -o build\run.exe tools\run.cpp
 ```
 
-Run these one at a time:
+Run the gates one at a time:
 
 ```powershell
 build\run.exe -Gate core
@@ -49,14 +47,5 @@ build\run.exe -Gate explore
 build\run.exe -Gate selfhost
 build\run.exe -Gate lib
 ```
-
-## Current measures
-
-| Measure | Current |
-|---|---|
-| Source size | 49,353 lines |
-| Bundled `cpc.exe` | 1.14 MB, ready to use |
-| Self-built `cprime` | 3.37 MB, produced by `cpc.exe` from `src/cprime.c` |
-| C++17 census | 1641/2183 compile (75.2%); 1552/2183 link (71.1%) |
 
 cprime is licensed under the [MIT License](LICENSE).
