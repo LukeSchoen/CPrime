@@ -29,7 +29,7 @@ class bad_variant_access : public exception {
 template <class... Types>
 class variant;
 
-namespace __pm_variant {
+namespace __cprime_variant {
 
 // A pack-wide indexed view without a non-type partial specialization (the
 // current replay cannot select one).  Missing positions collapse to void.
@@ -154,15 +154,15 @@ void construct_one(void* storage, A&& value) {
   }
 }
 
-}  // namespace __pm_variant
+}  // namespace __cprime_variant
 
 template <class... Types>
 class variant {
  public:
-  typedef typename __pm_variant::tags<Types...> tag_types;
+  typedef typename __cprime_variant::tags<Types...> tag_types;
 
   variant() {
-    __pm_variant::default_construct<typename tag_types::first>(
+    __cprime_variant::default_construct<typename tag_types::first>(
         storage_address());
     index_ = 0;
   }
@@ -186,7 +186,7 @@ class variant {
       new (storage_address()) type(static_cast<T&&>(value));
     }
     index_ = static_cast<size_t>(
-        __pm_variant::index_of<type, Types...>::value);
+        __cprime_variant::index_of<type, Types...>::value);
   }
 
   ~variant() {
@@ -213,7 +213,7 @@ class variant {
   variant& operator=(T value) {
     typedef typename decay<T>::type type;
     size_t next = static_cast<size_t>(
-        __pm_variant::index_of<type, Types...>::value);
+        __cprime_variant::index_of<type, Types...>::value);
     if (index_ == next) {
       *static_cast<type*>(storage_address())
           = static_cast<T&&>(value);
@@ -234,7 +234,7 @@ class variant {
     destroy();
     new (storage_address()) T;
     index_ = static_cast<size_t>(
-        __pm_variant::index_of<T, Types...>::value);
+        __cprime_variant::index_of<T, Types...>::value);
     return *static_cast<T*>(storage_address());
   }
 
@@ -243,7 +243,7 @@ class variant {
     destroy();
     new (storage_address()) T(static_cast<A1&&>(a1));
     index_ = static_cast<size_t>(
-        __pm_variant::index_of<T, Types...>::value);
+        __cprime_variant::index_of<T, Types...>::value);
     return *static_cast<T*>(storage_address());
   }
 
@@ -253,7 +253,7 @@ class variant {
     new (storage_address()) T(static_cast<A1&&>(a1),
                                static_cast<A2&&>(a2));
     index_ = static_cast<size_t>(
-        __pm_variant::index_of<T, Types...>::value);
+        __cprime_variant::index_of<T, Types...>::value);
     return *static_cast<T*>(storage_address());
   }
 
@@ -262,7 +262,7 @@ class variant {
   template <class T>
   T& get() {
     if (index_ != static_cast<size_t>(
-                      __pm_variant::index_of<T, Types...>::value)) {
+                      __cprime_variant::index_of<T, Types...>::value)) {
       throw bad_variant_access();
     }
     return *static_cast<T*>(storage_address());
@@ -271,7 +271,7 @@ class variant {
   template <class T>
   const T& get() const {
     if (index_ != static_cast<size_t>(
-                      __pm_variant::index_of<T, Types...>::value)) {
+                      __cprime_variant::index_of<T, Types...>::value)) {
       throw bad_variant_access();
     }
     return *static_cast<const T*>(storage_address());
@@ -346,40 +346,40 @@ class variant {
 
   void destroy() {
     void* place = storage_address();
-    if (index_ == 0) __pm_variant::destroy_one<typename tag_types::first>(place);
-    else if (index_ == 1) __pm_variant::destroy_one<typename tag_types::second>(place);
-    else if (index_ == 2) __pm_variant::destroy_one<typename tag_types::third>(place);
-    else if (index_ == 3) __pm_variant::destroy_one<typename tag_types::fourth>(place);
-    else if (index_ == 4) __pm_variant::destroy_one<typename tag_types::fifth>(place);
-    else if (index_ == 5) __pm_variant::destroy_one<typename tag_types::sixth>(place);
-    else if (index_ == 6) __pm_variant::destroy_one<typename tag_types::seventh>(place);
-    else __pm_variant::destroy_one<typename tag_types::eighth>(place);
+    if (index_ == 0) __cprime_variant::destroy_one<typename tag_types::first>(place);
+    else if (index_ == 1) __cprime_variant::destroy_one<typename tag_types::second>(place);
+    else if (index_ == 2) __cprime_variant::destroy_one<typename tag_types::third>(place);
+    else if (index_ == 3) __cprime_variant::destroy_one<typename tag_types::fourth>(place);
+    else if (index_ == 4) __cprime_variant::destroy_one<typename tag_types::fifth>(place);
+    else if (index_ == 5) __cprime_variant::destroy_one<typename tag_types::sixth>(place);
+    else if (index_ == 6) __cprime_variant::destroy_one<typename tag_types::seventh>(place);
+    else __cprime_variant::destroy_one<typename tag_types::eighth>(place);
   }
 
   void copy_from(const variant& other) {
     void* place = storage_address();
     const void* source = other.storage_address();
-    if (other.index_ == 0) __pm_variant::copy_construct_one<typename tag_types::first>(place, source);
-    else if (other.index_ == 1) __pm_variant::copy_construct_one<typename tag_types::second>(place, source);
-    else if (other.index_ == 2) __pm_variant::copy_construct_one<typename tag_types::third>(place, source);
-    else if (other.index_ == 3) __pm_variant::copy_construct_one<typename tag_types::fourth>(place, source);
-    else if (other.index_ == 4) __pm_variant::copy_construct_one<typename tag_types::fifth>(place, source);
-    else if (other.index_ == 5) __pm_variant::copy_construct_one<typename tag_types::sixth>(place, source);
-    else if (other.index_ == 6) __pm_variant::copy_construct_one<typename tag_types::seventh>(place, source);
-    else __pm_variant::copy_construct_one<typename tag_types::eighth>(place, source);
+    if (other.index_ == 0) __cprime_variant::copy_construct_one<typename tag_types::first>(place, source);
+    else if (other.index_ == 1) __cprime_variant::copy_construct_one<typename tag_types::second>(place, source);
+    else if (other.index_ == 2) __cprime_variant::copy_construct_one<typename tag_types::third>(place, source);
+    else if (other.index_ == 3) __cprime_variant::copy_construct_one<typename tag_types::fourth>(place, source);
+    else if (other.index_ == 4) __cprime_variant::copy_construct_one<typename tag_types::fifth>(place, source);
+    else if (other.index_ == 5) __cprime_variant::copy_construct_one<typename tag_types::sixth>(place, source);
+    else if (other.index_ == 6) __cprime_variant::copy_construct_one<typename tag_types::seventh>(place, source);
+    else __cprime_variant::copy_construct_one<typename tag_types::eighth>(place, source);
   }
 
   void move_from(variant& other) {
     void* place = storage_address();
     void* source = other.storage_address();
-    if (other.index_ == 0) __pm_variant::move_construct_one<typename tag_types::first>(place, source);
-    else if (other.index_ == 1) __pm_variant::move_construct_one<typename tag_types::second>(place, source);
-    else if (other.index_ == 2) __pm_variant::move_construct_one<typename tag_types::third>(place, source);
-    else if (other.index_ == 3) __pm_variant::move_construct_one<typename tag_types::fourth>(place, source);
-    else if (other.index_ == 4) __pm_variant::move_construct_one<typename tag_types::fifth>(place, source);
-    else if (other.index_ == 5) __pm_variant::move_construct_one<typename tag_types::sixth>(place, source);
-    else if (other.index_ == 6) __pm_variant::move_construct_one<typename tag_types::seventh>(place, source);
-    else __pm_variant::move_construct_one<typename tag_types::eighth>(place, source);
+    if (other.index_ == 0) __cprime_variant::move_construct_one<typename tag_types::first>(place, source);
+    else if (other.index_ == 1) __cprime_variant::move_construct_one<typename tag_types::second>(place, source);
+    else if (other.index_ == 2) __cprime_variant::move_construct_one<typename tag_types::third>(place, source);
+    else if (other.index_ == 3) __cprime_variant::move_construct_one<typename tag_types::fourth>(place, source);
+    else if (other.index_ == 4) __cprime_variant::move_construct_one<typename tag_types::fifth>(place, source);
+    else if (other.index_ == 5) __cprime_variant::move_construct_one<typename tag_types::sixth>(place, source);
+    else if (other.index_ == 6) __cprime_variant::move_construct_one<typename tag_types::seventh>(place, source);
+    else __cprime_variant::move_construct_one<typename tag_types::eighth>(place, source);
   }
 
   // The measured scalar and small-class alternatives fit this storage.  A
@@ -392,7 +392,7 @@ class variant {
 template <class... Types>
 struct is_copy_constructible<variant<Types...> >
     : integral_constant<bool,
-        __pm_variant::all_copy_constructible<Types...>::value> {};
+        __cprime_variant::all_copy_constructible<Types...>::value> {};
 
 template <class T>
 struct variant_size;
@@ -418,35 +418,35 @@ struct variant_alternative;
 
 template <class... Types>
 struct variant_alternative<0, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::first type;
+  typedef typename __cprime_variant::tags<Types...>::first type;
 };
 template <class... Types>
 struct variant_alternative<1, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::second type;
+  typedef typename __cprime_variant::tags<Types...>::second type;
 };
 template <class... Types>
 struct variant_alternative<2, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::third type;
+  typedef typename __cprime_variant::tags<Types...>::third type;
 };
 template <class... Types>
 struct variant_alternative<3, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::fourth type;
+  typedef typename __cprime_variant::tags<Types...>::fourth type;
 };
 template <class... Types>
 struct variant_alternative<4, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::fifth type;
+  typedef typename __cprime_variant::tags<Types...>::fifth type;
 };
 template <class... Types>
 struct variant_alternative<5, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::sixth type;
+  typedef typename __cprime_variant::tags<Types...>::sixth type;
 };
 template <class... Types>
 struct variant_alternative<6, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::seventh type;
+  typedef typename __cprime_variant::tags<Types...>::seventh type;
 };
 template <class... Types>
 struct variant_alternative<7, variant<Types...> > {
-  typedef typename __pm_variant::tags<Types...>::eighth type;
+  typedef typename __cprime_variant::tags<Types...>::eighth type;
 };
 
 template <size_t Index, class T>
@@ -459,7 +459,7 @@ using variant_alternative_t = typename variant_alternative<Index, T>::type;
 
 template <class T, class... Types>
 bool holds_alternative(const variant<Types...>& value) {
-  const int index = __pm_variant::index_of<T, Types...>::value;
+  const int index = __cprime_variant::index_of<T, Types...>::value;
   return index >= 0 && value.index() == static_cast<size_t>(index);
 }
 
@@ -485,14 +485,14 @@ const auto& get(const variant<Types...>& value) {
 
 template <class T, class... Types>
 T* get_if(variant<Types...>* value) noexcept {
-  const int index = __pm_variant::index_of<T, Types...>::value;
+  const int index = __cprime_variant::index_of<T, Types...>::value;
   return value && index >= 0 && value->index() == static_cast<size_t>(index)
              ? &value->alternative_value<T>() : 0;
 }
 
 template <class T, class... Types>
 const T* get_if(const variant<Types...>* value) noexcept {
-  const int index = __pm_variant::index_of<T, Types...>::value;
+  const int index = __cprime_variant::index_of<T, Types...>::value;
   return value && index >= 0 && value->index() == static_cast<size_t>(index)
              ? &value->alternative_value<T>() : 0;
 }

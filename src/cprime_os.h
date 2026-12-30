@@ -22,11 +22,11 @@ typedef const char*        cstr;
 // The shared headers are consumed by the C compiler and by the C++ gate
 // runner.  A C++ declaration has to keep C linkage so it names the same import.
 #ifdef __cplusplus
-#define PM_EXTERN_C_BEGIN extern "C" {
-#define PM_EXTERN_C_END   }
+#define CPRIME_EXTERN_C_BEGIN extern "C" {
+#define CPRIME_EXTERN_C_END   }
 #else
-#define PM_EXTERN_C_BEGIN
-#define PM_EXTERN_C_END
+#define CPRIME_EXTERN_C_BEGIN
+#define CPRIME_EXTERN_C_END
 #endif
 
 // --- the constants ---------------------------------------------------------
@@ -34,27 +34,27 @@ typedef const char*        cstr;
 // C enumerators have the range of int even when an initializer is unsigned.
 // API masks that do not fit stay macros, which are valid constant expressions
 // in both implementation languages.
-#define PM_STD_IN  0xFFFFFFF6u
-#define PM_STD_OUT 0xFFFFFFF5u
-#define PM_STD_ERR 0xFFFFFFF4u
+#define CPRIME_STD_IN  0xFFFFFFF6u
+#define CPRIME_STD_OUT 0xFFFFFFF5u
+#define CPRIME_STD_ERR 0xFFFFFFF4u
 
-#define PM_ACCESS_READ    0x80000000u
-#define PM_SHARE_READ     0x00000001u
-#define PM_OPEN_EXISTING  3u
-#define PM_ATTR_NORMAL    0x00000080u
-#define PM_MEM_COMMIT     0x00001000u
-#define PM_MEM_RESERVE    0x00002000u
-#define PM_MEM_RELEASE    0x00008000u
-#define PM_PAGE_READWRITE 0x00000004u
-#define PM_INVALID_HANDLE 0xFFFFFFFFFFFFFFFFull
-#define PM_ERROR_ACCESS_DENIED      5u
-#define PM_ERROR_HANDLE_EOF   38u
-#define PM_ERROR_SHARING_VIOLATION 32u
-#define PM_ERROR_BROKEN_PIPE 109u
+#define CPRIME_ACCESS_READ    0x80000000u
+#define CPRIME_SHARE_READ     0x00000001u
+#define CPRIME_OPEN_EXISTING  3u
+#define CPRIME_ATTR_NORMAL    0x00000080u
+#define CPRIME_MEM_COMMIT     0x00001000u
+#define CPRIME_MEM_RESERVE    0x00002000u
+#define CPRIME_MEM_RELEASE    0x00008000u
+#define CPRIME_PAGE_READWRITE 0x00000004u
+#define CPRIME_INVALID_HANDLE 0xFFFFFFFFFFFFFFFFull
+#define CPRIME_ERROR_ACCESS_DENIED      5u
+#define CPRIME_ERROR_HANDLE_EOF   38u
+#define CPRIME_ERROR_SHARING_VIOLATION 32u
+#define CPRIME_ERROR_BROKEN_PIPE 109u
 
 // --- the imports -----------------------------------------------------------
 
-PM_EXTERN_C_BEGIN
+CPRIME_EXTERN_C_BEGIN
 handle GetStdHandle(u32 which);
 int    WriteFile(handle h, const void* buf, u32 n, u32* wrote, void* ov);
 int    ReadFile(handle h, void* buf, u32 n, u32* got, void* ov);
@@ -87,32 +87,32 @@ handle GetModuleHandleA(cstr name);
 int    SetFilePointerEx(handle h, i64 dist, i64* new_pos, u32 method);
 u32    GetEnvironmentVariableA(cstr name, char* buf, u32 cap);
 int    CreateDirectoryA(cstr path, void* sa);
-PM_EXTERN_C_END
+CPRIME_EXTERN_C_END
 
-enum { PM_FILE_BEGIN = 0u, PM_FILE_END = 2u, PM_ATTR_DIRECTORY = 0x10u };
+enum { CPRIME_FILE_BEGIN = 0u, CPRIME_FILE_END = 2u, CPRIME_ATTR_DIRECTORY = 0x10u };
 
 // The directory-walk record, laid out to the host's documented shape (the same
 // one tools/run.cpp uses for its corpus walks).
-typedef struct PmFileTime { u32 lo; u32 hi; } PmFileTime;
+typedef struct CprimeFileTime { u32 lo; u32 hi; } CprimeFileTime;
 
-typedef struct PmFindData {
+typedef struct CprimeFindData {
   u32        attrs;
-  PmFileTime created;
-  PmFileTime accessed;
-  PmFileTime written;
+  CprimeFileTime created;
+  CprimeFileTime accessed;
+  CprimeFileTime written;
   u32        size_hi;
   u32        size_lo;
   u32        reserved0;
   u32        reserved1;
   char       name[260];
   char       alt[14];
-} PmFindData;
+} CprimeFindData;
 
-PM_EXTERN_C_BEGIN
-handle FindFirstFileA(cstr pattern, PmFindData* data);
-int    FindNextFileA(handle find, PmFindData* data);
+CPRIME_EXTERN_C_BEGIN
+handle FindFirstFileA(cstr pattern, CprimeFindData* data);
+int    FindNextFileA(handle find, CprimeFindData* data);
 int    FindClose(handle find);
-PM_EXTERN_C_END
+CPRIME_EXTERN_C_END
 
 // --- processes -------------------------------------------------------------
 //
@@ -120,13 +120,13 @@ PM_EXTERN_C_END
 // two handles back.  The structs are laid out to the host's documented shape,
 // which is why the reserved fields are spelled out rather than padded silently.
 
-typedef struct PmSecurity {
+typedef struct CprimeSecurity {
   u32   n_length;
   void* descriptor;
   int   inherit;
-} PmSecurity;
+} CprimeSecurity;
 
-typedef struct PmStartupInfo {
+typedef struct CprimeStartupInfo {
   u32   cb;
   cstr  reserved;
   cstr  desktop;
@@ -135,51 +135,51 @@ typedef struct PmStartupInfo {
   u16   show, reserved2;
   u8*   reserved2_ptr;
   handle std_in, std_out, std_err;
-} PmStartupInfo;
+} CprimeStartupInfo;
 
-typedef struct PmProcessInfo {
+typedef struct CprimeProcessInfo {
   handle process;
   handle thread;
   u32    pid;
   u32    tid;
-} PmProcessInfo;
+} CprimeProcessInfo;
 
 
-PM_EXTERN_C_BEGIN
-int CreateProcessA(cstr app, char* line, PmSecurity* proc_attrs,
-                   PmSecurity* thread_attrs, int inherit, u32 flags, void* env,
-                   cstr cwd, PmStartupInfo* si, PmProcessInfo* pi);
+CPRIME_EXTERN_C_BEGIN
+int CreateProcessA(cstr app, char* line, CprimeSecurity* proc_attrs,
+                   CprimeSecurity* thread_attrs, int inherit, u32 flags, void* env,
+                   cstr cwd, CprimeStartupInfo* si, CprimeProcessInfo* pi);
 u32 WaitForSingleObject(handle h, u32 ms);
 int GetExitCodeProcess(handle h, u32* code);
-PM_EXTERN_C_END
+CPRIME_EXTERN_C_END
 
-typedef struct PmSystemTime {
+typedef struct CprimeSystemTime {
   u16 year, month, day_of_week, day;
   u16 hour, minute, second, millis;
-} PmSystemTime;
+} CprimeSystemTime;
 
-PM_EXTERN_C_BEGIN
-void GetLocalTime(PmSystemTime* t);
-PM_EXTERN_C_END
+CPRIME_EXTERN_C_BEGIN
+void GetLocalTime(CprimeSystemTime* t);
+CPRIME_EXTERN_C_END
 
 enum {
-  PM_CREATE_ALWAYS          = 2,
-  PM_ACCESS_WRITE           = 0x40000000,
-  PM_PAGE_EXECUTE_READ      = 0x20,
-  PM_PAGE_EXECUTE_READWRITE = 0x40
+  CPRIME_CREATE_ALWAYS          = 2,
+  CPRIME_ACCESS_WRITE           = 0x40000000,
+  CPRIME_PAGE_EXECUTE_READ      = 0x20,
+  CPRIME_PAGE_EXECUTE_READWRITE = 0x40
 };
 
-#define PM_INFINITE 0xFFFFFFFFu
+#define CPRIME_INFINITE 0xFFFFFFFFu
 
 // --- strings ---------------------------------------------------------------
 
-static u64 pm_len(cstr s) {
+static u64 cprime_len(cstr s) {
   u64 n = 0;
   while (s[n]) n++;
   return n;
 }
 
-static int pm_eq_slow(cstr a, cstr b) {
+static int cprime_eq_slow(cstr a, cstr b) {
   // The first byte before the loop: a scope walk compares a name against every
   // symbol in the scope, and nearly all of those differ at the first letter.
   // The profile put this pair of functions at 18% of leaf samples (G7.1), so the
@@ -199,9 +199,9 @@ static int pm_eq_slow(cstr a, cstr b) {
 // it reaches the function.  The compiler cprime ships from does not inline, and
 // this pair was 18% of leaf samples; two loads and a compare cost less than the
 // call that used to carry them.
-#define pm_eq(a, b) ((void)0, ((a)[0] != (b)[0]) ? 0 : pm_eq_slow((a), (b)))
+#define cprime_eq(a, b) ((void)0, ((a)[0] != (b)[0]) ? 0 : cprime_eq_slow((a), (b)))
 
-static int pm_eq_n_slow(cstr a, cstr b, u64 n) {
+static int cprime_eq_n_slow(cstr a, cstr b, u64 n) {
   for (u64 i = 0; i < n; i++) {
     if (a[i] != b[i]) return 0;
     if (!a[i]) return 0;
@@ -209,10 +209,10 @@ static int pm_eq_n_slow(cstr a, cstr b, u64 n) {
   return 1;
 }
 
-#define pm_eq_n(a, b, n) \
-  ((void)0, ((n) && (a)[0] != (b)[0]) ? 0 : pm_eq_n_slow((a), (b), (n)))
+#define cprime_eq_n(a, b, n) \
+  ((void)0, ((n) && (a)[0] != (b)[0]) ? 0 : cprime_eq_n_slow((a), (b), (n)))
 
-static int pm_starts(cstr s, cstr pre) {
+static int cprime_starts(cstr s, cstr pre) {
   u64 i = 0;
   while (pre[i]) {
     if (s[i] != pre[i]) return 0;
@@ -221,7 +221,7 @@ static int pm_starts(cstr s, cstr pre) {
   return 1;
 }
 
-static int pm_find_char(cstr s, char c, u64 from, u64* at) {
+static int cprime_find_char(cstr s, char c, u64 from, u64* at) {
   for (u64 i = from; s[i]; i++) {
     if (s[i] == c) { *at = i; return 1; }
   }
@@ -233,7 +233,7 @@ static int pm_find_char(cstr s, char c, u64 from, u64* at) {
 // The newline is written as CRLF: cprime writes to a console handle as often as
 // to a pipe, and a bare LF leaves the cursor mid-line on a console.
 
-static void pm_write(handle h, const void* p, u64 n) {
+static void cprime_write(handle h, const void* p, u64 n) {
   const u8* b = (const u8*)p;
   u64 done = 0;
   while (done < n) {
@@ -244,23 +244,23 @@ static void pm_write(handle h, const void* p, u64 n) {
   }
 }
 
-// Writes a literal.  pm_len() folds at compile time, so this is the plain
+// Writes a literal.  cprime_len() folds at compile time, so this is the plain
 // write with the length supplied - never a length counted by hand.
-static void pm_ws(handle h, cstr s) {
-  pm_write(h, s, pm_len(s));
+static void cprime_ws(handle h, cstr s) {
+  cprime_write(h, s, cprime_len(s));
 }
 
-static void pm_line(handle h, cstr s) {
-  pm_ws(h, s);
-  pm_ws(h, "\r\n");
+static void cprime_line(handle h, cstr s) {
+  cprime_ws(h, s);
+  cprime_ws(h, "\r\n");
 }
 
-static void pm_write_raw_line(handle h, cstr s) {
-  pm_ws(h, s);
-  pm_ws(h, "\n");
+static void cprime_write_raw_line(handle h, cstr s) {
+  cprime_ws(h, s);
+  cprime_ws(h, "\n");
 }
 
-static void pm_write_u64(handle h, u64 v) {
+static void cprime_write_u64(handle h, u64 v) {
   char buf[24];
   u64 i = 24;
   if (v == 0) {
@@ -268,19 +268,19 @@ static void pm_write_u64(handle h, u64 v) {
   } else {
     while (v) { buf[--i] = (char)('0' + (u32)(v % 10)); v /= 10; }
   }
-  pm_write(h, buf + i, 24 - i);
+  cprime_write(h, buf + i, 24 - i);
 }
 
-static void pm_write_hex(handle h, u64 v, u32 digits) {
+static void cprime_write_hex(handle h, u64 v, u32 digits) {
   char buf[16];
   for (u32 i = 0; i < 16; i++) buf[i] = "0123456789abcdef"[(v >> (60 - 4 * i)) & 15];
-  pm_write(h, buf + (16 - digits), digits);
+  cprime_write(h, buf + (16 - digits), digits);
 }
 
 // The rig's content digest.  It is an FNV-1a 64 over the bytes, named as such
 // wherever it is printed: it answers "did these two runs produce the same
 // bytes", which is the whole question a gate asks of an artifact.
-static u64 pm_digest(const void* p, u64 n) {
+static u64 cprime_digest(const void* p, u64 n) {
   const u8* b = (const u8*)p;
   u64 h = 1469598103934665603ull;
   for (u64 i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
@@ -289,29 +289,29 @@ static u64 pm_digest(const void* p, u64 n) {
 
 // --- files -----------------------------------------------------------------
 
-typedef struct PmBytes {
+typedef struct CprimeBytes {
   u8*  data;
   u64  len;
   u64  cap;
-} PmBytes;
+} CprimeBytes;
 
 // Reads a whole file into a fresh allocation.  Returns 0 on failure, with no
 // message: the caller owns the diagnostic (it knows the file's role).
-static int pm_read_file(cstr path, PmBytes* out) {
+static int cprime_read_file(cstr path, CprimeBytes* out) {
   out->data = 0;
   out->len = 0;
   out->cap = 0;
 
-  handle h = CreateFileA(path, PM_ACCESS_READ, PM_SHARE_READ, 0,
-                         PM_OPEN_EXISTING, PM_ATTR_NORMAL, 0);
-  if ((u64)h == PM_INVALID_HANDLE) return 0;
+  handle h = CreateFileA(path, CPRIME_ACCESS_READ, CPRIME_SHARE_READ, 0,
+                         CPRIME_OPEN_EXISTING, CPRIME_ATTR_NORMAL, 0);
+  if ((u64)h == CPRIME_INVALID_HANDLE) return 0;
 
   i64 size = 0;
   if (!GetFileSizeEx(h, &size) || size < 0) { CloseHandle(h); return 0; }
 
   u64 cap = (u64)size + 1;
-  u8* mem = (u8*)VirtualAlloc(0, cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, cap, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   if (!mem) { CloseHandle(h); return 0; }
 
   u64 done = 0;
@@ -334,21 +334,21 @@ static int pm_read_file(cstr path, PmBytes* out) {
 // Reads stdin to EOF into a growing allocation.  Command-line tools use `-` as
 // the input spelling; the stream has no size to query, so start small and
 // double through VirtualAlloc as data arrives.
-static int pm_read_stdin(PmBytes* out) {
+static int cprime_read_stdin(CprimeBytes* out) {
   out->data = 0;
   out->len = 0;
   out->cap = 0;
 
-  handle h = GetStdHandle(PM_STD_IN);
-  if ((u64)h == PM_INVALID_HANDLE) return 0;
+  handle h = GetStdHandle(CPRIME_STD_IN);
+  if ((u64)h == CPRIME_INVALID_HANDLE) return 0;
 
   static u8 chunk[8192];
   for (;;) {
     u32 got = 0;
     if (!ReadFile(h, chunk, sizeof(chunk), &got, 0)) {
       u32 e = GetLastError();
-      if (e == PM_ERROR_BROKEN_PIPE || e == PM_ERROR_HANDLE_EOF) break;
-      if (out->data) VirtualFree(out->data, 0, PM_MEM_RELEASE);
+      if (e == CPRIME_ERROR_BROKEN_PIPE || e == CPRIME_ERROR_HANDLE_EOF) break;
+      if (out->data) VirtualFree(out->data, 0, CPRIME_MEM_RELEASE);
       out->data = 0;
       out->len = 0;
       out->cap = 0;
@@ -358,25 +358,25 @@ static int pm_read_stdin(PmBytes* out) {
     if (out->len + got > out->cap) {
       u64 cap = out->cap ? out->cap * 2 : 65536;
       while (cap < out->len + got) cap *= 2;
-      u8* grown = (u8*)VirtualAlloc(0, cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                                    PM_PAGE_READWRITE);
+      u8* grown = (u8*)VirtualAlloc(0, cap, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                                    CPRIME_PAGE_READWRITE);
       if (!grown) {
-        if (out->data) VirtualFree(out->data, 0, PM_MEM_RELEASE);
+        if (out->data) VirtualFree(out->data, 0, CPRIME_MEM_RELEASE);
         out->data = 0;
         out->len = 0;
         out->cap = 0;
         return 0;
       }
       for (u64 i = 0; i < out->len; i++) grown[i] = out->data[i];
-      if (out->data) VirtualFree(out->data, 0, PM_MEM_RELEASE);
+      if (out->data) VirtualFree(out->data, 0, CPRIME_MEM_RELEASE);
       out->data = grown;
       out->cap = cap;
     }
     for (u32 i = 0; i < got; i++) out->data[out->len++] = chunk[i];
   }
   if (!out->data) {
-    out->data = (u8*)VirtualAlloc(0, 1, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                                  PM_PAGE_READWRITE);
+    out->data = (u8*)VirtualAlloc(0, 1, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                                  CPRIME_PAGE_READWRITE);
     if (!out->data) return 0;
     out->cap = 1;
   }
@@ -385,10 +385,10 @@ static int pm_read_stdin(PmBytes* out) {
 
 // A cheap "is there a file here": opening and closing is enough, and the caller
 // only needs to decide whether to report a readable-file diagnostic.
-static int pm_file_exists(cstr path) {
-  handle h = CreateFileA(path, PM_ACCESS_READ, PM_SHARE_READ, 0,
-                         PM_OPEN_EXISTING, PM_ATTR_NORMAL, 0);
-  if ((u64)h == PM_INVALID_HANDLE) return 0;
+static int cprime_file_exists(cstr path) {
+  handle h = CreateFileA(path, CPRIME_ACCESS_READ, CPRIME_SHARE_READ, 0,
+                         CPRIME_OPEN_EXISTING, CPRIME_ATTR_NORMAL, 0);
+  if ((u64)h == CPRIME_INVALID_HANDLE) return 0;
   CloseHandle(h);
   return 1;
 }
@@ -396,21 +396,21 @@ static int pm_file_exists(cstr path) {
 // Writes a whole file, creating or truncating it.  The driver's only writes are
 // an object file, an executable image, and the preprocessed text, so one
 // straight loop over the bytes is the whole requirement.
-static int pm_write_file(cstr path, const void* data, u64 n) {
-  handle h = (handle)PM_INVALID_HANDLE;
+static int cprime_write_file(cstr path, const void* data, u64 n) {
+  handle h = (handle)CPRIME_INVALID_HANDLE;
   // A just-written image can briefly be held by a Windows scanner or client.
   // Retry only the two transient lock errors for a bounded 100 ms total; a
   // genuinely read-only or invalid path still fails immediately.
   for (u32 attempt = 0; attempt < 50; attempt++) {
-    h = CreateFileA(path, PM_ACCESS_WRITE, 0, 0, PM_CREATE_ALWAYS,
-                    PM_ATTR_NORMAL, 0);
-    if ((u64)h != PM_INVALID_HANDLE) break;
+    h = CreateFileA(path, CPRIME_ACCESS_WRITE, 0, 0, CPRIME_CREATE_ALWAYS,
+                    CPRIME_ATTR_NORMAL, 0);
+    if ((u64)h != CPRIME_INVALID_HANDLE) break;
     u32 e = GetLastError();
-    if (e != PM_ERROR_SHARING_VIOLATION && e != PM_ERROR_ACCESS_DENIED) return 0;
+    if (e != CPRIME_ERROR_SHARING_VIOLATION && e != CPRIME_ERROR_ACCESS_DENIED) return 0;
     u64 until = GetTickCount64() + 2;
     while (GetTickCount64() < until) { }
   }
-  if ((u64)h == PM_INVALID_HANDLE) return 0;
+  if ((u64)h == CPRIME_INVALID_HANDLE) return 0;
   const u8* b = (const u8*)data;
   u64 done = 0;
   while (done < n) {
@@ -430,7 +430,7 @@ static int pm_write_file(cstr path, const void* data, u64 n) {
 
 // The length of the directory part of a path, excluding the separator, or 0
 // when the path has none.
-static u64 pm_path_dir_len(cstr path) {
+static u64 cprime_path_dir_len(cstr path) {
   u64 last = 0;
   u64 i = 0;
   u64 sep = 0;
@@ -443,8 +443,8 @@ static u64 pm_path_dir_len(cstr path) {
 
 // Copies the directory part of `path` into `out` (with a trailing separator),
 // or "." when the path has no directory part.
-static void pm_path_dir(cstr path, char* out, u64 cap) {
-  u64 n = pm_path_dir_len(path);
+static void cprime_path_dir(cstr path, char* out, u64 cap) {
+  u64 n = cprime_path_dir_len(path);
   if (n == 0) {
     if (cap > 2) { out[0] = '.'; out[1] = 0; }
     return;
@@ -456,17 +456,17 @@ static void pm_path_dir(cstr path, char* out, u64 cap) {
 }
 
 // True when the file name part of `path` ends in `ext` (".cpp").
-static int pm_path_has_ext(cstr path, cstr ext) {
-  u64 n = pm_len(path);
-  u64 m = pm_len(ext);
+static int cprime_path_has_ext(cstr path, cstr ext) {
+  u64 n = cprime_len(path);
+  u64 m = cprime_len(ext);
   if (n < m) return 0;
-  return pm_eq_n(path + (n - m), ext, m);
+  return cprime_eq_n(path + (n - m), ext, m);
 }
 
 // Replaces the extension of `path` with `ext` (which starts with a dot),
 // writing the result into `out`.  Used to name the object beside the source.
-static void pm_path_set_ext(cstr path, cstr ext, char* out, u64 cap) {
-  u64 n = pm_len(path);
+static void cprime_path_set_ext(cstr path, cstr ext, char* out, u64 cap) {
+  u64 n = cprime_len(path);
   u64 base = n;
   u64 i = n;
   while (i > 0) {
@@ -482,7 +482,7 @@ static void pm_path_set_ext(cstr path, cstr ext, char* out, u64 cap) {
   out[m] = 0;
 }
 
-static void pm_path_join(cstr dir, cstr name, char* out, u64 cap) {
+static void cprime_path_join(cstr dir, cstr name, char* out, u64 cap) {
   u64 m = 0;
   while (dir[m] && m + 1 < cap) { out[m] = dir[m]; m++; }
   if (m > 0 && dir[m - 1] != '/' && dir[m - 1] != '\\' && m + 1 < cap) {

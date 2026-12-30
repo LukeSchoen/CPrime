@@ -25,7 +25,7 @@ class bad_exception : public exception {
 };
 
 // The handlers the runtime calls when an exception may not propagate.  The
-// definitions live in the compiler's runtime (`_pm_eh_*` globals), not in this
+// definitions live in the compiler's runtime (`_cprime_eh_*` globals), not in this
 // header: `set_terminate` stores the pointer and `terminate` calls it - or ends
 // the process if there is none, which is what C++ asks for ([except.terminate]).
 typedef void (*terminate_handler)();

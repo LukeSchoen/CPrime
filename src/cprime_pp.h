@@ -13,37 +13,37 @@
 // rely on.
 
 enum {
-  PM_PP_MAX_FILES  = 65535,
-  PM_PP_MAX_DEPTH  = 64,      // nested includes
-  PM_PP_MAX_COND   = 128,     // nested #if groups
-  PM_PP_MAX_ARGS   = 64,
-  PM_PP_BUCKETS    = 1024,
-  PM_PP_STEP_LIMIT = 4000000  // expansion steps; runaway becomes a diagnostic
+  CPRIME_PP_MAX_FILES  = 65535,
+  CPRIME_PP_MAX_DEPTH  = 64,      // nested includes
+  CPRIME_PP_MAX_COND   = 128,     // nested #if groups
+  CPRIME_PP_MAX_ARGS   = 64,
+  CPRIME_PP_BUCKETS    = 1024,
+  CPRIME_PP_STEP_LIMIT = 4000000  // expansion steps; runaway becomes a diagnostic
 };
 
 // A hide set is a persistent list: adding a member never mutates the set an
 // existing token points at, which is exactly the property blue paint needs.
-struct PmHide {
+struct CprimeHide {
   u32     macro;
-  PmHide* next;
+  CprimeHide* next;
 };
 
 // A token node in a working list.  The preprocessor moves nodes between lists
 // and splices expansion results in place, so the list is intrusive.
 struct PpTok {
-  PmTok   t;
+  CprimeTok   t;
   PpTok*  next;
-  PmHide* hide;
+  CprimeHide* hide;
   u8      from_macro;   // produced by an expansion (stringize/paste/copy)
 };
 
 enum {
-  PM_PP_BI_NONE = 0, PM_PP_BI_LINE, PM_PP_BI_FILE, PM_PP_BI_COUNTER,
-  PM_PP_BI_DATE, PM_PP_BI_TIME, PM_PP_BI_INCLUDE_LEVEL, PM_PP_BI_TIMESTAMP,
-  PM_PP_BI_HAS_ATTRIBUTE
+  CPRIME_PP_BI_NONE = 0, CPRIME_PP_BI_LINE, CPRIME_PP_BI_FILE, CPRIME_PP_BI_COUNTER,
+  CPRIME_PP_BI_DATE, CPRIME_PP_BI_TIME, CPRIME_PP_BI_INCLUDE_LEVEL, CPRIME_PP_BI_TIMESTAMP,
+  CPRIME_PP_BI_HAS_ATTRIBUTE
 };
 
-struct PmMacro {
+struct CprimeMacro {
   const char* name;
   u32         len;
   u32         id;
@@ -51,10 +51,10 @@ struct PmMacro {
   u8          variadic;
   u8          builtin;
   u32         nparams;
-  const PmTok* params;
-  const PmTok* body;
+  const CprimeTok* params;
+  const CprimeTok* body;
   u32         body_len;
-  PmMacro*    next;
+  CprimeMacro*    next;
 };
 
 struct PpLinkLib {
@@ -91,14 +91,14 @@ struct PpError {
 };
 
 struct PpOut {
-  PmTok* v;
+  CprimeTok* v;
   u64    n;
   u64    cap;
 };
 
 struct Pp {
-  PmArena* arena;
-  PmMacro* buckets[PM_PP_BUCKETS];
+  CprimeArena* arena;
+  CprimeMacro* buckets[CPRIME_PP_BUCKETS];
   // Which first bytes any macro name has.  Most identifiers (and all of a unit
   // that defines no macro at all) can be told "not a macro" by one test here
   // instead of hashing the whole name and walking a bucket; the bit is only
@@ -115,7 +115,7 @@ struct Pp {
   u32      ninc_dirs;
   u32      inc_cap;
 
-  PpCond   cond[PM_PP_MAX_COND];
+  PpCond   cond[CPRIME_PP_MAX_COND];
   u32      ncond;
 
   PpOut    out;
@@ -140,29 +140,29 @@ struct Pp {
 
 // --- hide sets -------------------------------------------------------------
 
-static int pm_hide_has(PmHide* h, u32 macro) {
+static int cprime_hide_has(CprimeHide* h, u32 macro) {
   for (; h; h = h->next) if (h->macro == macro) return 1;
   return 0;
 }
 
-static PmHide* pm_hide_add(Pp* pp, PmHide* h, u32 macro) {
-  if (pm_hide_has(h, macro)) return h;
-  PmHide* n = (PmHide*)pm_alloc(pp->arena, sizeof(PmHide), 8);
+static CprimeHide* cprime_hide_add(Pp* pp, CprimeHide* h, u32 macro) {
+  if (cprime_hide_has(h, macro)) return h;
+  CprimeHide* n = (CprimeHide*)cprime_alloc(pp->arena, sizeof(CprimeHide), 8);
   if (!n) return h;
   n->macro = macro;
   n->next = h;
   return n;
 }
 
-static PmHide* pm_hide_union(Pp* pp, PmHide* a, PmHide* b) {
-  for (; b; b = b->next) a = pm_hide_add(pp, a, b->macro);
+static CprimeHide* cprime_hide_union(Pp* pp, CprimeHide* a, CprimeHide* b) {
+  for (; b; b = b->next) a = cprime_hide_add(pp, a, b->macro);
   return a;
 }
 
 // --- token nodes -----------------------------------------------------------
 
-static PpTok* pp_new(Pp* pp, const PmTok* src) {
-  PpTok* n = (PpTok*)pm_alloc(pp->arena, sizeof(PpTok), 8);
+static PpTok* pp_new(Pp* pp, const CprimeTok* src) {
+  PpTok* n = (PpTok*)cprime_alloc(pp->arena, sizeof(PpTok), 8);
   n->t = *src;
   n->next = 0;
   n->hide = 0;
@@ -204,14 +204,14 @@ static u64 pp_list_len(PpTok* l) {
 static void pp_grow_out(Pp* pp) {
   PpOut* o = &pp->out;
   u64 cap = o->cap ? o->cap * 2 : 4096;
-  PmTok* v = (PmTok*)pm_alloc(pp->arena, cap * sizeof(PmTok), 8);
-  if (!v) { pp->err.set = 1; pp->err.code = "PM0011"; pp->err.msg = "out of memory"; return; }
+  CprimeTok* v = (CprimeTok*)cprime_alloc(pp->arena, cap * sizeof(CprimeTok), 8);
+  if (!v) { pp->err.set = 1; pp->err.code = "CPRIME0011"; pp->err.msg = "out of memory"; return; }
   for (u64 i = 0; i < o->n; i++) v[i] = o->v[i];
   o->v = v;
   o->cap = cap;
 }
 
-static void pp_push_tok(Pp* pp, const PmTok* t) {
+static void pp_push_tok(Pp* pp, const CprimeTok* t) {
   PpOut* o = &pp->out;
   if (o->n >= o->cap) {
     pp_grow_out(pp);
@@ -223,7 +223,7 @@ static void pp_push_tok(Pp* pp, const PmTok* t) {
 // A token is reported against the file and line the user wrote.  #line shifts
 // both, and the shift is applied once, here, so every later stage sees the
 // logical location rather than the physical one.
-static void pp_push_from_file(Pp* pp, const PmTok* t, u32 file) {
+static void pp_push_from_file(Pp* pp, const CprimeTok* t, u32 file) {
   // The sink's growth test and the store are one function here, not two: this
   // ran once per surviving token, and it used to call `pp_push_tok` for the
   // copy after making the same test itself.
@@ -232,10 +232,10 @@ static void pp_push_from_file(Pp* pp, const PmTok* t, u32 file) {
     pp_grow_out(pp);
     if (o->n >= o->cap) return;
   }
-  PmTok* c = &o->v[o->n++];
+  CprimeTok* c = &o->v[o->n++];
   *c = *t;
   c->file = (u16)file;
-  if (file < PM_PP_MAX_FILES) {
+  if (file < CPRIME_PP_MAX_FILES) {
     PpFile* f = &pp->files[file];
     if (f->bias) c->line = (u32)((i64)c->line + f->bias);
     if (f->name_file) c->file = (u16)f->name_file;
@@ -260,19 +260,19 @@ static u32 pp_hash_name(const char* s, u32 n) {
   return h;
 }
 
-static PmMacro* pp_lookup(Pp* pp, const char* s, u32 n) {
+static CprimeMacro* pp_lookup(Pp* pp, const char* s, u32 n) {
   if (!n) return 0;
   u8 fb = (u8)s[0];
   if (!(pp->macro_first[fb >> 6] & (1ull << (fb & 63)))) return 0;
-  u32 b = pp_hash_name(s, n) & (PM_PP_BUCKETS - 1);
-  for (PmMacro* m = pp->buckets[b]; m; m = m->next) {
-    if (m->len == n && pm_eq_n(m->name, s, n)) return m;
+  u32 b = pp_hash_name(s, n) & (CPRIME_PP_BUCKETS - 1);
+  for (CprimeMacro* m = pp->buckets[b]; m; m = m->next) {
+    if (m->len == n && cprime_eq_n(m->name, s, n)) return m;
   }
   return 0;
 }
 
-static void pp_install(Pp* pp, PmMacro* m) {
-  u32 b = pp_hash_name(m->name, m->len) & (PM_PP_BUCKETS - 1);
+static void pp_install(Pp* pp, CprimeMacro* m) {
+  u32 b = pp_hash_name(m->name, m->len) & (CPRIME_PP_BUCKETS - 1);
   m->next = pp->buckets[b];
   pp->buckets[b] = m;
   if (m->len) {
@@ -282,10 +282,10 @@ static void pp_install(Pp* pp, PmMacro* m) {
 }
 
 static void pp_undef(Pp* pp, const char* s, u32 n) {
-  u32 b = pp_hash_name(s, n) & (PM_PP_BUCKETS - 1);
-  PmMacro** link = &pp->buckets[b];
+  u32 b = pp_hash_name(s, n) & (CPRIME_PP_BUCKETS - 1);
+  CprimeMacro** link = &pp->buckets[b];
   while (*link) {
-    if ((*link)->len == n && pm_eq_n((*link)->name, s, n)) {
+    if ((*link)->len == n && cprime_eq_n((*link)->name, s, n)) {
       *link = (*link)->next;
       return;
     }
@@ -295,8 +295,8 @@ static void pp_undef(Pp* pp, const char* s, u32 n) {
 
 // A macro whose body is a single token: the shape almost every predefined
 // macro has, and the one the driver uses for -D.
-static PmMacro* pp_macro_new(Pp* pp, const char* name, u32 len, int func) {
-  PmMacro* m = (PmMacro*)pm_alloc0(pp->arena, sizeof(PmMacro), 8);
+static CprimeMacro* pp_macro_new(Pp* pp, const char* name, u32 len, int func) {
+  CprimeMacro* m = (CprimeMacro*)cprime_alloc0(pp->arena, sizeof(CprimeMacro), 8);
   m->name = name;
   m->len = len;
   m->func = (u8)(func ? 1 : 0);
@@ -307,24 +307,24 @@ static PmMacro* pp_macro_new(Pp* pp, const char* name, u32 len, int func) {
 static void pp_define_type(Pp* pp, cstr name, cstr expansion);
 
 static void pp_define_number(Pp* pp, cstr name, u64 value) {
-  PmMacro* m = pp_macro_new(pp, name, (u32)pm_len(name), 0);
-  char* txt = (char*)pm_alloc(pp->arena, 32, 1);
+  CprimeMacro* m = pp_macro_new(pp, name, (u32)cprime_len(name), 0);
+  char* txt = (char*)cprime_alloc(pp->arena, 32, 1);
   u64 i = 32;
   if (!value) txt[--i] = '0';
   while (value) { txt[--i] = (char)('0' + (u32)(value % 10)); value /= 10; }
-  PmTok t;
+  CprimeTok t;
   t.text = txt + i;
   t.len = (u32)(32 - i);
-  t.kind = PM_TK_NUMBER;
+  t.kind = CPRIME_TK_NUMBER;
   t.id = 0;
   t.flags = 0;
   t.line = 0;
   t.col = 0;
   t.file = 0;
-  m->body = (const PmTok*)pm_alloc(pp->arena, sizeof(PmTok), 8);
-  ((PmTok*)m->body)[0] = t;
+  m->body = (const CprimeTok*)cprime_alloc(pp->arena, sizeof(CprimeTok), 8);
+  ((CprimeTok*)m->body)[0] = t;
   m->body_len = 1;
-  pp_undef(pp, name, (u32)pm_len(name));
+  pp_undef(pp, name, (u32)cprime_len(name));
   pp_install(pp, m);
 }
 
@@ -332,32 +332,32 @@ static void pp_define_string(Pp* pp, cstr name, cstr value) {
   // __DATE__ / __TIME__ / __FILE__-style string bodies are rebuilt per use, so
   // the string form exists only for the fixed ones; this helper builds a macro
   // whose body is one string literal token.
-  u64 n = pm_len(value);
-  char* txt = (char*)pm_alloc(pp->arena, n + 3, 1);
+  u64 n = cprime_len(value);
+  char* txt = (char*)cprime_alloc(pp->arena, n + 3, 1);
   txt[0] = '"';
   for (u64 i = 0; i < n; i++) txt[i + 1] = value[i];
   txt[n + 1] = '"';
-  PmTok t;
+  CprimeTok t;
   t.text = txt;
   t.len = (u32)(n + 2);
-  t.kind = PM_TK_STRING;
+  t.kind = CPRIME_TK_STRING;
   t.id = 0;
   t.flags = 0;
   t.line = 0;
   t.col = 0;
   t.file = 0;
-  PmMacro* m = pp_macro_new(pp, name, (u32)pm_len(name), 0);
-  m->body = (const PmTok*)pm_alloc(pp->arena, sizeof(PmTok), 8);
-  ((PmTok*)m->body)[0] = t;
+  CprimeMacro* m = pp_macro_new(pp, name, (u32)cprime_len(name), 0);
+  m->body = (const CprimeTok*)cprime_alloc(pp->arena, sizeof(CprimeTok), 8);
+  ((CprimeTok*)m->body)[0] = t;
   m->body_len = 1;
-  pp_undef(pp, name, (u32)pm_len(name));
+  pp_undef(pp, name, (u32)cprime_len(name));
   pp_install(pp, m);
 }
 
 static void pp_define_builtin(Pp* pp, cstr name, u32 kind) {
-  PmMacro* m = pp_macro_new(pp, name, (u32)pm_len(name), 0);
+  CprimeMacro* m = pp_macro_new(pp, name, (u32)cprime_len(name), 0);
   m->builtin = (u8)kind;
-  pp_undef(pp, name, (u32)pm_len(name));
+  pp_undef(pp, name, (u32)cprime_len(name));
   pp_install(pp, m);
 }
 
@@ -366,21 +366,21 @@ static void pp_define_builtin(Pp* pp, cstr name, u32 kind) {
 // as every other function-like macro; `pp_try_expand` replaces the invocation
 // with its answer.
 static void pp_define_builtin_func(Pp* pp, cstr name, u32 kind) {
-  PmMacro* m = pp_macro_new(pp, name, (u32)pm_len(name), 1);
-  PmTok* params = (PmTok*)pm_alloc0(pp->arena, sizeof(PmTok), 8);
+  CprimeMacro* m = pp_macro_new(pp, name, (u32)cprime_len(name), 1);
+  CprimeTok* params = (CprimeTok*)cprime_alloc0(pp->arena, sizeof(CprimeTok), 8);
   params[0].text = "x";
   params[0].len = 1;
-  params[0].kind = PM_TK_IDENT;
+  params[0].kind = CPRIME_TK_IDENT;
   m->params = params;
   m->nparams = 1;
   m->builtin = (u8)kind;
-  pp_undef(pp, name, (u32)pm_len(name));
+  pp_undef(pp, name, (u32)cprime_len(name));
   pp_install(pp, m);
 }
 
 static int pp_is_ident(const PpTok* t, cstr s) {
-  if (t->t.kind != PM_TK_IDENT) return 0;
-  return pm_eq_n(t->t.text, s, t->t.len) && s[t->t.len] == 0;
+  if (t->t.kind != CPRIME_TK_IDENT) return 0;
+  return cprime_eq_n(t->t.text, s, t->t.len) && s[t->t.len] == 0;
 }
 
 // --- the expansion core ----------------------------------------------------
@@ -389,16 +389,16 @@ static PpTok* pp_expand(Pp* pp, PpTok* list);
 
 // Which parameter is this token, or -1.  `__VA_ARGS__` and a named variadic
 // parameter are the same slot.
-static int pp_param_index(PmMacro* m, const PmTok* t) {
-  if (!m->func || t->kind != PM_TK_IDENT) return -1;
+static int pp_param_index(CprimeMacro* m, const CprimeTok* t) {
+  if (!m->func || t->kind != CPRIME_TK_IDENT) return -1;
   for (u32 k = 0; k < m->nparams; k++) {
     if (m->params[k].len == t->len
-        && pm_eq_n(m->params[k].text, t->text, t->len)) {
+        && cprime_eq_n(m->params[k].text, t->text, t->len)) {
       return (int)k;
     }
   }
   if (m->variadic && m->nparams && t->len == 11
-      && pm_eq_n(t->text, "__VA_ARGS__", 11)) {
+      && cprime_eq_n(t->text, "__VA_ARGS__", 11)) {
     return (int)(m->nparams - 1);
   }
   return -1;
@@ -412,30 +412,30 @@ static PpTok* pp_arg_expanded(Pp* pp, PpTok* arg) {
 
 // Does a boundary between two tokens need a space to keep them apart?  Either
 // the source had one, or the two spellings would otherwise lex as one token.
-static int pp_need_space(const PmTok* a, const PmTok* b) {
+static int pp_need_space(const CprimeTok* a, const CprimeTok* b) {
   if (!a || !b) return 0;
-  if (b->flags & PM_TOK_SPACE) return 1;
+  if (b->flags & CPRIME_TOK_SPACE) return 1;
   if (a->file == b->file && a->text && b->text
       && b->text == a->text + a->len) {
     return 0;   // written adjacent in the same source
   }
   char x = a->len ? a->text[a->len - 1] : 0;
   char y = b->len ? b->text[0] : 0;
-  int xw = pm_lex_ident_body(x) || (x >= '0' && x <= '9') || x == '.';
-  int yw = pm_lex_ident_body(y) || (y >= '0' && y <= '9') || y == '.';
+  int xw = cprime_lex_ident_body(x) || (x >= '0' && x <= '9') || x == '.';
+  int yw = cprime_lex_ident_body(y) || (y >= '0' && y <= '9') || y == '.';
   if (xw && yw && x != '.') return 1;
-  if (x == '.' && pm_lex_ident_body(y)) return 1;
-  if (pm_lex_ident_body(x) && y == '.') return 1;
-  if (a->kind == PM_TK_STRING || a->kind == PM_TK_CHAR) {
+  if (x == '.' && cprime_lex_ident_body(y)) return 1;
+  if (cprime_lex_ident_body(x) && y == '.') return 1;
+  if (a->kind == CPRIME_TK_STRING || a->kind == CPRIME_TK_CHAR) {
     // A literal and a following identifier would become a UDL; two literals
     // would become concatenation.  A punctuator after a literal is fine.
-    if (b->kind == PM_TK_STRING || b->kind == PM_TK_CHAR) return 1;
-    return pm_lex_ident_body(y) ? 1 : 0;
+    if (b->kind == CPRIME_TK_STRING || b->kind == CPRIME_TK_CHAR) return 1;
+    return cprime_lex_ident_body(y) ? 1 : 0;
   }
-  if (b->kind == PM_TK_STRING || b->kind == PM_TK_CHAR) {
-    return pm_lex_ident_body(x) ? 1 : 0;   // an identifier would become a prefix
+  if (b->kind == CPRIME_TK_STRING || b->kind == CPRIME_TK_CHAR) {
+    return cprime_lex_ident_body(x) ? 1 : 0;   // an identifier would become a prefix
   }
-  if (a->kind == PM_TK_PUNCT && b->kind == PM_TK_PUNCT) {
+  if (a->kind == CPRIME_TK_PUNCT && b->kind == CPRIME_TK_PUNCT) {
     // Two punctuators that would munch into one longer punctuator need a gap.
     char buf[8];
     u32 n = 0;
@@ -443,8 +443,8 @@ static int pp_need_space(const PmTok* a, const PmTok* b) {
     u32 an = n;
     for (u32 i = 0; i < b->len && n < 7; i++) buf[n++] = b->text[i];
     for (u32 r = 0; k_punct[r].spelling; r++) {
-      u64 len = pm_len(k_punct[r].spelling);
-      if (len <= n && pm_eq_n(buf, k_punct[r].spelling, len)) {
+      u64 len = cprime_len(k_punct[r].spelling);
+      if (len <= n && cprime_eq_n(buf, k_punct[r].spelling, len)) {
         return len > an;
       }
     }
@@ -454,10 +454,10 @@ static int pp_need_space(const PmTok* a, const PmTok* b) {
 
 // Stringize: the raw tokens, each spelling, with a single space where the
 // original had whitespace and the escaping the standard requires.
-static PmTok pp_stringize(Pp* pp, PpTok* arg) {
+static CprimeTok pp_stringize(Pp* pp, PpTok* arg) {
   u64 cap = 16;
   for (PpTok* p = arg; p; p = p->next) cap += (u64)p->t.len * 2 + 2;
-  char* s = (char*)pm_alloc(pp->arena, cap + 4, 1);
+  char* s = (char*)cprime_alloc(pp->arena, cap + 4, 1);
   u64 n = 0;
   s[n++] = '"';
   PpTok* prev = 0;
@@ -472,10 +472,10 @@ static PmTok pp_stringize(Pp* pp, PpTok* arg) {
   }
   if (n + 1 < cap) s[n++] = '"';
   s[n] = 0;
-  PmTok t;
+  CprimeTok t;
   t.text = s;
   t.len = (u32)n;
-  t.kind = PM_TK_STRING;
+  t.kind = CPRIME_TK_STRING;
   t.id = 0;
   t.flags = 0;
   t.line = arg ? arg->t.line : 0;
@@ -488,26 +488,26 @@ static PmTok pp_stringize(Pp* pp, PpTok* arg) {
 // result; a spelling that lexes as more than one token keeps the first and
 // records the rest as separate tokens (what real headers produce with `##` on
 // operators is almost always exactly one token).
-static int pp_paste(Pp* pp, const PmTok* a, const PmTok* b, PmTok out[4]) {
+static int pp_paste(Pp* pp, const CprimeTok* a, const CprimeTok* b, CprimeTok out[4]) {
   u64 n = (u64)a->len + b->len;
-  char* s = (char*)pm_alloc(pp->arena, n + 2, 1);
+  char* s = (char*)cprime_alloc(pp->arena, n + 2, 1);
   for (u32 i = 0; i < a->len; i++) s[i] = a->text[i];
   for (u32 i = 0; i < b->len; i++) s[a->len + i] = b->text[i];
   s[n] = 0;
 
-  PmTok tmp[16];
-  PmLexError e;
+  CprimeTok tmp[16];
+  CprimeLexError e;
   // The pasted text lives in the main arena, and so does the lexer's scratch:
   // a spelling the lexer rebuilds (a token a splice crossed) is handed back in
   // `tmp` and outlives this call, which is why the file path and the -D path
   // both lex in the run's arena.  A local arena here looked like it was
-  // released when the call returned, but nothing in pm_arena.h frees: every
+  // released when the call returned, but nothing in cprime_arena.h frees: every
   // chunk is a VirtualAlloc and the whole chain is dropped only by exit.  One
   // paste therefore cost a fresh 1 MiB chunk, and a unit with two hundred
   // thousand pastes (test_identifier_table_growth.c) committed gigabytes and
   // left the machine with no commit for anything else.
-  PmLexSink sk; pm_lex_flat(&sk, tmp, 16, sizeof(PmTok));
-  u64 got = pm_lex(s, n, &sk, pp->arena, &e, 0);
+  CprimeLexSink sk; cprime_lex_flat(&sk, tmp, 16, sizeof(CprimeTok));
+  u64 got = cprime_lex(s, n, &sk, pp->arena, &e, 0);
   u64 count = got ? got - 1 : 0;
   if (count == 0) { out[0] = *a; return 1; }
   if (count > 4) count = 4;
@@ -546,22 +546,22 @@ static PpTok* pp_pop_last(PpTok** head, PpTok*** tail_slot) {
 
 // The body of one macro with its parameters substituted.  `args` is an array of
 // raw argument lists; `nargs` counts them.  Returns a fresh list.
-static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
-                       const PmTok* name_tok) {
+static PpTok* pp_subst(Pp* pp, CprimeMacro* m, PpTok** args, u32 nargs,
+                       const CprimeTok* name_tok) {
   PpTok* out = 0;
   PpTok** tail = &out;
 
   for (u32 i = 0; i < m->body_len; i++) {
-    const PmTok* b = &m->body[i];
+    const CprimeTok* b = &m->body[i];
 
     // `#` parameter -> a string literal of the raw argument.
-    if (m->func && b->kind == PM_TK_PUNCT
-        && (b->id == PM_PP_HASH || b->id == PM_PP_HASH_DG)
+    if (m->func && b->kind == CPRIME_TK_PUNCT
+        && (b->id == CPRIME_PP_HASH || b->id == CPRIME_PP_HASH_DG)
         && i + 1 < m->body_len) {
       int p = pp_param_index(m, &m->body[i + 1]);
       if (p >= 0) {
         PpTok* raw = ((u32)p < nargs) ? args[p] : 0;
-        PmTok st = pp_stringize(pp, raw);
+        CprimeTok st = pp_stringize(pp, raw);
         PpTok* n = pp_new(pp, &st);
         n->from_macro = 1;
         pp_emit(tail, n);
@@ -572,10 +572,10 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
     }
 
     // `##`: paste the previous result token with the next body element.
-    if (m->func && b->kind == PM_TK_PUNCT
-        && (b->id == PM_PP_HASHHASH || b->id == PM_PP_HASHHASH_DG)) {
+    if (m->func && b->kind == CPRIME_TK_PUNCT
+        && (b->id == CPRIME_PP_HASHHASH || b->id == CPRIME_PP_HASHHASH_DG)) {
       if (i + 1 >= m->body_len) continue;
-      const PmTok* nx = &m->body[i + 1];
+      const CprimeTok* nx = &m->body[i + 1];
       int p = pp_param_index(m, nx);
       PpTok* rhs = 0;
       if (p >= 0) {
@@ -590,7 +590,7 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
         // comma.  Real headers depend on this.
         PpTok* last = 0;
         if (out) { last = out; while (last->next) last = last->next; }
-        if (last && last->t.kind == PM_TK_PUNCT && last->t.id == PM_PP_COMMA) {
+        if (last && last->t.kind == CPRIME_TK_PUNCT && last->t.id == CPRIME_PP_COMMA) {
           pp_pop_last(&out, &tail);
         }
         continue;
@@ -611,7 +611,7 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
       // GNU/standard comma elision: `, ## __VA_ARGS__` with a non-empty
       // argument keeps the comma and pastes nothing.  A `##` whose left
       // operand is a comma is always this idiom.
-      if (lhs->t.kind == PM_TK_PUNCT && lhs->t.id == PM_PP_COMMA) {
+      if (lhs->t.kind == CPRIME_TK_PUNCT && lhs->t.id == CPRIME_PP_COMMA) {
         lhs->next = 0;
         pp_emit(tail, lhs);
         tail = &lhs->next;
@@ -622,11 +622,11 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
         continue;
       }
 
-      PmTok pasted[4];
+      CprimeTok pasted[4];
       int np = pp_paste(pp, &lhs->t, &rhs->t, pasted);
       for (int k = 0; k < np; k++) {
         PpTok* n = pp_new(pp, &pasted[k]);
-        n->hide = pm_hide_union(pp, lhs->hide, rhs->hide);
+        n->hide = cprime_hide_union(pp, lhs->hide, rhs->hide);
         n->from_macro = 1;
         pp_emit(tail, n);
         tail = &n->next;
@@ -642,9 +642,9 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
     int p = pp_param_index(m, b);
     if (p >= 0) {
       int next_is_paste = (i + 1 < m->body_len)
-        && m->body[i + 1].kind == PM_TK_PUNCT
-        && (m->body[i + 1].id == PM_PP_HASHHASH
-            || m->body[i + 1].id == PM_PP_HASHHASH_DG);
+        && m->body[i + 1].kind == CPRIME_TK_PUNCT
+        && (m->body[i + 1].id == CPRIME_PP_HASHHASH
+            || m->body[i + 1].id == CPRIME_PP_HASHHASH_DG);
       PpTok* use = 0;
       if ((u32)p < nargs) {
         use = next_is_paste ? pp_copy_list(pp, args[p])
@@ -656,7 +656,7 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
         n->from_macro = 1;
         // The space in front of a parameter belongs to the body, not to the
         // argument, so the argument's own leading space does not survive.
-        if (first) n->t.flags = n->t.flags & ~(u32)PM_TOK_SPACE;
+        if (first) n->t.flags = n->t.flags & ~(u32)CPRIME_TOK_SPACE;
         pp_emit(tail, n);
         tail = &n->next;
         first = 0;
@@ -675,10 +675,10 @@ static PpTok* pp_subst(Pp* pp, PmMacro* m, PpTok** args, u32 nargs,
 
 // Collect the arguments for a function-like macro call whose `(` is `open`.
 // Sets *after to the node after the matching `)`.  Returns 0 on a missing `)`.
-static int pp_collect_args(Pp* pp, PmMacro* m, PpTok* open, PpTok*** out_args,
+static int pp_collect_args(Pp* pp, CprimeMacro* m, PpTok* open, PpTok*** out_args,
                            u32* out_nargs, PpTok** after) {
   u64 slots = (u64)m->nparams + 1;
-  PpTok** args = (PpTok**)pm_alloc0(pp->arena, slots * sizeof(PpTok*), 8);
+  PpTok** args = (PpTok**)cprime_alloc0(pp->arena, slots * sizeof(PpTok*), 8);
   u32 index = 0;
   PpTok* cur = 0;
   PpTok** cur_tail = &cur;
@@ -687,8 +687,8 @@ static int pp_collect_args(Pp* pp, PmMacro* m, PpTok* open, PpTok*** out_args,
   int depth = 1;
   for (;;) {
     if (!p) return 0;
-    if (p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_LPAREN) depth++;
-    if (p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN) {
+    if (p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_LPAREN) depth++;
+    if (p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_RPAREN) {
       depth--;
       if (depth == 0) {
         if (m->nparams == 0) { *out_args = args; *out_nargs = 0; *after = p->next; return 1; }
@@ -702,7 +702,7 @@ static int pp_collect_args(Pp* pp, PmMacro* m, PpTok* open, PpTok*** out_args,
     }
     int splits = m->nparams > 0
                  && !(m->variadic && index >= m->nparams - 1)
-                 && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_COMMA
+                 && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_COMMA
                  && depth == 1;
     if (splits) {
       if (index < m->nparams) args[index] = cur;
@@ -723,70 +723,70 @@ static int pp_collect_args(Pp* pp, PmMacro* m, PpTok* open, PpTok*** out_args,
 // Returns 1 when something was spliced (the caller rescans from *link).
 static int pp_try_expand(Pp* pp, PpTok** link) {
   PpTok* t = *link;
-  if (t->t.kind != PM_TK_IDENT) return 0;
+  if (t->t.kind != CPRIME_TK_IDENT) return 0;
 
-  PmMacro* m = pp_lookup(pp, t->t.text, t->t.len);
+  CprimeMacro* m = pp_lookup(pp, t->t.text, t->t.len);
   if (!m) return 0;
-  if (pm_hide_has(t->hide, m->id)) return 0;
+  if (cprime_hide_has(t->hide, m->id)) return 0;
 
   if (m->builtin) {
     if (m->func) {
       PpTok* open = t->next;
-      if (!open || open->t.kind != PM_TK_PUNCT
-          || open->t.id != PM_PP_LPAREN) return 0;
+      if (!open || open->t.kind != CPRIME_TK_PUNCT
+          || open->t.id != CPRIME_PP_LPAREN) return 0;
       PpTok** args = 0;
       u32 nargs = 0;
       PpTok* after = 0;
       if (!pp_collect_args(pp, m, open, &args, &nargs, &after)) {
-        pp_error(pp, "PM0012", "missing ')' in macro arguments",
+        pp_error(pp, "CPRIME0012", "missing ')' in macro arguments",
                  t->t.line, t->t.col);
         return 0;
       }
       u64 value = 0;
-      if (m->builtin == PM_PP_BI_HAS_ATTRIBUTE) {
+      if (m->builtin == CPRIME_PP_BI_HAS_ATTRIBUTE) {
         PpTok* arg = nargs ? pp_arg_expanded(pp, args[0]) : 0;
         static const cstr supported[] = {
           "aligned", "always_inline", "deprecated", "format", "malloc",
           "noinline", "noreturn", "nothrow", "packed", "unused", "used",
           "warn_unused_result"
         };
-        if (arg && arg->t.kind == PM_TK_IDENT) {
+        if (arg && arg->t.kind == CPRIME_TK_IDENT) {
           u32 lo = 0, hi = arg->t.len;
           while (lo + 1 < hi && arg->t.text[lo] == '_') lo++;
           while (hi > lo + 1 && arg->t.text[hi - 1] == '_') hi--;
           for (u32 i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
-            u32 n = (u32)pm_len(supported[i]);
-            if (hi - lo == n && pm_eq_n(arg->t.text + lo, supported[i], n)) {
+            u32 n = (u32)cprime_len(supported[i]);
+            if (hi - lo == n && cprime_eq_n(arg->t.text + lo, supported[i], n)) {
               value = 1;
               break;
             }
           }
         }
       }
-      PmTok gen;
+      CprimeTok gen;
       gen.id = 0;
       gen.flags = 0;
       gen.col = t->t.col;
       gen.line = t->t.line;
       gen.file = t->t.file;
-      gen.kind = PM_TK_NUMBER;
+      gen.kind = CPRIME_TK_NUMBER;
       gen.text = value ? "1" : "0";
       gen.len = 1;
       PpTok* n = pp_new(pp, &gen);
-      n->hide = pm_hide_add(pp, t->hide, m->id);
+      n->hide = cprime_hide_add(pp, t->hide, m->id);
       n->next = after;
       *link = n;
       return 1;
     }
-    PmTok gen;
+    CprimeTok gen;
     gen.id = 0;
     gen.flags = 0;
     gen.col = t->t.col;
     gen.line = t->t.line;
     gen.file = t->t.file;
     switch (m->builtin) {
-      case PM_PP_BI_LINE: gen.kind = PM_TK_NUMBER; {
-        char* s = (char*)pm_alloc(pp->arena, 16, 1);
+      case CPRIME_PP_BI_LINE: gen.kind = CPRIME_TK_NUMBER; {
+        char* s = (char*)cprime_alloc(pp->arena, 16, 1);
         u64 v = t->t.line;
         u32 fid = t->t.file;
         if (fid < pp->nfiles && pp->files[fid].bias) {
@@ -798,49 +798,49 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
         while (v) { s[--i] = (char)('0' + (u32)(v % 10)); v /= 10; }
         gen.text = s + i; gen.len = (u32)(16 - i);
         break; }
-      case PM_PP_BI_COUNTER: gen.kind = PM_TK_NUMBER; {
-        char* s = (char*)pm_alloc(pp->arena, 24, 1);
+      case CPRIME_PP_BI_COUNTER: gen.kind = CPRIME_TK_NUMBER; {
+        char* s = (char*)cprime_alloc(pp->arena, 24, 1);
         u64 v = pp->counter++;
         u64 i = 24;
         if (!v) s[--i] = '0';
         while (v) { s[--i] = (char)('0' + (u32)(v % 10)); v /= 10; }
         gen.text = s + i; gen.len = (u32)(24 - i);
         break; }
-      case PM_PP_BI_INCLUDE_LEVEL: gen.kind = PM_TK_NUMBER; {
-        char* s = (char*)pm_alloc(pp->arena, 24, 1);
+      case CPRIME_PP_BI_INCLUDE_LEVEL: gen.kind = CPRIME_TK_NUMBER; {
+        char* s = (char*)cprime_alloc(pp->arena, 24, 1);
         u64 v = pp->include_depth;
         u64 i = 24;
         if (!v) s[--i] = '0';
         while (v) { s[--i] = (char)('0' + (u32)(v % 10)); v /= 10; }
         gen.text = s + i; gen.len = (u32)(24 - i);
         break; }
-      case PM_PP_BI_FILE: {
+      case CPRIME_PP_BI_FILE: {
         // __FILE__ reports the logical name, so a #line override wins.
         u32 fid = t->t.file;
         if (fid < pp->nfiles && pp->files[fid].name_file) {
           fid = pp->files[fid].name_file;
         }
         cstr name = fid < pp->nfiles ? pp->files[fid].name : "";
-        u64 n = pm_len(name);
-        char* s = (char*)pm_alloc(pp->arena, n + 3, 1);
+        u64 n = cprime_len(name);
+        char* s = (char*)cprime_alloc(pp->arena, n + 3, 1);
         s[0] = '"';
         for (u64 i = 0; i < n; i++) s[i + 1] = name[i];
         s[n + 1] = '"';
-        gen.kind = PM_TK_STRING; gen.text = s; gen.len = (u32)(n + 2);
+        gen.kind = CPRIME_TK_STRING; gen.text = s; gen.len = (u32)(n + 2);
         break; }
-      case PM_PP_BI_DATE:
-      case PM_PP_BI_TIME:
-      case PM_PP_BI_TIMESTAMP: {
-        PmSystemTime st;
+      case CPRIME_PP_BI_DATE:
+      case CPRIME_PP_BI_TIME:
+      case CPRIME_PP_BI_TIMESTAMP: {
+        CprimeSystemTime st;
         GetLocalTime(&st);
-        char* s = (char*)pm_alloc(pp->arena, 32, 1);
+        char* s = (char*)cprime_alloc(pp->arena, 32, 1);
         // "MMM DD YYYY" for the date, "HH:MM:SS" for the time.
         const cstr months[12] = {"Jan","Feb","Mar","Apr","May","Jun",
                                  "Jul","Aug","Sep","Oct","Nov","Dec"};
         u32 mo = st.month ? st.month - 1 : 0;
         if (mo > 11) mo = 0;
         u64 n = 0;
-        if (m->builtin == PM_PP_BI_TIME || m->builtin == PM_PP_BI_TIMESTAMP) {
+        if (m->builtin == CPRIME_PP_BI_TIME || m->builtin == CPRIME_PP_BI_TIMESTAMP) {
           s[n++] = '"';
           s[n++] = (char)('0' + (st.hour / 10)); s[n++] = (char)('0' + (st.hour % 10));
           s[n++] = ':';
@@ -848,7 +848,7 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
           s[n++] = ':';
           s[n++] = (char)('0' + (st.second / 10)); s[n++] = (char)('0' + (st.second % 10));
           s[n++] = '"';
-          gen.kind = PM_TK_STRING;
+          gen.kind = CPRIME_TK_STRING;
         } else {
           s[n++] = '"';
           for (u32 i = 0; i < 3; i++) s[n++] = months[mo][i];
@@ -862,7 +862,7 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
           s[n++] = (char)('0' + (y / 10) % 10);
           s[n++] = (char)('0' + y % 10);
           s[n++] = '"';
-          gen.kind = PM_TK_STRING;
+          gen.kind = CPRIME_TK_STRING;
         }
         gen.text = s;
         gen.len = (u32)n;
@@ -871,7 +871,7 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
         return 0;
     }
     PpTok* n = pp_new(pp, &gen);
-    n->hide = pm_hide_add(pp, t->hide, m->id);
+    n->hide = cprime_hide_add(pp, t->hide, m->id);
     n->next = t->next;
     *link = n;
     return 1;
@@ -880,9 +880,9 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
   if (!m->func) {
     // Object-like: substitute the body and rescan in place.
     PpTok* res = pp_subst(pp, m, 0, 0, &t->t);
-    PmHide* hs = pm_hide_add(pp, t->hide, m->id);
+    CprimeHide* hs = cprime_hide_add(pp, t->hide, m->id);
     for (PpTok* q = res; q; q = q->next) {
-      q->hide = pm_hide_union(pp, q->hide, hs);
+      q->hide = cprime_hide_union(pp, q->hide, hs);
       // The replacement carries the location of the use, which is what __LINE__
       // must report and what a diagnostic should point at.
       q->t.line = t->t.line;
@@ -890,8 +890,8 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
     }
     // and it starts where the name stood, including whether a space preceded it
     if (res) {
-      res->t.flags = (res->t.flags & ~(u32)PM_TOK_SPACE)
-                     | (t->t.flags & (u32)PM_TOK_SPACE);
+      res->t.flags = (res->t.flags & ~(u32)CPRIME_TOK_SPACE)
+                     | (t->t.flags & (u32)CPRIME_TOK_SPACE);
     }
     // Append the rest of the list after the replacement.
     PpTok** end = &res;
@@ -903,7 +903,7 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
 
   // Function-like: only when a `(` follows immediately in the token stream.
   PpTok* open = t->next;
-  if (!open || open->t.kind != PM_TK_PUNCT || open->t.id != PM_PP_LPAREN) {
+  if (!open || open->t.kind != CPRIME_TK_PUNCT || open->t.id != CPRIME_PP_LPAREN) {
     return 0;
   }
 
@@ -911,7 +911,7 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
   u32 nargs = 0;
   PpTok* after = 0;
   if (!pp_collect_args(pp, m, open, &args, &nargs, &after)) {
-    pp_error(pp, "PM0012", "missing ')' in macro arguments",
+    pp_error(pp, "CPRIME0012", "missing ')' in macro arguments",
              t->t.line, t->t.col);
     return 0;
   }
@@ -924,15 +924,15 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
   }
 
   PpTok* res = pp_subst(pp, m, args, nargs, &t->t);
-  PmHide* hs = pm_hide_add(pp, t->hide, m->id);
+  CprimeHide* hs = cprime_hide_add(pp, t->hide, m->id);
   for (PpTok* q = res; q; q = q->next) {
-    q->hide = pm_hide_union(pp, q->hide, hs);
+    q->hide = cprime_hide_union(pp, q->hide, hs);
     q->t.line = t->t.line;
     q->t.file = t->t.file;
   }
   if (res) {
-    res->t.flags = (res->t.flags & ~(u32)PM_TOK_SPACE)
-                   | (t->t.flags & (u32)PM_TOK_SPACE);
+    res->t.flags = (res->t.flags & ~(u32)CPRIME_TOK_SPACE)
+                   | (t->t.flags & (u32)CPRIME_TOK_SPACE);
   }
   PpTok** end = &res;
   while (*end) end = &(*end)->next;
@@ -948,8 +948,8 @@ static PpTok* pp_expand(Pp* pp, PpTok* list) {
   PpTok** link = &head;
   while (*link) {
     if (pp->err.set) break;
-    if (++pp->steps > PM_PP_STEP_LIMIT) {
-      pp_error(pp, "PM0013", "macro expansion did not terminate",
+    if (++pp->steps > CPRIME_PP_STEP_LIMIT) {
+      pp_error(pp, "CPRIME0013", "macro expansion did not terminate",
                (*link)->t.line, (*link)->t.col);
       break;
     }
@@ -960,7 +960,7 @@ static PpTok* pp_expand(Pp* pp, PpTok* list) {
     // token, so the runaway budget means what it meant.
     PpTok* q = *link;
     u8 fb = (u8)q->t.text[0];
-    int may = q->t.kind == PM_TK_IDENT && q->t.len &&
+    int may = q->t.kind == CPRIME_TK_IDENT && q->t.len &&
               (pp->macro_first[fb >> 6] & (1ull << (fb & 63)));
     if (may && pp_try_expand(pp, link)) continue;
     link = &(*link)->next;
@@ -980,10 +980,10 @@ struct PpEval {
   int    failed;
 };
 
-static int pe_at_end(PpEval* e) { return e->p == 0 || e->p->t.kind == PM_TK_END; }
+static int pe_at_end(PpEval* e) { return e->p == 0 || e->p->t.kind == CPRIME_TK_END; }
 
 static int pe_is(PpEval* e, u32 punct) {
-  return e->p && e->p->t.kind == PM_TK_PUNCT && e->p->t.id == punct;
+  return e->p && e->p->t.kind == CPRIME_TK_PUNCT && e->p->t.id == punct;
 }
 
 static void pe_next(PpEval* e) { if (e->p) e->p = e->p->next; }
@@ -991,7 +991,7 @@ static void pe_next(PpEval* e) { if (e->p) e->p = e->p->next; }
 static void pe_fail(PpEval* e, cstr msg) {
   if (!e->failed) {
     e->failed = 1;
-    pp_error(e->pp, "PM0014", msg,
+    pp_error(e->pp, "CPRIME0014", msg,
              e->p ? e->p->t.line : 0, e->p ? e->p->t.col : 0);
   }
 }
@@ -1085,15 +1085,15 @@ static int pe_char(cstr s, u32 n, u64* out) {
 static u64 pe_cond(PpEval* e);   // the full grammar, entered for parentheses
 
 static u64 pe_primary(PpEval* e) {
-  if (pe_is(e, PM_PP_LPAREN)) {
+  if (pe_is(e, CPRIME_PP_LPAREN)) {
     pe_next(e);
     u64 v = pe_cond(e);
-    if (pe_is(e, PM_PP_RPAREN)) pe_next(e);
+    if (pe_is(e, CPRIME_PP_RPAREN)) pe_next(e);
     else pe_fail(e, "missing ')' in #if expression");
     return v;
   }
   if (!e->p) { pe_fail(e, "unexpected end of #if expression"); return 0; }
-  if (e->p->t.kind == PM_TK_NUMBER) {
+  if (e->p->t.kind == CPRIME_TK_NUMBER) {
     u64 v = 0;
     if (!pe_number(e->p->t.text, e->p->t.len, &v)) {
       pe_fail(e, "floating or malformed number in #if expression");
@@ -1101,7 +1101,7 @@ static u64 pe_primary(PpEval* e) {
     pe_next(e);
     return v;
   }
-  if (e->p->t.kind == PM_TK_CHAR) {
+  if (e->p->t.kind == CPRIME_TK_CHAR) {
     u64 v = 0;
     if (!pe_char(e->p->t.text, e->p->t.len, &v)) {
       pe_fail(e, "malformed character literal in #if expression");
@@ -1109,11 +1109,11 @@ static u64 pe_primary(PpEval* e) {
     pe_next(e);
     return v;
   }
-  if (e->p->t.kind == PM_TK_IDENT || e->p->t.kind == PM_TK_KEYWORD) {
+  if (e->p->t.kind == CPRIME_TK_IDENT || e->p->t.kind == CPRIME_TK_KEYWORD) {
     // An identifier that survived expansion is zero, except the C++ keywords
     // true and false.
-    if (e->p->t.kind == PM_TK_KEYWORD && e->p->t.id == PM_KW_TRUE) { pe_next(e); return 1; }
-    if (e->p->t.kind == PM_TK_KEYWORD && e->p->t.id == PM_KW_FALSE) { pe_next(e); return 0; }
+    if (e->p->t.kind == CPRIME_TK_KEYWORD && e->p->t.id == CPRIME_KW_TRUE) { pe_next(e); return 1; }
+    if (e->p->t.kind == CPRIME_TK_KEYWORD && e->p->t.id == CPRIME_KW_FALSE) { pe_next(e); return 0; }
     pe_next(e);
     return 0;
   }
@@ -1123,23 +1123,23 @@ static u64 pe_primary(PpEval* e) {
 }
 
 static u64 pe_unary(PpEval* e) {
-  if (pe_is(e, PM_PP_PLUS)) { pe_next(e); return pe_unary(e); }
-  if (pe_is(e, PM_PP_MINUS)) { pe_next(e); return (u64)(-(i64)pe_unary(e)); }
-  if (pe_is(e, PM_PP_BANG)) { pe_next(e); return pe_unary(e) ? 0 : 1; }
-  if (pe_is(e, PM_PP_TILDE)) { pe_next(e); return ~pe_unary(e); }
+  if (pe_is(e, CPRIME_PP_PLUS)) { pe_next(e); return pe_unary(e); }
+  if (pe_is(e, CPRIME_PP_MINUS)) { pe_next(e); return (u64)(-(i64)pe_unary(e)); }
+  if (pe_is(e, CPRIME_PP_BANG)) { pe_next(e); return pe_unary(e) ? 0 : 1; }
+  if (pe_is(e, CPRIME_PP_TILDE)) { pe_next(e); return ~pe_unary(e); }
   return pe_primary(e);
 }
 
 static u64 pe_mul(PpEval* e) {
   u64 v = pe_unary(e);
   for (;;) {
-    if (pe_is(e, PM_PP_STAR)) { pe_next(e); v = v * pe_unary(e); }
-    else if (pe_is(e, PM_PP_SLASH)) {
+    if (pe_is(e, CPRIME_PP_STAR)) { pe_next(e); v = v * pe_unary(e); }
+    else if (pe_is(e, CPRIME_PP_SLASH)) {
       pe_next(e);
       u64 r = pe_unary(e);
       if (!r) { pe_fail(e, "division by zero in #if expression"); v = 0; }
       else v = (u64)((i64)v / (i64)r);
-    } else if (pe_is(e, PM_PP_PERCENT)) {
+    } else if (pe_is(e, CPRIME_PP_PERCENT)) {
       pe_next(e);
       u64 r = pe_unary(e);
       if (!r) { pe_fail(e, "division by zero in #if expression"); v = 0; }
@@ -1151,8 +1151,8 @@ static u64 pe_mul(PpEval* e) {
 static u64 pe_add(PpEval* e) {
   u64 v = pe_mul(e);
   for (;;) {
-    if (pe_is(e, PM_PP_PLUS)) { pe_next(e); v = v + pe_mul(e); }
-    else if (pe_is(e, PM_PP_MINUS)) { pe_next(e); v = v - pe_mul(e); }
+    if (pe_is(e, CPRIME_PP_PLUS)) { pe_next(e); v = v + pe_mul(e); }
+    else if (pe_is(e, CPRIME_PP_MINUS)) { pe_next(e); v = v - pe_mul(e); }
     else return v;
   }
 }
@@ -1160,8 +1160,8 @@ static u64 pe_add(PpEval* e) {
 static u64 pe_shift(PpEval* e) {
   u64 v = pe_add(e);
   for (;;) {
-    if (pe_is(e, PM_PP_SHL)) { pe_next(e); v = v << (pe_add(e) & 63); }
-    else if (pe_is(e, PM_PP_SHR)) { pe_next(e); v = (u64)((i64)v >> (pe_add(e) & 63)); }
+    if (pe_is(e, CPRIME_PP_SHL)) { pe_next(e); v = v << (pe_add(e) & 63); }
+    else if (pe_is(e, CPRIME_PP_SHR)) { pe_next(e); v = (u64)((i64)v >> (pe_add(e) & 63)); }
     else return v;
   }
 }
@@ -1169,10 +1169,10 @@ static u64 pe_shift(PpEval* e) {
 static u64 pe_rel(PpEval* e) {
   u64 v = pe_shift(e);
   for (;;) {
-    if (pe_is(e, PM_PP_LT)) { pe_next(e); v = ((i64)v < (i64)pe_shift(e)) ? 1 : 0; }
-    else if (pe_is(e, PM_PP_GT)) { pe_next(e); v = ((i64)v > (i64)pe_shift(e)) ? 1 : 0; }
-    else if (pe_is(e, PM_PP_LE)) { pe_next(e); v = ((i64)v <= (i64)pe_shift(e)) ? 1 : 0; }
-    else if (pe_is(e, PM_PP_GE)) { pe_next(e); v = ((i64)v >= (i64)pe_shift(e)) ? 1 : 0; }
+    if (pe_is(e, CPRIME_PP_LT)) { pe_next(e); v = ((i64)v < (i64)pe_shift(e)) ? 1 : 0; }
+    else if (pe_is(e, CPRIME_PP_GT)) { pe_next(e); v = ((i64)v > (i64)pe_shift(e)) ? 1 : 0; }
+    else if (pe_is(e, CPRIME_PP_LE)) { pe_next(e); v = ((i64)v <= (i64)pe_shift(e)) ? 1 : 0; }
+    else if (pe_is(e, CPRIME_PP_GE)) { pe_next(e); v = ((i64)v >= (i64)pe_shift(e)) ? 1 : 0; }
     else return v;
   }
 }
@@ -1180,33 +1180,33 @@ static u64 pe_rel(PpEval* e) {
 static u64 pe_eq(PpEval* e) {
   u64 v = pe_rel(e);
   for (;;) {
-    if (pe_is(e, PM_PP_EQEQ)) { pe_next(e); v = (v == pe_rel(e)) ? 1 : 0; }
-    else if (pe_is(e, PM_PP_NE)) { pe_next(e); v = (v != pe_rel(e)) ? 1 : 0; }
+    if (pe_is(e, CPRIME_PP_EQEQ)) { pe_next(e); v = (v == pe_rel(e)) ? 1 : 0; }
+    else if (pe_is(e, CPRIME_PP_NE)) { pe_next(e); v = (v != pe_rel(e)) ? 1 : 0; }
     else return v;
   }
 }
 
 static u64 pe_band(PpEval* e) {
   u64 v = pe_eq(e);
-  while (pe_is(e, PM_PP_AMP)) { pe_next(e); v = v & pe_eq(e); }
+  while (pe_is(e, CPRIME_PP_AMP)) { pe_next(e); v = v & pe_eq(e); }
   return v;
 }
 
 static u64 pe_bxor(PpEval* e) {
   u64 v = pe_band(e);
-  while (pe_is(e, PM_PP_CARET)) { pe_next(e); v = v ^ pe_band(e); }
+  while (pe_is(e, CPRIME_PP_CARET)) { pe_next(e); v = v ^ pe_band(e); }
   return v;
 }
 
 static u64 pe_bor(PpEval* e) {
   u64 v = pe_bxor(e);
-  while (pe_is(e, PM_PP_PIPE)) { pe_next(e); v = v | pe_bxor(e); }
+  while (pe_is(e, CPRIME_PP_PIPE)) { pe_next(e); v = v | pe_bxor(e); }
   return v;
 }
 
 static u64 pe_land(PpEval* e) {
   u64 v = pe_bor(e);
-  while (pe_is(e, PM_PP_ANDAND)) {
+  while (pe_is(e, CPRIME_PP_ANDAND)) {
     pe_next(e);
     // The RHS must still be consumed when the LHS is false.  Relying on C's
     // `&&` short circuit here left every token after `0 &&` in the input.
@@ -1218,7 +1218,7 @@ static u64 pe_land(PpEval* e) {
 
 static u64 pe_lor(PpEval* e) {
   u64 v = pe_land(e);
-  while (pe_is(e, PM_PP_OROR)) {
+  while (pe_is(e, CPRIME_PP_OROR)) {
     pe_next(e);
     u64 rhs = pe_land(e);
     v = (v || rhs) ? 1 : 0;
@@ -1228,10 +1228,10 @@ static u64 pe_lor(PpEval* e) {
 
 static u64 pe_cond_impl(PpEval* e) {
   u64 c = pe_lor(e);
-  if (pe_is(e, PM_PP_QUESTION)) {
+  if (pe_is(e, CPRIME_PP_QUESTION)) {
     pe_next(e);
     u64 a = pe_cond_impl(e);
-    if (pe_is(e, PM_PP_COLON)) pe_next(e);
+    if (pe_is(e, CPRIME_PP_COLON)) pe_next(e);
     else pe_fail(e, "missing ':' in #if expression");
     u64 b = pe_cond_impl(e);
     return c ? a : b;
@@ -1250,23 +1250,23 @@ static PpTok* pp_resolve_defined(Pp* pp, PpTok* line) {
     if (pp_is_ident(p, "defined")) {
       PpTok* q = p->next;
       int paren = 0;
-      if (q && q->t.kind == PM_TK_PUNCT && q->t.id == PM_PP_LPAREN) {
+      if (q && q->t.kind == CPRIME_TK_PUNCT && q->t.id == CPRIME_PP_LPAREN) {
         paren = 1;
         q = q->next;
       }
       int value = 0;
-      if (q && (q->t.kind == PM_TK_IDENT || q->t.kind == PM_TK_KEYWORD)) {
+      if (q && (q->t.kind == CPRIME_TK_IDENT || q->t.kind == CPRIME_TK_KEYWORD)) {
         value = pp_lookup(pp, q->t.text, q->t.len) != 0;
         q = q->next;
       }
       if (paren) {
-        if (q && q->t.kind == PM_TK_PUNCT && q->t.id == PM_PP_RPAREN) q = q->next;
+        if (q && q->t.kind == CPRIME_TK_PUNCT && q->t.id == CPRIME_PP_RPAREN) q = q->next;
         else { q = p->next; value = 0; }
       }
-      PmTok t;
+      CprimeTok t;
       t.text = value ? "1" : "0";
       t.len = 1;
-      t.kind = PM_TK_NUMBER;
+      t.kind = CPRIME_TK_NUMBER;
       t.id = 0;
       t.flags = 0;
       t.line = p->t.line;
@@ -1298,7 +1298,7 @@ static u64 pp_eval_condition(Pp* pp, PpTok* line, int* ok) {
   e.p = d;
   e.failed = 0;
   u64 v = pe_cond(&e);
-  if (e.p && e.p->t.kind != PM_TK_END && !e.failed) {
+  if (e.p && e.p->t.kind != CPRIME_TK_END && !e.failed) {
     pe_fail(&e, "trailing tokens in #if expression");
   }
   *ok = !e.failed;
@@ -1308,15 +1308,15 @@ static u64 pp_eval_condition(Pp* pp, PpTok* line, int* ok) {
 // --- files and directives --------------------------------------------------
 
 static int pp_is_hash_at_bol(const PpTok* t) {
-  if (!(t->t.flags & PM_TOK_BOL)) return 0;
-  return t->t.kind == PM_TK_PUNCT
-         && (t->t.id == PM_PP_HASH || t->t.id == PM_PP_HASH_DG);
+  if (!(t->t.flags & CPRIME_TOK_BOL)) return 0;
+  return t->t.kind == CPRIME_TK_PUNCT
+         && (t->t.id == CPRIME_PP_HASH || t->t.id == CPRIME_PP_HASH_DG);
 }
 
 // Splits the list after the end of the logical line that starts at `first`.
 static PpTok* pp_cut_line(PpTok* first) {
   PpTok* p = first;
-  while (p->next && !(p->next->t.flags & PM_TOK_BOL)) p = p->next;
+  while (p->next && !(p->next->t.flags & CPRIME_TOK_BOL)) p = p->next;
   PpTok* rest = p->next;
   p->next = 0;
   return rest;
@@ -1329,14 +1329,14 @@ static int pp_active(Pp* pp) {
 static u32 pp_add_file(Pp* pp, cstr name) {
   if (pp->nfiles == pp->file_cap) {
     u32 cap = pp->file_cap ? pp->file_cap * 2 : 64;
-    if (cap > PM_PP_MAX_FILES) cap = PM_PP_MAX_FILES;
+    if (cap > CPRIME_PP_MAX_FILES) cap = CPRIME_PP_MAX_FILES;
     if (cap <= pp->nfiles) {
-      pp_error(pp, "PM0028", "too many files in one translation unit", 0, 0);
+      pp_error(pp, "CPRIME0028", "too many files in one translation unit", 0, 0);
       return 0;
     }
-    PpFile* grown = (PpFile*)pm_alloc0(pp->arena, (u64)cap * sizeof(PpFile), 8);
+    PpFile* grown = (PpFile*)cprime_alloc0(pp->arena, (u64)cap * sizeof(PpFile), 8);
     if (!grown) {
-      pp_error(pp, "PM0011", "the file table could not grow", 0, 0);
+      pp_error(pp, "CPRIME0011", "the file table could not grow", 0, 0);
       return 0;
     }
     for (u32 i = 0; i < pp->nfiles; i++) grown[i] = pp->files[i];
@@ -1344,8 +1344,8 @@ static u32 pp_add_file(Pp* pp, cstr name) {
     pp->file_cap = cap;
   }
   u32 id = pp->nfiles++;
-  u64 n = pm_len(name);
-  char* copy = (char*)pm_alloc(pp->arena, n + 1, 1);
+  u64 n = cprime_len(name);
+  char* copy = (char*)cprime_alloc(pp->arena, n + 1, 1);
   for (u64 i = 0; i <= n; i++) copy[i] = name[i];
   pp->files[id].name = copy;
   pp->files[id].key = 0;
@@ -1365,7 +1365,7 @@ static void pp_file(Pp* pp, cstr key, cstr display);
 static int pp_header_name(Pp* pp, PpTok* line, char* out, u64 cap, int* angled) {
   PpTok* p = line;
   if (!p) return 0;
-  if (p->t.kind == PM_TK_STRING && p->t.len >= 2) {
+  if (p->t.kind == CPRIME_TK_STRING && p->t.len >= 2) {
     u64 n = p->t.len - 2;
     if (n + 1 > cap) n = cap - 1;
     for (u64 i = 0; i < n; i++) out[i] = p->t.text[i + 1];
@@ -1373,10 +1373,10 @@ static int pp_header_name(Pp* pp, PpTok* line, char* out, u64 cap, int* angled) 
     *angled = 0;
     return 1;
   }
-  if (p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_LT) {
+  if (p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_LT) {
     u64 n = 0;
     for (PpTok* q = p->next; q; q = q->next) {
-      if (q->t.kind == PM_TK_PUNCT && q->t.id == PM_PP_GT) { out[n] = 0; *angled = 1; return n > 0; }
+      if (q->t.kind == CPRIME_TK_PUNCT && q->t.id == CPRIME_PP_GT) { out[n] = 0; *angled = 1; return n > 0; }
       for (u32 i = 0; i < q->t.len && n + 1 < cap; i++) out[n++] = q->t.text[i];
     }
     return 0;
@@ -1389,27 +1389,27 @@ static int pp_find_include(Pp* pp, cstr name, int angled, char* out, u64 cap) {
     char dir[512];
     cstr cur = pp->cur_file < pp->nfiles ? pp->files[pp->cur_file].key : "";
     if (!cur) cur = pp->cur_file < pp->nfiles ? pp->files[pp->cur_file].name : "";
-    pm_path_dir(cur, dir, sizeof(dir));
-    pm_path_join(dir, name, out, cap);
-    PmBytes b;
-    if (pm_read_file(out, &b)) return 1;
+    cprime_path_dir(cur, dir, sizeof(dir));
+    cprime_path_join(dir, name, out, cap);
+    CprimeBytes b;
+    if (cprime_read_file(out, &b)) return 1;
   }
   for (u32 i = 0; i < pp->ninc_dirs; i++) {
-    pm_path_join(pp->inc_dirs[i], name, out, cap);
-    PmBytes b;
-    if (pm_read_file(out, &b)) return 1;
+    cprime_path_join(pp->inc_dirs[i], name, out, cap);
+    CprimeBytes b;
+    if (cprime_read_file(out, &b)) return 1;
   }
-  pm_path_join(".", name, out, cap);
+  cprime_path_join(".", name, out, cap);
   {
-    PmBytes b;
-    if (pm_read_file(out, &b)) return 1;
+    CprimeBytes b;
+    if (cprime_read_file(out, &b)) return 1;
   }
   return 0;
 }
 
 static int pp_once_already(Pp* pp, cstr key) {
   for (u32 i = 0; i < pp->nfiles; i++) {
-    if (pp->files[i].once && pp->files[i].key && pm_eq(pp->files[i].key, key)) return 1;
+    if (pp->files[i].once && pp->files[i].key && cprime_eq(pp->files[i].key, key)) return 1;
   }
   return 0;
 }
@@ -1417,20 +1417,20 @@ static int pp_once_already(Pp* pp, cstr key) {
 // A `#define`: name, optional function-like parameter list (only when the `(`
 // is adjacent), and a replacement list.
 static void pp_do_define(Pp* pp, PpTok* rest) {
-  if (!rest || (rest->t.kind != PM_TK_IDENT && rest->t.kind != PM_TK_KEYWORD)) {
-    pp_error(pp, "PM0015", "#define needs a name",
+  if (!rest || (rest->t.kind != CPRIME_TK_IDENT && rest->t.kind != CPRIME_TK_KEYWORD)) {
+    pp_error(pp, "CPRIME0015", "#define needs a name",
              rest ? rest->t.line : 0, rest ? rest->t.col : 0);
     return;
   }
-  const PmTok* name = &rest->t;
+  const CprimeTok* name = &rest->t;
   PpTok* after = rest->next;
   int func = 0;
-  if (after && after->t.kind == PM_TK_PUNCT && after->t.id == PM_PP_LPAREN
+  if (after && after->t.kind == CPRIME_TK_PUNCT && after->t.id == CPRIME_PP_LPAREN
       && after->t.text == name->text + name->len) {
     func = 1;
   }
 
-  PmMacro* m = pp_macro_new(pp, name->text, name->len, func);
+  CprimeMacro* m = pp_macro_new(pp, name->text, name->len, func);
 
   if (func) {
     PpTok* p = after->next;
@@ -1438,21 +1438,21 @@ static void pp_do_define(Pp* pp, PpTok* rest) {
     PpTok** ptail = &params;
     u32 n = 0;
     int variadic = 0;
-    if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN) {
+    if (p && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_RPAREN) {
       p = p->next;
     } else {
       int at_param_start = 1;
       for (;;) {
-        if (!p) { pp_error(pp, "PM0016", "unterminated macro parameter list", name->line, name->col); return; }
-        if (p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_ELLIPSIS) {
+        if (!p) { pp_error(pp, "CPRIME0016", "unterminated macro parameter list", name->line, name->col); return; }
+        if (p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_ELLIPSIS) {
           variadic = 1;
           // A bare `...` is the parameter `__VA_ARGS__`; a named `args...` is
           // that name.  Either way the slot exists so substitution can find it.
           if (at_param_start) {
-            PmTok syn;
+            CprimeTok syn;
             syn.text = "__VA_ARGS__";
             syn.len = 11;
-            syn.kind = PM_TK_IDENT;
+            syn.kind = CPRIME_TK_IDENT;
             syn.id = 0;
             syn.flags = 0;
             syn.line = p->t.line;
@@ -1464,12 +1464,12 @@ static void pp_do_define(Pp* pp, PpTok* rest) {
             n++;
           }
           p = p->next;
-          if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN) { p = p->next; break; }
-          pp_error(pp, "PM0016", "variadic parameter must end the list", name->line, name->col);
+          if (p && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_RPAREN) { p = p->next; break; }
+          pp_error(pp, "CPRIME0016", "variadic parameter must end the list", name->line, name->col);
           return;
         }
-        if (p->t.kind != PM_TK_IDENT) {
-          pp_error(pp, "PM0016", "macro parameter is not an identifier", p->t.line, p->t.col);
+        if (p->t.kind != CPRIME_TK_IDENT) {
+          pp_error(pp, "CPRIME0016", "macro parameter is not an identifier", p->t.line, p->t.col);
           return;
         }
         PpTok* node = pp_new(pp, &p->t);
@@ -1478,35 +1478,35 @@ static void pp_do_define(Pp* pp, PpTok* rest) {
         n++;
         at_param_start = 0;
         p = p->next;
-        if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_ELLIPSIS) {
+        if (p && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_ELLIPSIS) {
           // GNU named variadic form (`args...`): the identifier already in
           // this slot receives the entire remaining argument list.
           variadic = 1;
           p = p->next;
-          if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN) {
+          if (p && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_RPAREN) {
             p = p->next;
             break;
           }
-          pp_error(pp, "PM0016", "variadic parameter must end the list",
+          pp_error(pp, "CPRIME0016", "variadic parameter must end the list",
                    name->line, name->col);
           return;
         }
-        if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_COMMA) {
+        if (p && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_COMMA) {
           p = p->next;
           at_param_start = 1;
           continue;
         }
-        if (p && p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN) { p = p->next; break; }
-        pp_error(pp, "PM0016", "malformed macro parameter list", name->line, name->col);
+        if (p && p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_RPAREN) { p = p->next; break; }
+        pp_error(pp, "CPRIME0016", "malformed macro parameter list", name->line, name->col);
         return;
       }
     }
     m->nparams = n;
     m->variadic = (u8)(variadic ? 1 : 0);
-    m->params = (const PmTok*)pm_alloc(pp->arena,
-                                       (u64)(n ? n : 1) * sizeof(PmTok), 8);
+    m->params = (const CprimeTok*)cprime_alloc(pp->arena,
+                                       (u64)(n ? n : 1) * sizeof(CprimeTok), 8);
     {
-      PmTok* dst = (PmTok*)m->params;
+      CprimeTok* dst = (CprimeTok*)m->params;
       u32 k = 0;
       for (PpTok* q = params; q; q = q->next) { dst[k++] = q->t; }
     }
@@ -1516,7 +1516,7 @@ static void pp_do_define(Pp* pp, PpTok* rest) {
   // The replacement list: everything left on the line.
   u32 count = 0;
   for (PpTok* q = after; q; q = q->next) count++;
-  PmTok* body = (PmTok*)pm_alloc(pp->arena, (u64)(count ? count : 1) * sizeof(PmTok), 8);
+  CprimeTok* body = (CprimeTok*)cprime_alloc(pp->arena, (u64)(count ? count : 1) * sizeof(CprimeTok), 8);
   u32 k = 0;
   for (PpTok* q = after; q; q = q->next) body[k++] = q->t;
   m->body = body;
@@ -1535,7 +1535,7 @@ static void pp_do_include(Pp* pp, PpTok* rest) {
     // A computed include: expand the line, then look again.
     PpTok* ex = pp_expand(pp, pp_copy_list(pp, rest));
     if (!pp_header_name(pp, ex, name, sizeof(name), &angled)) {
-      pp_error(pp, "PM0017", "#include needs a header name",
+      pp_error(pp, "CPRIME0017", "#include needs a header name",
                rest ? rest->t.line : 0, rest ? rest->t.col : 0);
       return;
     }
@@ -1553,7 +1553,7 @@ static void pp_do_include(Pp* pp, PpTok* rest) {
     for (u32 q = 0; name[q] && k + 3 < sizeof(ibuf); q++) ibuf[k++] = name[q];
     ibuf[k++] = angled ? '>' : '"';
     ibuf[k] = 0;
-    pp_error(pp, "PM0018", ibuf, rest ? rest->t.line : 0, rest ? rest->t.col : 0);
+    pp_error(pp, "CPRIME0018", ibuf, rest ? rest->t.line : 0, rest ? rest->t.col : 0);
     return;
   }
   pp_file(pp, path, name);
@@ -1566,16 +1566,16 @@ static void pp_pragma_comment(Pp* pp, PpTok* rest) {
   PpTok* p = pp_expand(pp, pp_copy_list(pp, rest));
   if (!pp_is_ident(p, "comment")) return;
   p = p->next;
-  if (!p || p->t.kind != PM_TK_PUNCT || p->t.id != PM_PP_LPAREN) return;
+  if (!p || p->t.kind != CPRIME_TK_PUNCT || p->t.id != CPRIME_PP_LPAREN) return;
   p = p->next;
   if (!pp_is_ident(p, "lib")) return;
   p = p->next;
-  if (!p || p->t.kind != PM_TK_PUNCT || p->t.id != PM_PP_COMMA) return;
+  if (!p || p->t.kind != CPRIME_TK_PUNCT || p->t.id != CPRIME_PP_COMMA) return;
   p = p->next;
   char buf[768];
   u32 n = 0;
-  while (p && !(p->t.kind == PM_TK_PUNCT && p->t.id == PM_PP_RPAREN)) {
-    if (p->t.kind != PM_TK_STRING) return;
+  while (p && !(p->t.kind == CPRIME_TK_PUNCT && p->t.id == CPRIME_PP_RPAREN)) {
+    if (p->t.kind != CPRIME_TK_STRING) return;
     const char* s = p->t.text;
     u32 m = p->t.len;
     u32 open = 0;
@@ -1591,10 +1591,10 @@ static void pp_pragma_comment(Pp* pp, PpTok* rest) {
   }
   if (!p || !n) return;
   buf[n] = 0;
-  char* keep = (char*)pm_alloc(pp->arena, n + 1, 1);
+  char* keep = (char*)cprime_alloc(pp->arena, n + 1, 1);
   if (!keep) return;
   for (u32 i = 0; i <= n; i++) keep[i] = buf[i];
-  PpLinkLib* d = (PpLinkLib*)pm_alloc0(pp->arena, sizeof(PpLinkLib), 8);
+  PpLinkLib* d = (PpLinkLib*)cprime_alloc0(pp->arena, sizeof(PpLinkLib), 8);
   if (!d) return;
   d->name = keep;
   d->next = pp->link_libs;
@@ -1605,11 +1605,11 @@ static void pp_pragma_comment(Pp* pp, PpTok* rest) {
 static void pp_directive(Pp* pp, PpTok* line) {
   PpTok* d = line->next;
   if (!d) return;                       // a null directive
-  if (d->t.kind != PM_TK_IDENT && d->t.kind != PM_TK_KEYWORD) {
+  if (d->t.kind != CPRIME_TK_IDENT && d->t.kind != CPRIME_TK_KEYWORD) {
     // In GAS assembly, `#` begins a comment (and preprocessed line markers use
     // `# 1 "file"`).  C keeps rejecting malformed directives.
     if (pp->asm_mode) return;
-    pp_error(pp, "PM0019", "unknown preprocessing directive", d->t.line, d->t.col);
+    pp_error(pp, "CPRIME0019", "unknown preprocessing directive", d->t.line, d->t.col);
     return;
   }
   cstr n = d->t.text;
@@ -1619,17 +1619,17 @@ static void pp_directive(Pp* pp, PpTok* line) {
   int is = 0;
   // --- conditionals: these are processed even while skipping, because the
   // skipping has to nest.
-  if (pm_eq_n(n, "ifdef", nl) && nl == 5) { is = 1; }
-  else if (pm_eq_n(n, "ifndef", nl) && nl == 6) { is = 2; }
-  else if (pm_eq_n(n, "if", nl) && nl == 2) { is = 3; }
-  else if (pm_eq_n(n, "elif", nl) && nl == 4) { is = 4; }
-  else if (pm_eq_n(n, "else", nl) && nl == 4) { is = 5; }
-  else if (pm_eq_n(n, "endif", nl) && nl == 5) { is = 6; }
+  if (cprime_eq_n(n, "ifdef", nl) && nl == 5) { is = 1; }
+  else if (cprime_eq_n(n, "ifndef", nl) && nl == 6) { is = 2; }
+  else if (cprime_eq_n(n, "if", nl) && nl == 2) { is = 3; }
+  else if (cprime_eq_n(n, "elif", nl) && nl == 4) { is = 4; }
+  else if (cprime_eq_n(n, "else", nl) && nl == 4) { is = 5; }
+  else if (cprime_eq_n(n, "endif", nl) && nl == 5) { is = 6; }
   if (is) {
     int parent = pp_active(pp);
     if (is <= 3) {
-      if (pp->ncond >= PM_PP_MAX_COND) {
-        pp_error(pp, "PM0020", "#if nesting too deep", d->t.line, d->t.col);
+      if (pp->ncond >= CPRIME_PP_MAX_COND) {
+        pp_error(pp, "CPRIME0020", "#if nesting too deep", d->t.line, d->t.col);
         return;
       }
       PpCond* c = &pp->cond[pp->ncond++];
@@ -1639,10 +1639,10 @@ static void pp_directive(Pp* pp, PpTok* line) {
       int value = 0;
       if (is == 1 || is == 2) {
         int defined = 0;
-        if (rest && (rest->t.kind == PM_TK_IDENT || rest->t.kind == PM_TK_KEYWORD)) {
+        if (rest && (rest->t.kind == CPRIME_TK_IDENT || rest->t.kind == CPRIME_TK_KEYWORD)) {
           defined = pp_lookup(pp, rest->t.text, rest->t.len) != 0;
         } else {
-          pp_error(pp, "PM0021", "#ifdef needs a name", d->t.line, d->t.col);
+          pp_error(pp, "CPRIME0021", "#ifdef needs a name", d->t.line, d->t.col);
         }
         value = (is == 1) ? defined : !defined;
       } else {
@@ -1655,12 +1655,12 @@ static void pp_directive(Pp* pp, PpTok* line) {
       return;
     }
     if (pp->ncond == 0) {
-      pp_error(pp, "PM0022", "#endif without #if", d->t.line, d->t.col);
+      pp_error(pp, "CPRIME0022", "#endif without #if", d->t.line, d->t.col);
       return;
     }
     PpCond* c = &pp->cond[pp->ncond - 1];
     if (is == 4) {
-      if (c->saw_else) { pp_error(pp, "PM0023", "#elif after #else", d->t.line, d->t.col); return; }
+      if (c->saw_else) { pp_error(pp, "CPRIME0023", "#elif after #else", d->t.line, d->t.col); return; }
       if (!c->parent_active || c->taken) { c->active = 0; return; }
       int ok = 0;
       int value = (int)(pp_eval_condition(pp, rest, &ok) != 0);
@@ -1670,7 +1670,7 @@ static void pp_directive(Pp* pp, PpTok* line) {
       return;
     }
     if (is == 5) {
-      if (c->saw_else) { pp_error(pp, "PM0023", "#else after #else", d->t.line, d->t.col); return; }
+      if (c->saw_else) { pp_error(pp, "CPRIME0023", "#else after #else", d->t.line, d->t.col); return; }
       c->saw_else = 1;
       c->active = (u8)((c->parent_active && !c->taken) ? 1 : 0);
       c->taken = 1;
@@ -1682,23 +1682,23 @@ static void pp_directive(Pp* pp, PpTok* line) {
 
   if (!pp_active(pp)) return;
 
-  if (pm_eq_n(n, "define", nl) && nl == 6) { pp_do_define(pp, rest); return; }
-  if (pm_eq_n(n, "undef", nl) && nl == 5) {
-    if (rest && (rest->t.kind == PM_TK_IDENT || rest->t.kind == PM_TK_KEYWORD)) {
+  if (cprime_eq_n(n, "define", nl) && nl == 6) { pp_do_define(pp, rest); return; }
+  if (cprime_eq_n(n, "undef", nl) && nl == 5) {
+    if (rest && (rest->t.kind == CPRIME_TK_IDENT || rest->t.kind == CPRIME_TK_KEYWORD)) {
       pp_undef(pp, rest->t.text, rest->t.len);
     } else {
-      pp_error(pp, "PM0024", "#undef needs a name", d->t.line, d->t.col);
+      pp_error(pp, "CPRIME0024", "#undef needs a name", d->t.line, d->t.col);
     }
     return;
   }
-  if ((pm_eq_n(n, "include", nl) && nl == 7)
-      || (pm_eq_n(n, "include_next", nl) && nl == 12)) {
+  if ((cprime_eq_n(n, "include", nl) && nl == 7)
+      || (cprime_eq_n(n, "include_next", nl) && nl == 12)) {
     pp_do_include(pp, rest);
     return;
   }
-  if (pm_eq_n(n, "line", nl) && nl == 4) {
+  if (cprime_eq_n(n, "line", nl) && nl == 4) {
     PpTok* args = rest ? pp_expand(pp, pp_copy_list(pp, rest)) : 0;
-    if (args && args->t.kind == PM_TK_NUMBER) {
+    if (args && args->t.kind == CPRIME_TK_NUMBER) {
       u64 v = 0;
       if (pe_number(args->t.text, args->t.len, &v)) {
         PpFile* f = &pp->files[pp->cur_file];
@@ -1708,7 +1708,7 @@ static void pp_directive(Pp* pp, PpTok* line) {
         f->bias = (i64)v - (i64)(phys + 1);
       }
       PpTok* nf = args->next;
-      if (nf && nf->t.kind == PM_TK_STRING && nf->t.len >= 2) {
+      if (nf && nf->t.kind == CPRIME_TK_STRING && nf->t.len >= 2) {
         char tmp[512];
         u64 m = nf->t.len - 2;
         if (m > 510) m = 510;
@@ -1717,18 +1717,18 @@ static void pp_directive(Pp* pp, PpTok* line) {
         pp->files[pp->cur_file].name_file = pp_add_file(pp, tmp);
       }
     } else {
-      pp_error(pp, "PM0025", "#line needs a line number", d->t.line, d->t.col);
+      pp_error(pp, "CPRIME0025", "#line needs a line number", d->t.line, d->t.col);
     }
     return;
   }
-  if (pm_eq_n(n, "error", nl) && nl == 5) {
-    pp_error(pp, "PM0026", "user #error", d->t.line, d->t.col);
+  if (cprime_eq_n(n, "error", nl) && nl == 5) {
+    pp_error(pp, "CPRIME0026", "user #error", d->t.line, d->t.col);
     return;
   }
-  if (pm_eq_n(n, "warning", nl) && nl == 7) {
+  if (cprime_eq_n(n, "warning", nl) && nl == 7) {
     return;   // recorded by the caller if it asks; never fatal
   }
-  if (pm_eq_n(n, "pragma", nl) && nl == 6) {
+  if (cprime_eq_n(n, "pragma", nl) && nl == 6) {
     if (rest && pp_is_ident(rest, "once")) {
       pp->files[pp->cur_file].once = 1;
     } else if (rest && pp_is_ident(rest, "comment")) {
@@ -1744,8 +1744,8 @@ static void pp_directive(Pp* pp, PpTok* line) {
 
 static void pp_file(Pp* pp, cstr key, cstr display) {
   if (pp->err.set) return;
-  if (pp->include_depth >= PM_PP_MAX_DEPTH) {
-    pp_error(pp, "PM0027", "#include nested too deeply", 0, 0);
+  if (pp->include_depth >= CPRIME_PP_MAX_DEPTH) {
+    pp_error(pp, "CPRIME0027", "#include nested too deeply", 0, 0);
     return;
   }
   if (pp_once_already(pp, key)) return;
@@ -1755,16 +1755,16 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
   // `key` is usually the include resolver's frame buffer, reused by the next
   // include.  A `#pragma once` file must keep its own resolved path, or a later
   // header compares equal to the earlier file's mutated buffer and is skipped.
-  u64 key_len = pm_len(key);
-  char* key_copy = (char*)pm_alloc(pp->arena, key_len + 1, 1);
+  u64 key_len = cprime_len(key);
+  char* key_copy = (char*)cprime_alloc(pp->arena, key_len + 1, 1);
   if (!key_copy) {
-    pp_error(pp, "PM0011", "the include key could not be preserved", 0, 0);
+    pp_error(pp, "CPRIME0011", "the include key could not be preserved", 0, 0);
     return;
   }
   for (u64 i = 0; i <= key_len; i++) key_copy[i] = key[i];
   pp->files[id].key = key_copy;
 
-  PmBytes src;
+  CprimeBytes src;
   src.data = 0;
   src.len = 0;
   src.cap = 0;
@@ -1772,8 +1772,8 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     src.data = (u8*)pp->given;              // a string compile: the buffer *is* the file
     src.len = pp->given_len;
     src.cap = pp->given_len;
-  } else if (!pm_read_file(key, &src)) {
-    pp_error(pp, "PM0018", "cannot read file", 0, 0);
+  } else if (!cprime_read_file(key, &src)) {
+    pp_error(pp, "CPRIME0018", "cannot read file", 0, 0);
     return;
   }
 
@@ -1781,8 +1781,8 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     // C treats `$` as an identifier-start byte in this lexer, while GAS uses it
     // as the immediate prefix.  In assembly mode separate `$name` into two
     // tokens in every source and include so macro lookup sees `name`.
-    u8* separated = (u8*)pm_alloc(pp->arena, src.len * 2 + 1, 1);
-    if (!separated) { pp_error(pp, "PM0011", "out of memory", 0, 0); return; }
+    u8* separated = (u8*)cprime_alloc(pp->arena, src.len * 2 + 1, 1);
+    if (!separated) { pp_error(pp, "CPRIME0011", "out of memory", 0, 0); return; }
     u64 n = 0;
     char quote = 0;
     for (u64 i = 0; i < src.len; i++) {
@@ -1825,8 +1825,8 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     // shape it was the largest single allocation in the run.  The estimate is
     // half the input; a denser file still grows by doubling below.
     u64 cap0 = src.len / 2 + 1024;
-    PmTok* v = (PmTok*)pm_alloc(pp->arena, cap0 * sizeof(PmTok), 8);
-    if (!v) { pp_error(pp, "PM0011", "out of memory", 0, 0); return; }
+    CprimeTok* v = (CprimeTok*)cprime_alloc(pp->arena, cap0 * sizeof(CprimeTok), 8);
+    if (!v) { pp_error(pp, "CPRIME0011", "out of memory", 0, 0); return; }
     pp->out.v = v;
     pp->out.cap = cap0;
     pp->out.n = 0;
@@ -1834,17 +1834,17 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
 
   // The lexer writes each token *into the node that will hold it*, one array
   // instead of two, and the array is a chain of blocks rather than one
-  // one-node-per-source-byte allocation.  PpTok begins with its PmTok, so a
+  // one-node-per-source-byte allocation.  PpTok begins with its CprimeTok, so a
   // block of nodes is a perfectly good strided token sink; sizing it by the
   // input's worst case charged a comment-heavy header 56 bytes of node per byte
   // of prose, and `src` committed 31 MB of node for 11 MB of tokens.
-  PmLexSink sink;
-  if (!pm_lex_chained(&sink, pp->arena, sizeof(PpTok), PM_LEX_BLOCK_SLOTS)) {
-    pp_error(pp, "PM0011", "out of memory", 0, 0);
+  CprimeLexSink sink;
+  if (!cprime_lex_chained(&sink, pp->arena, sizeof(PpTok), CPRIME_LEX_BLOCK_SLOTS)) {
+    pp_error(pp, "CPRIME0011", "out of memory", 0, 0);
     return;
   }
-  PmLexError le;
-  u64 ntoks = pm_lex((const char*)src.data, src.len, &sink, pp->arena, &le,
+  CprimeLexError le;
+  u64 ntoks = cprime_lex((const char*)src.data, src.len, &sink, pp->arena, &le,
                      pp->asm_mode);
   if (le.set) {
     pp->err.set = 1;
@@ -1855,7 +1855,7 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     pp->err.col = le.col;
     return;
   }
-  if (sink.failed) { pp_error(pp, "PM0011", "out of memory", 0, 0); return; }
+  if (sink.failed) { pp_error(pp, "CPRIME0011", "out of memory", 0, 0); return; }
 
   // Link every token into one list, in order, across the blocks; the END token
   // closes the list and is not part of it (it only carries the file, for a
@@ -1863,12 +1863,12 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
   PpTok* list = 0;
   PpTok** tail = &list;
   int done = 0;
-  for (PmLexBlk* b = sink.head; b && !done; b = b->next) {
-    PpTok* base = (PpTok*)((u8*)b + sizeof(PmLexBlk));
+  for (CprimeLexBlk* b = sink.head; b && !done; b = b->next) {
+    PpTok* base = (PpTok*)((u8*)b + sizeof(CprimeLexBlk));
     for (u64 i = 0; i < b->used; i++) {
       PpTok* node = &base[i];
       node->t.file = id;
-      if (node->t.kind == PM_TK_END) { done = 1; break; }
+      if (node->t.kind == CPRIME_TK_END) { done = 1; break; }
       node->hide = 0;
       node->from_macro = 0;
       *tail = node;
@@ -1892,7 +1892,7 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
     // A *run* of ordinary lines, up to the next directive.  Expansion is not
     // per line: a function-like macro invocation may span lines, and cutting the
     // list at every newline handed `pp_collect_args` a list with no closing `)`
-    // in it - a `pm_lex_emit(` call split over two lines came back as
+    // in it - a `cprime_lex_emit(` call split over two lines came back as
     // `missing ')' in macro arguments`, and that is valid C++.  The run is the
     // longest span with no directive inside it, so the conditional state
     // (`pp_active`) is the same at every token in it.  It also means one
@@ -1915,10 +1915,10 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
           pp_grow_out(pp);
           if (pp->out.n >= pp->out.cap) break;
         }
-        PmTok* d = &pp->out.v[pp->out.n++];
+        CprimeTok* d = &pp->out.v[pp->out.n++];
         *d = e->t;
         d->file = (u16)f;
-        if (f < PM_PP_MAX_FILES) {
+        if (f < CPRIME_PP_MAX_FILES) {
           PpFile* pf = &pp->files[f];
           if (pf->bias) d->line = (u32)((i64)d->line + pf->bias);
           if (pf->name_file) d->file = (u16)pf->name_file;
@@ -1934,8 +1934,8 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
 // --- the public surface ----------------------------------------------------
 
 static void pp_define_empty(Pp* pp, cstr name) {
-  u32 n = (u32)pm_len(name);
-  PmMacro* m = pp_macro_new(pp, name, n, 0);
+  u32 n = (u32)cprime_len(name);
+  CprimeMacro* m = pp_macro_new(pp, name, n, 0);
   if (!m) return;
   m->body = 0;
   m->body_len = 0;
@@ -1943,9 +1943,9 @@ static void pp_define_empty(Pp* pp, cstr name) {
   pp_install(pp, m);
 }
 
-static void pp_init(Pp* pp, PmArena* arena) {
+static void pp_init(Pp* pp, CprimeArena* arena) {
   pp->arena = arena;
-  for (u32 i = 0; i < PM_PP_BUCKETS; i++) pp->buckets[i] = 0;
+  for (u32 i = 0; i < CPRIME_PP_BUCKETS; i++) pp->buckets[i] = 0;
   for (u32 i = 0; i < 4; i++) pp->macro_first[i] = 0;
   pp->files = 0;
   pp->file_cap = 0;
@@ -2013,13 +2013,13 @@ static void pp_init(Pp* pp, PmArena* arena) {
   pp_define_number(pp, "__SIZEOF_DOUBLE__", 8);
   pp_define_number(pp, "__BYTE_ORDER__", 1234);
   pp_define_number(pp, "__ORDER_LITTLE_ENDIAN__", 1234);
-  pp_define_builtin(pp, "__LINE__", PM_PP_BI_LINE);
-  pp_define_builtin(pp, "__FILE__", PM_PP_BI_FILE);
-  pp_define_builtin(pp, "__COUNTER__", PM_PP_BI_COUNTER);
-  pp_define_builtin(pp, "__DATE__", PM_PP_BI_DATE);
-  pp_define_builtin(pp, "__TIME__", PM_PP_BI_TIME);
-  pp_define_builtin(pp, "__INCLUDE_LEVEL__", PM_PP_BI_INCLUDE_LEVEL);
-  pp_define_builtin_func(pp, "__has_attribute", PM_PP_BI_HAS_ATTRIBUTE);
+  pp_define_builtin(pp, "__LINE__", CPRIME_PP_BI_LINE);
+  pp_define_builtin(pp, "__FILE__", CPRIME_PP_BI_FILE);
+  pp_define_builtin(pp, "__COUNTER__", CPRIME_PP_BI_COUNTER);
+  pp_define_builtin(pp, "__DATE__", CPRIME_PP_BI_DATE);
+  pp_define_builtin(pp, "__TIME__", CPRIME_PP_BI_TIME);
+  pp_define_builtin(pp, "__INCLUDE_LEVEL__", CPRIME_PP_BI_INCLUDE_LEVEL);
+  pp_define_builtin_func(pp, "__has_attribute", CPRIME_PP_BI_HAS_ATTRIBUTE);
   // The eight predefined *type* macros, with the exact expansions read off
   // cpc's own `-E` (probes `build/mgr-pp.cpp`, `build/mgr-pp2.cpp`).  cpc does
   // **not** define `__INTMAX_TYPE__`, `__UINTMAX_TYPE__`, `__INT8_TYPE__`,
@@ -2045,10 +2045,10 @@ static void pp_init(Pp* pp, PmArena* arena) {
 static int pp_add_include_dir(Pp* pp, cstr dir) {
   if (pp->ninc_dirs == pp->inc_cap) {
     u32 cap = pp->inc_cap ? pp->inc_cap * 2 : 16;
-    cstr* grown = (cstr*)pm_alloc(pp->arena, (u64)cap * sizeof(cstr), 8);
+    cstr* grown = (cstr*)cprime_alloc(pp->arena, (u64)cap * sizeof(cstr), 8);
     if (!grown) {
       pp->err.set = 1;
-      pp->err.code = "PM0011";
+      pp->err.code = "CPRIME0011";
       pp->err.msg = "the include-directory list could not grow";
       return 0;
     }
@@ -2062,7 +2062,7 @@ static int pp_add_include_dir(Pp* pp, cstr dir) {
 
 // A -D definition: NAME or NAME=VALUE.
 static void pp_define_cmdline(Pp* pp, cstr spec) {
-  u64 n = pm_len(spec);
+  u64 n = cprime_len(spec);
   u64 eq = n;
   for (u64 i = 0; i < n; i++) if (spec[i] == '=') { eq = i; break; }
   if (eq == n) {
@@ -2070,33 +2070,33 @@ static void pp_define_cmdline(Pp* pp, cstr spec) {
     return;
   }
   u64 name_len = eq;
-  char* name = (char*)pm_alloc(pp->arena, name_len + 1, 1);
+  char* name = (char*)cprime_alloc(pp->arena, name_len + 1, 1);
   for (u64 i = 0; i < name_len; i++) name[i] = spec[i];
   name[name_len] = 0;
   cstr value = spec + eq + 1;
   // A numeric value stays a number; anything else is captured as tokens by
   // re-lexing the replacement text.
   u64 v = 0;
-  u64 vl = pm_len(value);
+  u64 vl = cprime_len(value);
   if (pe_number(value, (u32)vl, &v)) { pp_define_number(pp, name, v); return; }
   if (vl == 0) { pp_define_number(pp, name, 1); return; }
-  PmTok* bt = (PmTok*)pm_alloc(pp->arena, (vl + 2) * sizeof(PmTok), 8);
+  CprimeTok* bt = (CprimeTok*)cprime_alloc(pp->arena, (vl + 2) * sizeof(CprimeTok), 8);
   if (!bt) {
     pp->err.set = 1;
-    pp->err.code = "PM0011";
+    pp->err.code = "CPRIME0011";
     pp->err.msg = "a command-line macro body could not be allocated";
     return;
   }
-  PmLexError le;
-  PmLexSink sk; pm_lex_flat(&sk, bt, vl + 2, sizeof(PmTok));
-  u64 got = pm_lex(value, vl, &sk, pp->arena, &le, 0);
+  CprimeLexError le;
+  CprimeLexSink sk; cprime_lex_flat(&sk, bt, vl + 2, sizeof(CprimeTok));
+  u64 got = cprime_lex(value, vl, &sk, pp->arena, &le, 0);
   if (le.set) {
     pp->err.set = 1;
     pp->err.code = le.code;
     pp->err.msg = le.msg;
     return;
   }
-  PmMacro* m = pp_macro_new(pp, name, (u32)name_len, 0);
+  CprimeMacro* m = pp_macro_new(pp, name, (u32)name_len, 0);
   u64 cnt = got ? got - 1 : 0;
   for (u64 i = 0; i < cnt; i++) bt[i].file = 0;
   m->body = bt;
@@ -2113,7 +2113,7 @@ static void pp_define_type(Pp* pp, cstr name, cstr expansion) {
   // The spec must outlive this call: the re-lexing path gives every body token
   // a `.text` pointing *into* it, so a stack buffer left the macro's tokens
   // pointing at dead stack (`build/mgr-pp.cpp` expanded to garbage).
-  char* spec = (char*)pm_alloc(pp->arena, 64, 1);
+  char* spec = (char*)cprime_alloc(pp->arena, 64, 1);
   if (!spec) return;
   u64 k = 0;
   for (u64 i = 0; name[i] && k + 1 < 64; i++) spec[k++] = name[i];
@@ -2151,10 +2151,10 @@ static int pp_run_with_forced(Pp* pp, cstr path, cstr* forced, u32 nforced) {
   }
   pp_file(pp, path, path);
   if (pp->err.set) return 0;
-  PmTok end;
+  CprimeTok end;
   end.text = "";
   end.len = 0;
-  end.kind = PM_TK_END;
+  end.kind = CPRIME_TK_END;
   end.id = 0;
   end.flags = 0;
   end.line = 0;

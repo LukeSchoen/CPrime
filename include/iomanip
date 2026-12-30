@@ -1,38 +1,38 @@
 // cprime's shipped <iomanip> - the manipulators that carry a value, written from
 // scratch.  The flag-only ones (`hex`, `boolalpha`, `left`, ...) live in
-// `<ios>`; these return a `_pm_value` the stream applies through the same `<<`
+// `<ios>`; these return a `_cprime_value` the stream applies through the same `<<`
 // overload, which is the standard's `_Setw`-style mechanism with the type
 // named rather than internal.
 #include <ios>
 #include <locale>
 
-#ifndef PM_IOMANIP
-#define PM_IOMANIP
+#ifndef CPRIME_IOMANIP
+#define CPRIME_IOMANIP
 
 namespace std {
 
-inline _pm_value setw(long long n) {
-  _pm_value v;
+inline _cprime_value setw(long long n) {
+  _cprime_value v;
   v.kind = 0; v.ival = n; v.cval = 0;
   return v;
 }
-inline _pm_value setfill(char c) {
-  _pm_value v;
+inline _cprime_value setfill(char c) {
+  _cprime_value v;
   v.kind = 1; v.ival = 0; v.cval = (int)c;
   return v;
 }
-inline _pm_value setprecision(long long n) {
-  _pm_value v;
+inline _cprime_value setprecision(long long n) {
+  _cprime_value v;
   v.kind = 2; v.ival = n; v.cval = 0;
   return v;
 }
-inline _pm_value setbase(long long n) {
-  _pm_value v;
+inline _cprime_value setbase(long long n) {
+  _cprime_value v;
   v.kind = 3; v.ival = n; v.cval = 0;
   return v;
 }
 
-struct _pm_quote_t { int dummy; };
+struct _cprime_quote_t { int dummy; };
 
 }  // namespace std
 

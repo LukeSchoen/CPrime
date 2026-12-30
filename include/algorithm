@@ -240,19 +240,19 @@ It upper_bound(It first, It last, const T& value, Cmp comp) {
 
 // The default comparison, so the three-argument forms share the one search.
 template <class T>
-struct pm_less {
+struct cprime_less {
   bool operator()(T& a, T& b) const { return a < b; }
   bool operator()(const T& a, const T& b) const { return a < b; }
 };
 template <class It, class T>
 It lower_bound(It first, It last, const T& value) {
   return lower_bound(first, last, value,
-                     pm_less<typename iterator_traits<It>::value_type>());
+                     cprime_less<typename iterator_traits<It>::value_type>());
 }
 template <class It, class T>
 It upper_bound(It first, It last, const T& value) {
   return upper_bound(first, last, value,
-                     pm_less<typename iterator_traits<It>::value_type>());
+                     cprime_less<typename iterator_traits<It>::value_type>());
 }
 
 // --- the heap operations ------------------------------------------------
@@ -262,7 +262,7 @@ It upper_bound(It first, It last, const T& value) {
 // heap is a *max*-heap and `sort_heap` leaves the range ascending, which is how
 // a priority queue is built out of the same four operations.
 template <class It, class Dif, class Cmp>
-void pm_heap_sift_down(It first, Dif root, Dif n, Cmp comp) {
+void cprime_heap_sift_down(It first, Dif root, Dif n, Cmp comp) {
   for (;;) {
     Dif child = root * 2 + 1;
     if (child >= n) return;
@@ -277,7 +277,7 @@ void make_heap(It first, It last, Cmp comp) {
   typename iterator_traits<It>::difference_type n = last - first;
   for (typename iterator_traits<It>::difference_type i = n / 2; i > 0; ) {
     i--;
-    pm_heap_sift_down(first, i, n, comp);
+    cprime_heap_sift_down(first, i, n, comp);
   }
 }
 template <class It, class Cmp>
@@ -296,7 +296,7 @@ void pop_heap(It first, It last, Cmp comp) {
   if (n < 2) return;
   typename iterator_traits<It>::difference_type zero = 0;
   iter_swap(first, first + n - 1);
-  pm_heap_sift_down(first, zero, n - 1, comp);
+  cprime_heap_sift_down(first, zero, n - 1, comp);
 }
 template <class It, class Cmp>
 void sort_heap(It first, It last, Cmp comp) {
@@ -304,7 +304,7 @@ void sort_heap(It first, It last, Cmp comp) {
   for (typename iterator_traits<It>::difference_type n = last - first; n > 1; ) {
     n--;
     iter_swap(first, first + n);
-    pm_heap_sift_down(first, zero, n, comp);
+    cprime_heap_sift_down(first, zero, n, comp);
   }
 }
 template <class It, class Cmp>
@@ -317,23 +317,23 @@ bool is_heap(It first, It last, Cmp comp) {
 }
 template <class It>
 void make_heap(It first, It last) {
-  make_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+  make_heap(first, last, cprime_less<typename iterator_traits<It>::value_type>());
 }
 template <class It>
 void push_heap(It first, It last) {
-  push_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+  push_heap(first, last, cprime_less<typename iterator_traits<It>::value_type>());
 }
 template <class It>
 void pop_heap(It first, It last) {
-  pop_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+  pop_heap(first, last, cprime_less<typename iterator_traits<It>::value_type>());
 }
 template <class It>
 void sort_heap(It first, It last) {
-  sort_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+  sort_heap(first, last, cprime_less<typename iterator_traits<It>::value_type>());
 }
 template <class It>
 bool is_heap(It first, It last) {
-  return is_heap(first, last, pm_less<typename iterator_traits<It>::value_type>());
+  return is_heap(first, last, cprime_less<typename iterator_traits<It>::value_type>());
 }
 template <class It, class Cmp>
 void sort(It first, It last, Cmp comp) {
@@ -342,7 +342,7 @@ void sort(It first, It last, Cmp comp) {
 }
 template <class It>
 void sort(It first, It last) {
-  sort(first, last, pm_less<typename iterator_traits<It>::value_type>());
+  sort(first, last, cprime_less<typename iterator_traits<It>::value_type>());
 }
 
 }  // namespace std

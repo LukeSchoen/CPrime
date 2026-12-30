@@ -62,7 +62,7 @@ for ($index = 0; $index -lt $entries.Count; $index++) {
                     Select-Object -First 1)
     $message = ""
     if ($diagnostic.Count -gt 0) {
-        if ($diagnostic[0] -match "^cprime: error PM[0-9]+: (.*): ([^:]+)$") {
+        if ($diagnostic[0] -match "^cprime: error CPRIME[0-9]+: (.*): ([^:]+)$") {
             $message = $matches[2]
         } else {
             $message = $diagnostic[0]

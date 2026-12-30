@@ -9,8 +9,8 @@
 #include <string>
 #include <cstdio>
 
-#ifndef PM_STREAMBUF
-#define PM_STREAMBUF
+#ifndef CPRIME_STREAMBUF
+#define CPRIME_STREAMBUF
 
 namespace std {
 
@@ -130,13 +130,13 @@ class basic_streambuf {
 // `void*` in place of `FILE*`, so a `FILE*` and this buffer's `void*` are the
 // same pointer - which is what lets `std::ostream out(tmpfile())` work.
 template <class charT, class traits = char_traits<charT> >
-class __pm_stdiobuf : public basic_streambuf<charT, traits> {
+class __cprime_stdiobuf : public basic_streambuf<charT, traits> {
  public:
   typedef typename traits::int_type  int_type;
   typedef typename traits::pos_type  pos_type;
   typedef typename traits::off_type  off_type;
 
-  explicit __pm_stdiobuf(void* handle) : handle_(handle), written_(0) {}
+  explicit __cprime_stdiobuf(void* handle) : handle_(handle), written_(0) {}
 
   streamsize xsputn(const charT* s, streamsize n) {
     if (!handle_ || n <= 0) return 0;

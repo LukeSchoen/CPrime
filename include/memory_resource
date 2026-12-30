@@ -34,9 +34,9 @@ class new_delete_resource_t : public memory_resource {
   virtual bool do_is_equal(const memory_resource& other) const { return this == &other; }
 };
 
-static new_delete_resource_t pm_new_delete_resource_obj;
+static new_delete_resource_t cprime_new_delete_resource_obj;
 
-inline memory_resource* new_delete_resource() { return &pm_new_delete_resource_obj; }
+inline memory_resource* new_delete_resource() { return &cprime_new_delete_resource_obj; }
 inline memory_resource* get_default_resource() { return new_delete_resource(); }
 
 class monotonic_buffer_resource : public memory_resource {

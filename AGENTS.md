@@ -44,7 +44,7 @@ project history.
 Run from this directory:
 
 ```text
-.\cpc.exe -o build\cprime.exe src\pm.c
+.\cpc.exe -o build\cprime.exe src\cprime.c
 .\cpc.exe -o build\run.exe tools\run.cpp
 ```
 

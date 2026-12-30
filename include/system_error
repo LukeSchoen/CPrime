@@ -90,7 +90,7 @@ enum class errc {
   wrong_protocol_type = 136
 };
 
-namespace pm_detail {
+namespace cprime_detail {
 inline const char* generic_message(int value) {
   switch (value) {
     case 1: return "Operation not permitted";
@@ -115,7 +115,7 @@ inline const char* generic_message(int value) {
     default: return "generic error";
   }
 }
-}  // namespace pm_detail
+}  // namespace cprime_detail
 
 class error_category;
 class error_code;
@@ -172,7 +172,7 @@ inline const error_category& error_condition::category() const {
   return generic_category();
 }
 inline string error_condition::message() const {
-  return string(pm_detail::generic_message(value_));
+  return string(cprime_detail::generic_message(value_));
 }
 
 inline error_code::error_code(int value, const error_category& category)
@@ -185,10 +185,10 @@ inline error_condition error_code::default_error_condition() const {
   return category().default_error_condition(value_);
 }
 inline string error_code::message() const {
-  return string(pm_detail::generic_message(value_));
+  return string(cprime_detail::generic_message(value_));
 }
 
-namespace pm_detail {
+namespace cprime_detail {
 // The generic category: the name the standard gives it, a message that names the
 // error number, and the equivalence rules that make `code == errc::x` and
 // `condition == errc::x` the same question.
@@ -234,10 +234,10 @@ class system_category_impl : public error_category {
   virtual const char* name() const { return "system"; }
   virtual string message(int) const { return "system error"; }
 };
-}  // namespace pm_detail
+}  // namespace cprime_detail
 
-inline pm_detail::generic_category_impl generic_category_instance;
-inline pm_detail::system_category_impl system_category_instance;
+inline cprime_detail::generic_category_impl generic_category_instance;
+inline cprime_detail::system_category_impl system_category_instance;
 
 inline const error_category& generic_category() {
   return generic_category_instance;

@@ -21,7 +21,7 @@ class bad_any_cast : public bad_cast {
 };
 
 template <class T>
-struct pm_any_ops {
+struct cprime_any_ops {
   static const std::type_info& type_of(void* o) {
     (void)o;
     return typeid(T);
@@ -45,9 +45,9 @@ class any {
   void hold(const T& v) {
     obj_ = new T;
     *static_cast<T*>(obj_) = v;
-    type_ = &pm_any_ops<T>::type_of;
-    clone_ = &pm_any_ops<T>::clone;
-    destroy_ = &pm_any_ops<T>::destroy;
+    type_ = &cprime_any_ops<T>::type_of;
+    clone_ = &cprime_any_ops<T>::clone;
+    destroy_ = &cprime_any_ops<T>::destroy;
   }
 
  public:
@@ -105,7 +105,7 @@ class any {
 
   // The storage the casts read.  A public accessor rather than a `friend`,
   // because a friend function template is a name this tree does not model.
-  void* pm_storage() const { return obj_; }
+  void* cprime_storage() const { return obj_; }
 
   // One overload per arity: a *pack* written as a new-expression's argument list
   // is not built yet (`new T(a...)` is a type name in an expression), and the
@@ -138,28 +138,28 @@ class any {
   template <class T>
   void adopt(T* p) {
     obj_ = p;
-    type_ = &pm_any_ops<T>::type_of;
-    clone_ = &pm_any_ops<T>::clone;
-    destroy_ = &pm_any_ops<T>::destroy;
+    type_ = &cprime_any_ops<T>::type_of;
+    clone_ = &cprime_any_ops<T>::clone;
+    destroy_ = &cprime_any_ops<T>::destroy;
   }
 };
 
 template <class T>
 T any_cast(const any& a) {
   if (a.type() != typeid(T)) throw bad_any_cast();
-  return *static_cast<T*>(a.pm_storage());
+  return *static_cast<T*>(a.cprime_storage());
 }
 
 template <class T>
 T* any_cast(any* a) {
   if (!a || a->type() != typeid(T)) return 0;
-  return static_cast<T*>(a->pm_storage());
+  return static_cast<T*>(a->cprime_storage());
 }
 
 template <class T>
 const T* any_cast(const any* a) {
   if (!a || a->type() != typeid(T)) return 0;
-  return static_cast<const T*>(a->pm_storage());
+  return static_cast<const T*>(a->cprime_storage());
 }
 
 template <class T>

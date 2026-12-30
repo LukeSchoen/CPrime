@@ -20,7 +20,7 @@ struct from_chars_result {
   errc ec;
 };
 
-namespace pm_charconv_detail {
+namespace cprime_charconv_detail {
 inline char to_digit(int v) { return (char)(v < 10 ? ('0' + v) : ('a' + (v - 10))); }
 inline int from_digit(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -28,7 +28,7 @@ inline int from_digit(char c) {
   if (c >= 'A' && c <= 'Z') return 10 + (c - 'A');
   return -1;
 }
-}  // namespace pm_charconv_detail
+}  // namespace cprime_charconv_detail
 
 // `to_chars` writes at most `last - first` characters and never a terminator
 // ([charconv.to.chars]): the result's `ptr` is one past the last character, and
@@ -56,7 +56,7 @@ inline to_chars_result to_chars(char* first, char* last, T value, int base = 10)
   char buf[72];
   int n = 0;
   do {
-    buf[n++] = pm_charconv_detail::to_digit((int)(magnitude % (unsigned long long)base));
+    buf[n++] = cprime_charconv_detail::to_digit((int)(magnitude % (unsigned long long)base));
     magnitude /= (unsigned long long)base;
   } while (magnitude);
   if (negative) buf[n++] = '-';
@@ -84,7 +84,7 @@ inline from_chars_result from_chars(const char* first, const char* last, T& valu
   unsigned long long acc = 0;
   int any = 0;
   while (p != last) {
-    int d = pm_charconv_detail::from_digit(*p);
+    int d = cprime_charconv_detail::from_digit(*p);
     if (d < 0 || d >= base) break;
     acc = acc * (unsigned long long)base + (unsigned long long)d;
     p++;

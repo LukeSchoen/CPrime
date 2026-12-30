@@ -7,8 +7,8 @@
 #include <streambuf>
 #include <string>
 
-#ifndef PM_ISTREAM
-#define PM_ISTREAM
+#ifndef CPRIME_ISTREAM
+#define CPRIME_ISTREAM
 
 namespace std {
 
@@ -38,7 +38,7 @@ class basic_istream : public basic_ios<charT, traits> {
     this->init_fill();
     owned_ = 0;
     count_ = 0;
-    owned_ = new __pm_stdiobuf<charT, traits>(handle);
+    owned_ = new __cprime_stdiobuf<charT, traits>(handle);
     this->set_buf(owned_);
   }
   ~basic_istream() {

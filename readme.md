@@ -28,10 +28,10 @@ cprime is self-hosting. Build the next compiler with the included `cpc.exe`:
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
-.\cpc.exe -o build\cprime.exe src\pm.c
+.\cpc.exe -o build\cprime.exe src\cprime.c
 ```
 
-Other C compilers can build cprime from `src/pm.c` as well.
+Other C compilers can build cprime from `src/cprime.c` as well.
 
 ## Test
 
@@ -56,7 +56,7 @@ build\run.exe -Gate lib
 |---|---|
 | Source size | 49,347 lines |
 | Bundled `cpc.exe` | 1.14 MB, ready to use |
-| Self-built `cprime` | 3.37 MB, produced by `cpc.exe` from `src/pm.c` |
+| Self-built `cprime` | 3.37 MB, produced by `cpc.exe` from `src/cprime.c` |
 | C++17 census | 1641/2183 compile (75.2%); 1552/2183 link (71.1%) |
 
 cprime is licensed under the [MIT License](LICENSE).

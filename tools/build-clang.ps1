@@ -64,7 +64,7 @@ Push-Location $rootArg
 try {
   & $Clang -std=c99 -pedantic-errors $Optimization -fno-builtin -ffreestanding -fno-stack-protector `
     -nostdinc -I include -target x86_64-pc-windows-msvc -DCPRIME_CLANG_HOST=1 `
-    -c src\pm.c -o $objPath
+    -c src\cprime.c -o $objPath
   if ($LASTEXITCODE -ne 0) { throw "Clang compilation failed with exit $LASTEXITCODE." }
 
   & $Clang -std=c99 -pedantic-errors $Optimization -fno-builtin -ffreestanding -fno-stack-protector `

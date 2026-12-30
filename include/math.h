@@ -1,6 +1,6 @@
 // cprime's shipped <math.h> - the C spelling of <cmath>.
-#ifndef PM_MATH_H
-#define PM_MATH_H
+#ifndef CPRIME_MATH_H
+#define CPRIME_MATH_H
 
 #include <cmath>
 

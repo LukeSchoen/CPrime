@@ -34,7 +34,7 @@ void sleep_for(const chrono::microseconds& d);
 void yield();
 }  // namespace this_thread
 
-namespace __pm_thr {
+namespace __cprime_thr {
 
 template <class F> struct Job0 {
   F f;
@@ -90,7 +90,7 @@ template <class R, class C> struct JobM0 {
   static unsigned long entry(void* p) { return ((JobM0*)p)->run(); }
 };
 
-}  // namespace __pm_thr
+}  // namespace __cprime_thr
 
 class thread {
  public:
@@ -110,39 +110,39 @@ class thread {
 
   template <class F>
   explicit thread(F f) : h_(0), id_(), running_(0) {
-    __pm_thr::Job0<F>* j = new __pm_thr::Job0<F>(f);
-    start(&__pm_thr::Job0<F>::entry, (void*)j);
+    __cprime_thr::Job0<F>* j = new __cprime_thr::Job0<F>(f);
+    start(&__cprime_thr::Job0<F>::entry, (void*)j);
   }
 
   template <class F, class A1>
   thread(F f, A1 a1) : h_(0), id_(), running_(0) {
-    __pm_thr::Job1<F, A1>* j = new __pm_thr::Job1<F, A1>(f, a1);
-    start(&__pm_thr::Job1<F, A1>::entry, (void*)j);
+    __cprime_thr::Job1<F, A1>* j = new __cprime_thr::Job1<F, A1>(f, a1);
+    start(&__cprime_thr::Job1<F, A1>::entry, (void*)j);
   }
 
   template <class F, class A1, class A2>
   thread(F f, A1 a1, A2 a2) : h_(0), id_(), running_(0) {
-    __pm_thr::Job2<F, A1, A2>* j = new __pm_thr::Job2<F, A1, A2>(f, a1, a2);
-    start(&__pm_thr::Job2<F, A1, A2>::entry, (void*)j);
+    __cprime_thr::Job2<F, A1, A2>* j = new __cprime_thr::Job2<F, A1, A2>(f, a1, a2);
+    start(&__cprime_thr::Job2<F, A1, A2>::entry, (void*)j);
   }
 
   template <class F, class A1, class A2, class A3>
   thread(F f, A1 a1, A2 a2, A3 a3) : h_(0), id_(), running_(0) {
-    __pm_thr::Job3<F, A1, A2, A3>* j =
-        new __pm_thr::Job3<F, A1, A2, A3>(f, a1, a2, a3);
-    start(&__pm_thr::Job3<F, A1, A2, A3>::entry, (void*)j);
+    __cprime_thr::Job3<F, A1, A2, A3>* j =
+        new __cprime_thr::Job3<F, A1, A2, A3>(f, a1, a2, a3);
+    start(&__cprime_thr::Job3<F, A1, A2, A3>::entry, (void*)j);
   }
 
   template <class R, class C>
   thread(R (C::*pm)(), C* obj) : h_(0), id_(), running_(0) {
-    __pm_thr::JobM0<R, C>* j = new __pm_thr::JobM0<R, C>(pm, obj);
-    start(&__pm_thr::JobM0<R, C>::entry, (void*)j);
+    __cprime_thr::JobM0<R, C>* j = new __cprime_thr::JobM0<R, C>(pm, obj);
+    start(&__cprime_thr::JobM0<R, C>::entry, (void*)j);
   }
 
   template <class R, class C, class A1>
   thread(R (C::*pm)(A1), C* obj, A1 a1) : h_(0), id_(), running_(0) {
-    __pm_thr::JobM1<R, C, A1>* j = new __pm_thr::JobM1<R, C, A1>(pm, obj, a1);
-    start(&__pm_thr::JobM1<R, C, A1>::entry, (void*)j);
+    __cprime_thr::JobM1<R, C, A1>* j = new __cprime_thr::JobM1<R, C, A1>(pm, obj, a1);
+    start(&__cprime_thr::JobM1<R, C, A1>::entry, (void*)j);
   }
 
   ~thread() {}

@@ -1,6 +1,6 @@
 // cprime's shipped <cstddef> - written from scratch, no borrowed code.
-#ifndef PM_CSTDDEF
-#define PM_CSTDDEF
+#ifndef CPRIME_CSTDDEF
+#define CPRIME_CSTDDEF
 
 #ifdef __cplusplus
 namespace std {

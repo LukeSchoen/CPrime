@@ -3,7 +3,7 @@
 //
 //   * a floating *condition* (`if (d)`, `d ? a : b`) is `d != 0`.  The test read
 //     RAX - whatever integer the last address left there - so `if (0.0)` was
-//     always true, and `pm_read_double`'s `if (frac) break;` broke the loop on
+//     always true, and `cprime_read_double`'s `if (frac) break;` broke the loop on
 //     the first fraction digit.
 //   * `bool(0.5)` is true.  The value used to go through the *integer*
 //     conversion, so anything between 0 and 1 truncated to zero.

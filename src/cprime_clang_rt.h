@@ -5,8 +5,8 @@
 // conventional support symbols.  This file supplies only that tiny surface so
 // a Clang-built cprime still links against kernel32 alone.
 
-#ifndef PM_CLANG_RT_H
-#define PM_CLANG_RT_H
+#ifndef CPRIME_CLANG_RT_H
+#define CPRIME_CLANG_RT_H
 
 // Clang and CPrime's TCC-compatible front end both lower some loop-shaped
 // operations to these names.  Supplying them in the single translation unit
@@ -15,21 +15,21 @@
 
 #if defined(__has_attribute)
 #if __has_attribute(optnone)
-#define PM_CLANG_RT_NO_OPT __attribute__((optnone))
+#define CPRIME_CLANG_RT_NO_OPT __attribute__((optnone))
 #else
-#define PM_CLANG_RT_NO_OPT
+#define CPRIME_CLANG_RT_NO_OPT
 #endif
 #else
-#define PM_CLANG_RT_NO_OPT
+#define CPRIME_CLANG_RT_NO_OPT
 #endif
 
-PM_EXTERN_C_BEGIN
+CPRIME_EXTERN_C_BEGIN
 
 // MSVC-target Clang references `_fltused` when a translation unit uses
 // floating-point operations, even when no CRT startup exists to define it.
 int _fltused = 1;
 
-PM_CLANG_RT_NO_OPT void* memcpy(void* dst, const void* src, u64 n) {
+CPRIME_CLANG_RT_NO_OPT void* memcpy(void* dst, const void* src, u64 n) {
   u8* d = (u8*)dst;
   const u8* s = (const u8*)src;
   while (n) {
@@ -39,7 +39,7 @@ PM_CLANG_RT_NO_OPT void* memcpy(void* dst, const void* src, u64 n) {
   return dst;
 }
 
-PM_CLANG_RT_NO_OPT void* memmove(void* dst, const void* src, u64 n) {
+CPRIME_CLANG_RT_NO_OPT void* memmove(void* dst, const void* src, u64 n) {
   u8* d = (u8*)dst;
   const u8* s = (const u8*)src;
   if (d < s) {
@@ -58,7 +58,7 @@ PM_CLANG_RT_NO_OPT void* memmove(void* dst, const void* src, u64 n) {
   return dst;
 }
 
-PM_CLANG_RT_NO_OPT void* memset(void* dst, int value, u64 n) {
+CPRIME_CLANG_RT_NO_OPT void* memset(void* dst, int value, u64 n) {
   u8* d = (u8*)dst;
   while (n) {
     *d++ = (u8)value;
@@ -67,7 +67,7 @@ PM_CLANG_RT_NO_OPT void* memset(void* dst, int value, u64 n) {
   return dst;
 }
 
-PM_CLANG_RT_NO_OPT int memcmp(const void* lhs, const void* rhs, u64 n) {
+CPRIME_CLANG_RT_NO_OPT int memcmp(const void* lhs, const void* rhs, u64 n) {
   const u8* a = (const u8*)lhs;
   const u8* b = (const u8*)rhs;
   while (n) {
@@ -79,13 +79,13 @@ PM_CLANG_RT_NO_OPT int memcmp(const void* lhs, const void* rhs, u64 n) {
   return 0;
 }
 
-PM_CLANG_RT_NO_OPT u64 strlen(const char* s) {
+CPRIME_CLANG_RT_NO_OPT u64 strlen(const char* s) {
   const char* p = s;
   while (*p) p++;
   return (u64)(p - s);
 }
 
-PM_EXTERN_C_END
+CPRIME_EXTERN_C_END
 
 #endif
 

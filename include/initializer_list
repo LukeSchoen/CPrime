@@ -1,8 +1,8 @@
 // cprime's shipped <initializer_list> - written from scratch, no borrowed code.
 // The compiler does not build a braced list into one of these yet, so the type
 // is here for the signature of a function that takes one.
-#ifndef PM_INITIALIZER_LIST
-#define PM_INITIALIZER_LIST
+#ifndef CPRIME_INITIALIZER_LIST
+#define CPRIME_INITIALIZER_LIST
 
 #include <cstddef>
 

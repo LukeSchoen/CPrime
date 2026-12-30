@@ -10,27 +10,27 @@ programs cprime accepts.
 
 ## 1. The one very fast function
 
-The required model is one declaration/statement loop named `pm_stmt()`. It
+The required model is one declaration/statement loop named `cprime_stmt()`. It
 pulls the next token, decides what it is, parses or emits, and uses the same
 loop for expressions and statement bodies.
 
 The current compile path is not yet unified with that model. Compilation enters
-`pm_parse_unit()` and `pm_global_declaration()`; `pm_stmt()` currently drives
+`cprime_parse_unit()` and `cprime_global_declaration()`; `cprime_stmt()` currently drives
 the phase-0 token walk used by token and statistics commands. The profile gate
 therefore fails G7.1 rather than treating the split path as complete.
 
 The target hot path is the statement loop fused with lexing and emission.
-`pm_lex()` turns bytes into tokens and `pm_emit()` appends machine code and
+`cprime_lex()` turns bytes into tokens and `cprime_emit()` appends machine code and
 relocations.
 
-M1 **The target hot path is `pm_stmt -> expression parsing -> emission`,
+M1 **The target hot path is `cprime_stmt -> expression parsing -> emission`,
 fused.** There is no AST. What the parser sees once is emitted once. A construct
 that cannot be emitted on the spot is captured as tokens and replayed (mechanism
 M3). Unifying the current phase-0 walker and compile parser is the G7.1 blocker.
 
 The design constraints that fall out of this:
 
-- The loop is the profile. `gates.md` G7.1 requires that `pm_stmt` holds more
+- The loop is the profile. `gates.md` G7.1 requires that `cprime_stmt` holds more
   than half of leaf time and no other single function holds more than one tenth.
 - Nothing on the hot path allocates. Tokens, types and symbols come from a bump
   arena (M4); the loop never calls the operating system, never grows a container,
@@ -47,13 +47,13 @@ an IR usually carries are carried directly:
 |---|---|
 | instructions to be selected | bytes, selected as they are parsed |
 | a symbol table for codegen | the same symbol table the parser uses |
-| a type graph for a lowering pass | one `PmType` value, built once |
+| a type graph for a lowering pass | one `CprimeType` value, built once |
 | a template instantiation list | a token string plus a replay cursor (M3) |
 | a constant-expression tree | an evaluator over tokens (M5) |
 
 When a feature seems to need a pass, the answer is a case table entry, not a
 pass. The only post-hoc work in the compiler is a single forward peephole over
-the bytes just emitted (`pm_finish_body()`, below), because the emitter is
+the bytes just emitted (`cprime_finish_body()`, below), because the emitter is
 allowed to be naive and clean up its own tail.
 
 ## 3. Token replay
@@ -71,7 +71,7 @@ arena the tokenizer owns) can be:
 Replay runs the same declaration and grammar machinery over the captured tokens
 with a substituted scope. There is no separate instantiation grammar or
 lowering pass: an instantiation is a replay that emits in place. Unifying that
-machinery under the required `pm_stmt()` entry point is the G7.1 refactor.
+machinery under the required `cprime_stmt()` entry point is the G7.1 refactor.
 
 Three rules keep replay from becoming a second compiler:
 
@@ -95,16 +95,16 @@ threading a new branch through three passes.
 
 The tables and their homes:
 
-- **Deduction** (`pm_deduce.case`): matches a parameter pattern against an
+- **Deduction** (`cprime_deduce.case`): matches a parameter pattern against an
   argument shape and produces bindings; the argument-deduction, class-template
   and `auto` cases are the same table with different start shapes.
-- **Overload resolution** (`pm_overload.case`): the standard's ranking as an
+- **Overload resolution** (`cprime_overload.case`): the standard's ranking as an
   ordered table - exact match, promotion, conversion, user conversion, ellipsis -
   with the tie-breakers (template vs non-template, more specialized, better
   conversion sequence) as explicit rows.
-- **Conversion ranking** (`pm_convert.case`): the conversion-sequence table,
+- **Conversion ranking** (`cprime_convert.case`): the conversion-sequence table,
   including references, qualification, and list-initialization narrowing.
-- **Class layout** (`pm_layout.case`): the member, base and vtable layout rules
+- **Class layout** (`cprime_layout.case`): the member, base and vtable layout rules
   for the host ABI, expressed as cases over member kinds and bases.
 
 The invariant: a decision is made by walking a table and returning the first
@@ -125,13 +125,13 @@ arena growth and are cheap to copy into the case tables.
 
 - **Arena.** One bump allocator for the whole run. It never frees. Sizing is
   from the input (bytes in, tokens out), not from a fixed maximum.
-- **Tokens.** A `PmTok` is a small tagged value: kind, and for identifiers and
+- **Tokens.** A `CprimeTok` is a small tagged value: kind, and for identifiers and
   literals a slice into the source or the macro buffer. Token strings are
   contiguous slices, so replay is a pointer and a length.
-- **Types.** A `PmType` is a small value: kind, size, alignment, flags, and an
+- **Types.** A `CprimeType` is a small value: kind, size, alignment, flags, and an
   index to a `ref` for the compound parts (pointee, member list, parameter list,
   template argument list). Types are interned so identity is index equality.
-- **Symbols and scopes.** A `PmSym` is a name, a type, a storage class, a
+- **Symbols and scopes.** A `CprimeSym` is a name, a type, a storage class, a
   location, and the emission state. Scopes are a parent index plus a hash of
   names to symbol indices. Lookup is a walk up the parent chain, and the walk is
   the one place the C++ lookup rules live.
@@ -143,7 +143,7 @@ speed.
 
 ## 6. The emit hook
 
-The backend is one function surface, `pm_emit()`, with a byte-level form and a
+The backend is one function surface, `cprime_emit()`, with a byte-level form and a
 few operand convenience wrappers. The code generator decides *what* to emit at
 the point of parse; the hook decides only *how* to lay bytes down and record a
 relocation. Keeping the hook tiny is what keeps the backend from becoming a
@@ -153,7 +153,7 @@ The x86-64 encoder, the relocation list, and the object writer (PE/COFF first,
 ELF second) sit behind the hook. The object writer is a byte builder and a
 relocation table; it has no opinions about the language.
 
-`pm_finish_body()` is the one exception to "no post-hoc work": a single forward
+`cprime_finish_body()` is the one exception to "no post-hoc work": a single forward
 pass over a function's bytes that removes the emitter's own obvious waste -
 redundant `mov reg,reg`, a store immediately reloaded, a jump to the next
 instruction - and fixes up its own branch displacements. It is the only pass,
@@ -202,7 +202,7 @@ Costs, which the plan pays for explicitly:
   removing it does not cost compile time - a register held for the few
   instructions that use it, a constant folded into the operation that consumes
   it.  A change that does cost compile time is a trade to be measured and named.
-  `pm_finish_body()` above is the post-hoc half; there is no pass list.
+  `cprime_finish_body()` above is the post-hoc half; there is no pass list.
 - Single-pass means some constructs must be captured and replayed rather than
   reread, so the token buffer must stay live for the whole unit. That is a
   memory cost, bounded by the input and named in the memory gate.

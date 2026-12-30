@@ -13,11 +13,11 @@
 #define CENSUS_COMPILE         1641u
 #define CENSUS_LINK            1552u
 #define CENSUS_TOTAL           2183u
-#define SELF_CPC_US            2126353u
-#define SELF_CLANG_US          1093132u
+#define SELF_CPC_US            2458435u
+#define SELF_CLANG_US          1138509u
 #define SOURCE_LINES           49347u
 #define SELF_BUILT_BYTES       3371008u
-#define BUNDLED_BYTES          1144320u
+#define BUNDLED_BYTES          1144832u
 
 #define WIDTH                  900
 #define HEIGHT                 594
@@ -92,9 +92,9 @@ int main(void) {
   char cpc_time[32], clang_time[32];
   char source_lines[32], self_size[32], bundled_size[32];
   char compile_count[64], link_count[64], speed_detail[160];
-  unsigned compile_pm = permille(CENSUS_COMPILE, CENSUS_TOTAL);
-  unsigned link_pm = permille(CENSUS_LINK, CENSUS_TOTAL);
-  unsigned faster_pm = permille(SELF_CPC_US - SELF_CLANG_US, SELF_CPC_US);
+  unsigned compile_permille = permille(CENSUS_COMPILE, CENSUS_TOTAL);
+  unsigned link_permille = permille(CENSUS_LINK, CENSUS_TOTAL);
+  unsigned faster_permille = permille(SELF_CPC_US - SELF_CLANG_US, SELF_CPC_US);
   unsigned cpc_ms = (SELF_CPC_US + 500u) / 1000u;
   unsigned clang_ms = (SELF_CLANG_US + 500u) / 1000u;
   int cpc_width = 420;
@@ -103,9 +103,9 @@ int main(void) {
   out = fopen("status.svg", "wb");
   if (!out) return 1;
 
-  sprintf(compile_rate, "%u.%u%%", compile_pm / 10u, compile_pm % 10u);
-  sprintf(link_rate, "%u.%u%%", link_pm / 10u, link_pm % 10u);
-  sprintf(faster, "%u.%u%% faster", faster_pm / 10u, faster_pm % 10u);
+  sprintf(compile_rate, "%u.%u%%", compile_permille / 10u, compile_permille % 10u);
+  sprintf(link_rate, "%u.%u%%", link_permille / 10u, link_permille % 10u);
+  sprintf(faster, "%u.%u%% faster", faster_permille / 10u, faster_permille % 10u);
   sprintf(cpc_time, "%u.%03u s", cpc_ms / 1000u, cpc_ms % 1000u);
   sprintf(clang_time, "%u.%03u s", clang_ms / 1000u, clang_ms % 1000u);
   format_uint(source_lines, SOURCE_LINES);
@@ -137,7 +137,7 @@ int main(void) {
   text(out, 52, 250, 20, "#94a3b8", "700", "start", "SIZE");
   size_metric(out, 52, source_lines, "source lines", "src/**");
   size_metric(out, 322, bundled_size, "bundled cpc.exe", "ready to use");
-  size_metric(out, 592, self_size, "self-built cprime", "from src/pm.c");
+  size_metric(out, 592, self_size, "self-built cprime", "from src/cprime.c");
 
   panel(out, 30, 390, 840, 176);
   text(out, 52, 422, 20, "#94a3b8", "700", "start",

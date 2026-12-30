@@ -32,7 +32,7 @@ class regex_error : public runtime_error {
   regex_constants::syntax_option_type code_;
 };
 
-namespace __pm_regex {
+namespace __cprime_regex {
 
 enum {
   RX_EMPTY = 0, RX_CHAR, RX_ANY, RX_CLASS, RX_BOL, RX_EOL,
@@ -436,7 +436,7 @@ class Matcher {
   bool icase_;
 };
 
-}  // namespace __pm_regex
+}  // namespace __cprime_regex
 
 template <class CharT>
 class basic_regex {
@@ -490,7 +490,7 @@ class basic_regex {
 
   public:
   void compile() {
-    __pm_regex::Compiler<CharT> compiler(pattern_, length_,
+    __cprime_regex::Compiler<CharT> compiler(pattern_, length_,
                                           (flags_ & regex_constants::icase) != 0);
     root_ = compiler.compile();
     groups_ = 16;
@@ -556,7 +556,7 @@ typedef match_results<char> smatch;
 typedef match_results<wchar_t> wsmatch;
 
 template <class CharT>
-class __pm_regex_access {
+class __cprime_regex_access {
  public:
   static bool run(const basic_regex<CharT>& re, const CharT* text, int length,
                   match_results<CharT>& result, bool full,
@@ -565,14 +565,14 @@ class __pm_regex_access {
     // Recompile into a local arena: regex objects keep only their pattern so
     // they remain trivially copyable, and matching is deterministic.
     int pattern_length = (int)char_traits<CharT>::length(re.pattern_);
-    __pm_regex::Compiler<CharT> compiler(re.pattern_, pattern_length,
+    __cprime_regex::Compiler<CharT> compiler(re.pattern_, pattern_length,
                                           (re.flags_ & regex_constants::icase) != 0);
     int root = compiler.compile();
     if (root < 0) return false;
-    __pm_regex::Matcher<CharT> matcher(
+    __cprime_regex::Matcher<CharT> matcher(
         compiler.nodes(), text, length,
         (re.flags_ & regex_constants::icase) != 0);
-    __pm_regex::Caps caps;
+    __cprime_regex::Caps caps;
     for (int i = 0; i < 8; ++i) { caps.start[i] = -1; caps.end[i] = -1; }
     int end = matcher.find(root, 0, caps,
                            (flags & regex_constants::match_continuous) != 0);
@@ -597,14 +597,14 @@ template <class CharT>
 inline bool regex_match(const CharT* text, const basic_regex<CharT>& re,
                         regex_constants::match_flag_type flags) {
   match_results<CharT> result;
-  return __pm_regex_access<CharT>::run(re, text, (int)char_traits<CharT>::length(text),
+  return __cprime_regex_access<CharT>::run(re, text, (int)char_traits<CharT>::length(text),
                                        result, true, flags);
 }
 template <class CharT>
 inline bool regex_search(const CharT* text, const basic_regex<CharT>& re,
                          regex_constants::match_flag_type flags) {
   match_results<CharT> result;
-  return __pm_regex_access<CharT>::run(re, text, (int)char_traits<CharT>::length(text),
+  return __cprime_regex_access<CharT>::run(re, text, (int)char_traits<CharT>::length(text),
                                        result, false, flags);
 }
 
@@ -612,7 +612,7 @@ template <class CharT>
 inline bool regex_match(const CharT* text, match_results<CharT>& result,
                         const basic_regex<CharT>& re,
                         regex_constants::match_flag_type flags) {
-  return __pm_regex_access<CharT>::run(re, text,
+  return __cprime_regex_access<CharT>::run(re, text,
                                        (int)char_traits<CharT>::length(text),
                                        result, true, flags);
 }
@@ -620,7 +620,7 @@ template <class CharT>
 inline bool regex_search(const CharT* text, match_results<CharT>& result,
                          const basic_regex<CharT>& re,
                          regex_constants::match_flag_type flags) {
-  return __pm_regex_access<CharT>::run(re, text,
+  return __cprime_regex_access<CharT>::run(re, text,
                                        (int)char_traits<CharT>::length(text),
                                        result, false, flags);
 }
@@ -629,21 +629,21 @@ inline bool regex_search(const CharT* first, const CharT* last,
                          match_results<CharT>& result,
                          const basic_regex<CharT>& re,
                          regex_constants::match_flag_type flags) {
-  return __pm_regex_access<CharT>::run(re, first, (int)(last - first),
+  return __cprime_regex_access<CharT>::run(re, first, (int)(last - first),
                                        result, false, flags);
 }
 template <class CharT>
 inline bool regex_match(const basic_string<CharT>& text, match_results<CharT>& result,
                         const basic_regex<CharT>& re,
                         regex_constants::match_flag_type flags) {
-  return __pm_regex_access<CharT>::run(re, text.c_str(), (int)text.size(),
+  return __cprime_regex_access<CharT>::run(re, text.c_str(), (int)text.size(),
                                        result, true, flags);
 }
 template <class CharT>
 inline bool regex_search(const basic_string<CharT>& text, match_results<CharT>& result,
                          const basic_regex<CharT>& re,
                          regex_constants::match_flag_type flags) {
-  return __pm_regex_access<CharT>::run(re, text.c_str(), (int)text.size(),
+  return __cprime_regex_access<CharT>::run(re, text.c_str(), (int)text.size(),
                                        result, false, flags);
 }
 template <class CharT>

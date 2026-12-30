@@ -21,16 +21,16 @@
 <text x="322" y="356" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">ready to use</text>
 <text x="592" y="302" font-size="38" fill="#f8fafc" font-weight="700" text-anchor="start">3.37 MB</text>
 <text x="592" y="332" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">self-built cprime</text>
-<text x="592" y="356" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">from src/pm.c</text>
+<text x="592" y="356" font-size="20" fill="#cbd5e1" font-weight="500" text-anchor="start">from src/cprime.c</text>
 <rect x="30" y="390" width="840" height="176" rx="16" fill="#1e293b" stroke="#475569" stroke-width="2"/>
 <text x="52" y="422" font-size="20" fill="#94a3b8" font-weight="700" text-anchor="start">SELF-COMPILE SPEED (MEDIAN)</text>
 <rect x="300" y="449" width="420" height="20" rx="10" fill="#334155"/>
 <rect x="300" y="449" width="420" height="20" rx="10" fill="#38bdf8"/>
 <text x="52" y="467" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">self-built cprime</text>
-<text x="848" y="468" font-size="24" fill="#f8fafc" font-weight="700" text-anchor="end">2.126 s</text>
+<text x="848" y="468" font-size="24" fill="#f8fafc" font-weight="700" text-anchor="end">2.458 s</text>
 <rect x="300" y="492" width="420" height="20" rx="10" fill="#334155"/>
-<rect x="300" y="492" width="215" height="20" rx="10" fill="#2dd4bf"/>
+<rect x="300" y="492" width="194" height="20" rx="10" fill="#2dd4bf"/>
 <text x="52" y="510" font-size="20" fill="#f8fafc" font-weight="600" text-anchor="start">Clang-built cpc.exe</text>
-<text x="848" y="511" font-size="24" fill="#f8fafc" font-weight="700" text-anchor="end">1.093 s</text>
-<text x="52" y="552" font-size="22" fill="#5eead4" font-weight="600" text-anchor="start">Clang-built cpc.exe is 48.6% faster. Objects are byte-identical.</text>
+<text x="848" y="511" font-size="24" fill="#f8fafc" font-weight="700" text-anchor="end">1.139 s</text>
+<text x="52" y="552" font-size="22" fill="#5eead4" font-weight="600" text-anchor="start">Clang-built cpc.exe is 53.7% faster. Objects are byte-identical.</text>
 </svg>

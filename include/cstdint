@@ -1,6 +1,6 @@
 // cprime's shipped <cstdint> - written from scratch, no borrowed code.
-#ifndef PM_CSTDINT
-#define PM_CSTDINT
+#ifndef CPRIME_CSTDINT
+#define CPRIME_CSTDINT
 
 #ifdef __cplusplus
 namespace std {

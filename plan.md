@@ -83,7 +83,7 @@ Complete these in order:
 - [ ] Close the remaining C++17 census headroom: 576 compile rows and 664 link
   rows below the 2183-row CPrime set, grouped by root diagnostic and protected
   by the zero-loss floor.
-- [ ] Finish G7.1 by routing compilation through the fused `pm_stmt` pipeline,
+- [ ] Finish G7.1 by routing compilation through the fused `cprime_stmt` pipeline,
   then make the complete `-Gate pedantic` tier pass.
 - [ ] Add a replacement acceptance gate that builds and launches CL's output
   under cprime, compares behavior with the CPrime-built program, and records

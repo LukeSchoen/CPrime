@@ -6,8 +6,8 @@
 #include <iosfwd>
 #include <streambuf>
 
-#ifndef PM_IOS
-#define PM_IOS
+#ifndef CPRIME_IOS
+#define CPRIME_IOS
 
 namespace std {
 
@@ -81,38 +81,38 @@ class basic_ios : public ios_base {
 // initializer names an enumerator of a class in the same namespace is refused
 // by the shipped parser (`build/e4.cpp`), and the values are these objects' own
 // contract anyway.
-struct _pm_flag {
+struct _cprime_flag {
   int flag;        // the bit (see ios_base::fmtflags)
   int on;          // 0 clears the bit instead of setting it
   int field;       // the field the flag belongs to, 0 for a lone bit
 };
 
-static const _pm_flag boolalpha = { 0x0040, 1, 0 };
-static const _pm_flag noboolalpha = { 0x0040, 0, 0 };
-static const _pm_flag showbase = { 0x0008, 1, 0 };
-static const _pm_flag noshowbase = { 0x0008, 0, 0 };
-static const _pm_flag showpoint = { 0x0010, 1, 0 };
-static const _pm_flag noshowpoint = { 0x0010, 0, 0 };
-static const _pm_flag showpos = { 0x0020, 1, 0 };
-static const _pm_flag noshowpos = { 0x0020, 0, 0 };
-static const _pm_flag skipws = { 0x0001, 1, 0 };
-static const _pm_flag noskipws = { 0x0001, 0, 0 };
-static const _pm_flag uppercase = { 0x0004, 1, 0 };
-static const _pm_flag nouppercase = { 0x0004, 0, 0 };
-static const _pm_flag unitbuf = { 0x0002, 1, 0 };
-static const _pm_flag nounitbuf = { 0x0002, 0, 0 };
-static const _pm_flag internal = { 0x0200, 1, 0x0380 };   // adjustfield
-static const _pm_flag left = { 0x0080, 1, 0x0380 };
-static const _pm_flag right = { 0x0100, 1, 0x0380 };
-static const _pm_flag dec = { 0x0400, 1, 0x1C00 };        // basefield
-static const _pm_flag hex = { 0x0800, 1, 0x1C00 };
-static const _pm_flag oct = { 0x1000, 1, 0x1C00 };
-static const _pm_flag fixed = { 0x2000, 1, 0x6000 };      // floatfield
-static const _pm_flag scientific = { 0x4000, 1, 0x6000 };
+static const _cprime_flag boolalpha = { 0x0040, 1, 0 };
+static const _cprime_flag noboolalpha = { 0x0040, 0, 0 };
+static const _cprime_flag showbase = { 0x0008, 1, 0 };
+static const _cprime_flag noshowbase = { 0x0008, 0, 0 };
+static const _cprime_flag showpoint = { 0x0010, 1, 0 };
+static const _cprime_flag noshowpoint = { 0x0010, 0, 0 };
+static const _cprime_flag showpos = { 0x0020, 1, 0 };
+static const _cprime_flag noshowpos = { 0x0020, 0, 0 };
+static const _cprime_flag skipws = { 0x0001, 1, 0 };
+static const _cprime_flag noskipws = { 0x0001, 0, 0 };
+static const _cprime_flag uppercase = { 0x0004, 1, 0 };
+static const _cprime_flag nouppercase = { 0x0004, 0, 0 };
+static const _cprime_flag unitbuf = { 0x0002, 1, 0 };
+static const _cprime_flag nounitbuf = { 0x0002, 0, 0 };
+static const _cprime_flag internal = { 0x0200, 1, 0x0380 };   // adjustfield
+static const _cprime_flag left = { 0x0080, 1, 0x0380 };
+static const _cprime_flag right = { 0x0100, 1, 0x0380 };
+static const _cprime_flag dec = { 0x0400, 1, 0x1C00 };        // basefield
+static const _cprime_flag hex = { 0x0800, 1, 0x1C00 };
+static const _cprime_flag oct = { 0x1000, 1, 0x1C00 };
+static const _cprime_flag fixed = { 0x2000, 1, 0x6000 };      // floatfield
+static const _cprime_flag scientific = { 0x4000, 1, 0x6000 };
 
 // `setw`/`setfill`/`setprecision`/`setbase` carry a value; `<iomanip>` names
 // them, and the stream applies them through the same `<<` overloads.
-struct _pm_value {
+struct _cprime_value {
   int kind;        // 0 width, 1 fill, 2 precision, 3 base
   long long ival;
   int cval;

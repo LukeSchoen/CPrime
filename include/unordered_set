@@ -32,21 +32,21 @@ class unordered_set {
   };
 
  public:
-  class pm_iterator {
+  class cprime_iterator {
    public:
-    pm_iterator() : n_(0) {}
-    explicit pm_iterator(node* n) : n_(n) {}
+    cprime_iterator() : n_(0) {}
+    explicit cprime_iterator(node* n) : n_(n) {}
     Key& operator*() const { return n_->key; }
     Key* operator->() const { return &n_->key; }
-    pm_iterator& operator++() { n_ = n_->succ; return *this; }
-    bool operator==(const pm_iterator& o) const { return n_ == o.n_; }
-    bool operator!=(const pm_iterator& o) const { return n_ != o.n_; }
+    cprime_iterator& operator++() { n_ = n_->succ; return *this; }
+    bool operator==(const cprime_iterator& o) const { return n_ == o.n_; }
+    bool operator!=(const cprime_iterator& o) const { return n_ != o.n_; }
     node* ptr() const { return n_; }
    private:
     node* n_;
   };
-  typedef pm_iterator iterator;
-  typedef pm_iterator const_iterator;
+  typedef cprime_iterator iterator;
+  typedef cprime_iterator const_iterator;
 
   unordered_set()
       : buckets_(0), nbuckets_(0), size_(0), head_(0), tail_(0) {

@@ -17,8 +17,8 @@
 #include <string>
 #include <locale>
 
-#ifndef PM_SSTREAM
-#define PM_SSTREAM
+#ifndef CPRIME_SSTREAM
+#define CPRIME_SSTREAM
 
 namespace std {
 

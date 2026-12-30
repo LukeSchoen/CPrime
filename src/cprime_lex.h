@@ -11,13 +11,13 @@
 //
 //   - Splices are handled while scanning rather than by rewriting the file
 //     first.  A token whose spelling a splice crossed is rebuilt once, into the
-//     arena, and marked PM_TOK_SPLICED; a token that no splice touched stays a
+//     arena, and marked CPRIME_TOK_SPLICED; a token that no splice touched stays a
 //     slice of the source and costs nothing.
 //   - A header-name is not part of the token stream.  Only the preprocessor can
 //     ask for one, at the point where it has just seen #include, so the scanner
 //     for it is a function the preprocessor calls rather than a lexer mode.
 
-struct PmLexError {
+struct CprimeLexError {
   int  set;
   cstr code;
   u32  line;
@@ -34,31 +34,31 @@ struct PmLexError {
 // of prose.  The nodes are linked anyway (`PpTok.next`), so a chain of blocks
 // costs nothing the one array did not already cost - it just stops the
 // commitment at what was used instead of what the worst case would need.
-enum { PM_LEX_BLOCK_SLOTS = 4096 };
+enum { CPRIME_LEX_BLOCK_SLOTS = 4096 };
 
-struct PmLexBlk {
-  PmLexBlk* next;
+struct CprimeLexBlk {
+  CprimeLexBlk* next;
   u64       used;      // slots filled in this block
 };
 
-struct PmLexSink {
+struct CprimeLexSink {
   u64        stride;       // bytes between slots
   u8*        slots;        // the block being filled
   u64        cap;          // slots in it
   u64        used;         // slots filled in it
-  PmTok*     wr;           // the next slot: the fast path writes through this,
+  CprimeTok*     wr;           // the next slot: the fast path writes through this,
                            // so a token is one load and the stores, not a call
                            // with eight arguments
   int        chained;      // 0: one flat array; 1: take a block when full
   u64        block_slots;
-  PmArena*   arena;
-  PmLexBlk*  head;
-  PmLexBlk*  tail;
+  CprimeArena*   arena;
+  CprimeLexBlk*  head;
+  CprimeLexBlk*  tail;
   int        failed;
 };
 
-static void pm_lex_flat(PmLexSink* k, PmTok* out, u64 cap, u64 stride) {
-  k->stride = stride ? stride : sizeof(PmTok);
+static void cprime_lex_flat(CprimeLexSink* k, CprimeTok* out, u64 cap, u64 stride) {
+  k->stride = stride ? stride : sizeof(CprimeTok);
   k->slots = (u8*)out;
   k->cap = cap;
   k->used = 0;
@@ -71,52 +71,52 @@ static void pm_lex_flat(PmLexSink* k, PmTok* out, u64 cap, u64 stride) {
   k->failed = 0;
 }
 
-static int pm_lex_block(PmLexSink* k) {
-  u64 bytes = sizeof(PmLexBlk) + k->block_slots * k->stride;
-  u8* mem = (u8*)pm_alloc(k->arena, bytes, 8);
+static int cprime_lex_block(CprimeLexSink* k) {
+  u64 bytes = sizeof(CprimeLexBlk) + k->block_slots * k->stride;
+  u8* mem = (u8*)cprime_alloc(k->arena, bytes, 8);
   if (!mem) return 0;
-  PmLexBlk* b = (PmLexBlk*)mem;
+  CprimeLexBlk* b = (CprimeLexBlk*)mem;
   b->next = 0;
   b->used = 0;
   if (k->tail) k->tail->next = b; else k->head = b;
   k->tail = b;
-  k->slots = mem + sizeof(PmLexBlk);
+  k->slots = mem + sizeof(CprimeLexBlk);
   k->cap = k->block_slots;
   k->used = 0;
-  k->wr = (PmTok*)k->slots;
+  k->wr = (CprimeTok*)k->slots;
   return 1;
 }
 
-static int pm_lex_chained(PmLexSink* k, PmArena* arena, u64 stride, u64 slots) {
-  k->stride = stride ? stride : sizeof(PmTok);
+static int cprime_lex_chained(CprimeLexSink* k, CprimeArena* arena, u64 stride, u64 slots) {
+  k->stride = stride ? stride : sizeof(CprimeTok);
   k->slots = 0;
   k->cap = 0;
   k->used = 0;
   k->wr = 0;
   k->chained = 1;
-  k->block_slots = slots ? slots : PM_LEX_BLOCK_SLOTS;
+  k->block_slots = slots ? slots : CPRIME_LEX_BLOCK_SLOTS;
   k->arena = arena;
   k->head = 0;
   k->tail = 0;
   k->failed = 0;
-  return pm_lex_block(k);
+  return cprime_lex_block(k);
 }
 
-// The one call a token makes is avoided: `pm_lex_emit` takes the fast path
+// The one call a token makes is avoided: `cprime_lex_emit` takes the fast path
 // (a bounds test and an index) in place and only a full block reaches this.
 // The block being left is frozen here, so the per-token path never has to write
 // through `tail`; the last block is frozen by the caller when the lex ends.
-static int pm_lex_grow(PmLexSink* k) {
+static int cprime_lex_grow(CprimeLexSink* k) {
   if (!k->chained) return 0;
   if (k->tail) k->tail->used = k->used;
-  return pm_lex_block(k);
+  return cprime_lex_block(k);
 }
 
-static void pm_lex_finish(PmLexSink* k) {
+static void cprime_lex_finish(CprimeLexSink* k) {
   if (k->tail) k->tail->used = k->used;
 }
 
-struct PmLexer {
+struct CprimeLexer {
   const char* s;
   u64         n;
   u64         i;
@@ -128,8 +128,8 @@ struct PmLexer {
                           // comment and token in the unit.
   int         bol;        // the next token begins a logical line
   u64         last_end;   // the byte just past the previous token
-  PmArena*    arena;
-  PmLexSink*  sink;       // where a token goes: a flat array, or the chained
+  CprimeArena*    arena;
+  CprimeLexSink*  sink;       // where a token goes: a flat array, or the chained
                           // node blocks the preprocessor links into its list
   u64         count;
   int         overflow;
@@ -137,11 +137,11 @@ struct PmLexer {
                           // token, so its spelling is not the bytes as written
   int         asm_mode;   // GAS `#` comments, except on directive lines
   int         asm_directive_line;
-  PmLexError* err;
+  CprimeLexError* err;
 };
 
-static void pm_lex_init(PmLexer* L, const char* s, u64 n, PmLexSink* sink,
-                        PmArena* arena, PmLexError* err) {
+static void cprime_lex_init(CprimeLexer* L, const char* s, u64 n, CprimeLexSink* sink,
+                        CprimeArena* arena, CprimeLexError* err) {
   L->s = s;
   L->n = n;
   L->i = 0;
@@ -170,7 +170,7 @@ static void pm_lex_init(PmLexer* L, const char* s, u64 n, PmLexSink* sink,
   err->msg = "";
 }
 
-static void pm_lex_fail(PmLexer* L, cstr code, cstr msg, u32 line, u32 col) {
+static void cprime_lex_fail(CprimeLexer* L, cstr code, cstr msg, u32 line, u32 col) {
   if (L->err->set) return;
   L->err->set = 1;
   L->err->code = code;
@@ -179,7 +179,7 @@ static void pm_lex_fail(PmLexer* L, cstr code, cstr msg, u32 line, u32 col) {
   L->err->col = col;
 }
 
-static void pm_lex_adv_slow(PmLexer* L) {
+static void cprime_lex_adv_slow(CprimeLexer* L) {
   char c = L->s[L->i++];
   if (c == '\r') {
     if (L->i < L->n && L->s[L->i] == '\n') L->i++;
@@ -199,53 +199,53 @@ static void pm_lex_adv_slow(PmLexer* L) {
 // a call, a prologue and an epilogue per character of every literal, comment and
 // punctuator is what the shipped compiler pays for a helper this small (it does
 // not inline).  Only '\r' and '\n' reach the function.
-#define pm_lex_adv(L) \
+#define cprime_lex_adv(L) \
   ((void)(((L)->i < (L)->n && (L)->s[(L)->i] != '\r' \
            && (L)->s[(L)->i] != '\n') \
-          ? (void)((L)->i++) : pm_lex_adv_slow(L)))
+          ? (void)((L)->i++) : cprime_lex_adv_slow(L)))
 
 // Translation phase 2.  A backslash-newline is deleted before the line is
 // tokenised, so it is invisible to every scan below; only the end-of-line rule
 // for `bol` needs the line to survive, and that is what the saved flag is for.
 // A backslash is rare, so the test is an expression and the work is a function.
-static void pm_lex_splice_slow(PmLexer* L) {
+static void cprime_lex_splice_slow(CprimeLexer* L) {
   while (L->i + 1 < L->n && L->s[L->i] == '\\'
          && (L->s[L->i + 1] == '\n' || L->s[L->i + 1] == '\r')) {
     L->spliced = 1;
     int bol = L->bol;
-    pm_lex_adv(L);
-    pm_lex_adv(L);
+    cprime_lex_adv(L);
+    cprime_lex_adv(L);
     L->bol = bol;
   }
 }
 
-#define pm_lex_splice(L) \
+#define cprime_lex_splice(L) \
   ((void)(((L)->i + 1 < (L)->n && (L)->s[(L)->i] == '\\' \
            && ((L)->s[(L)->i + 1] == '\n' || (L)->s[(L)->i + 1] == '\r')) \
-          ? (pm_lex_splice_slow(L), 0) : 0))
+          ? (cprime_lex_splice_slow(L), 0) : 0))
 
-static char pm_lex_cur(PmLexer* L) {
+static char cprime_lex_cur(CprimeLexer* L) {
   // A backslash is the only reason to look for a splice, and it is rare: asking
   // first keeps a call out of the scan of every ordinary character.
-  if (L->i < L->n && L->s[L->i] == '\\') pm_lex_splice(L);
+  if (L->i < L->n && L->s[L->i] == '\\') cprime_lex_splice(L);
   return L->i < L->n ? L->s[L->i] : 0;
 }
 
-static void pm_lex_take(PmLexer* L) {
-  if (L->i < L->n && L->s[L->i] == '\\') pm_lex_splice(L);
-  if (L->i < L->n) pm_lex_adv(L);
+static void cprime_lex_take(CprimeLexer* L) {
+  if (L->i < L->n && L->s[L->i] == '\\') cprime_lex_splice(L);
+  if (L->i < L->n) cprime_lex_adv(L);
 }
 
 // The byte after the current one, with splices skipped on both sides and the
 // position restored: looking ahead must not consume.
-static char pm_lex_peek_next(PmLexer* L) {
+static char cprime_lex_peek_next(CprimeLexer* L) {
   u64 i = L->i;
   u32 line = L->line;
   u64 line_start = L->line_start;
   int bol = L->bol;
-  if (L->i < L->n && L->s[L->i] == '\\') pm_lex_splice(L);
-  if (L->i < L->n) pm_lex_adv(L);
-  if (L->i < L->n && L->s[L->i] == '\\') pm_lex_splice(L);
+  if (L->i < L->n && L->s[L->i] == '\\') cprime_lex_splice(L);
+  if (L->i < L->n) cprime_lex_adv(L);
+  if (L->i < L->n && L->s[L->i] == '\\') cprime_lex_splice(L);
   char c = L->i < L->n ? L->s[L->i] : 0;
   L->i = i;
   L->line = line;
@@ -258,20 +258,20 @@ static char pm_lex_peek_next(PmLexer* L) {
 // number, so they are expressions, not calls.  Every call site passes a char
 // expression with no side effect (a local, or a byte of the input), so
 // evaluating the argument more than once is free.
-#define pm_lex_digit(c) ((c) >= '0' && (c) <= '9')
-#define pm_lex_ident_start(c) \
+#define cprime_lex_digit(c) ((c) >= '0' && (c) <= '9')
+#define cprime_lex_ident_start(c) \
   (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z') \
    || (c) == '_' || (c) == '$')
-#define pm_lex_ident_body(c) (pm_lex_ident_start(c) || pm_lex_digit(c))
+#define cprime_lex_ident_body(c) (cprime_lex_ident_start(c) || cprime_lex_digit(c))
 
-static int pm_slice_has_splice(const char* s, u64 n) {
+static int cprime_slice_has_splice(const char* s, u64 n) {
   for (u64 i = 0; i + 1 < n; i++) {
     if (s[i] == '\\' && (s[i + 1] == '\n' || s[i + 1] == '\r')) return 1;
   }
   return 0;
 }
 
-static void pm_lex_emit_slow(PmLexer* L, u32 kind, u32 id, u64 start, u64 len,
+static void cprime_lex_emit_slow(CprimeLexer* L, u32 kind, u32 id, u64 start, u64 len,
                              u32 line, u32 col, u32 flags) {
   const char* text = L->s + start;
 
@@ -282,7 +282,7 @@ static void pm_lex_emit_slow(PmLexer* L, u32 kind, u32 id, u64 start, u64 len,
   // because the scanners stop there.
   if (L->spliced) {
     L->spliced = 0;
-    char* copy = (char*)pm_alloc(L->arena, len + 1, 1);
+    char* copy = (char*)cprime_alloc(L->arena, len + 1, 1);
     if (copy) {
       u64 k = 0;
       for (u64 j = 0; j < len; j++) {
@@ -297,15 +297,15 @@ static void pm_lex_emit_slow(PmLexer* L, u32 kind, u32 id, u64 start, u64 len,
       copy[k] = 0;
       text = copy;
       len = k;
-      flags |= PM_TOK_SPLICED;
+      flags |= CPRIME_TOK_SPLICED;
     }
   }
 
-  PmLexSink* k = L->sink;
-  if (k->used >= k->cap && !pm_lex_grow(k)) { L->overflow = 1; return; }
-  PmTok* t = k->wr;
+  CprimeLexSink* k = L->sink;
+  if (k->used >= k->cap && !cprime_lex_grow(k)) { L->overflow = 1; return; }
+  CprimeTok* t = k->wr;
   k->used++;
-  k->wr = (PmTok*)((u8*)t + k->stride);
+  k->wr = (CprimeTok*)((u8*)t + k->stride);
   L->count++;
   t->text = text;
   t->len = (u32)len;
@@ -327,13 +327,13 @@ static void pm_lex_emit_slow(PmLexer* L, u32 kind, u32 id, u64 start, u64 len,
 // a failed sink still takes the function.  The parameters are named to avoid the
 // fields they write - a parameter named `id` would rewrite the `.id` it writes.
 //
-// The sink itself is a local (`pm_lex_sink_`) rather than `(L)->sink`: the
+// The sink itself is a local (`cprime_lex_sink_`) rather than `(L)->sink`: the
 // shipped compiler does not keep a loaded pointer across a macro's statements,
 // so every `(L)->sink->field` was two loads.  A local makes it one, and the
 // emit path is the one piece of the lexer that runs for every token there is.
-#define pm_lex_emit(L, k, i2, st, ln, li, co, fl) do { \
-    if (!(L)->spliced && pm_lex_sink_->used < pm_lex_sink_->cap) { \
-      PmTok* wr_ = pm_lex_sink_->wr; \
+#define cprime_lex_emit(L, k, i2, st, ln, li, co, fl) do { \
+    if (!(L)->spliced && cprime_lex_sink_->used < cprime_lex_sink_->cap) { \
+      CprimeTok* wr_ = cprime_lex_sink_->wr; \
       wr_->text = (L)->s + (st); \
       wr_->len = (u32)(ln); \
       wr_->kind = (k); \
@@ -342,12 +342,12 @@ static void pm_lex_emit_slow(PmLexer* L, u32 kind, u32 id, u64 start, u64 len,
       wr_->line = (li); \
       wr_->col = (u16)(co); \
       wr_->file = 0; \
-      pm_lex_sink_->used++; \
+      cprime_lex_sink_->used++; \
       (L)->count++; \
-      pm_lex_sink_->wr = (PmTok*)((u8*)wr_ + pm_lex_sink_->stride); \
+      cprime_lex_sink_->wr = (CprimeTok*)((u8*)wr_ + cprime_lex_sink_->stride); \
       (L)->last_end = (L)->i; \
     } else { \
-      pm_lex_emit_slow((L), (k), (i2), (st), (ln), (li), (co), (fl)); \
+      cprime_lex_emit_slow((L), (k), (i2), (st), (ln), (li), (co), (fl)); \
     } \
   } while (0)
 
@@ -355,7 +355,7 @@ static void pm_lex_emit_slow(PmLexer* L, u32 kind, u32 id, u64 start, u64 len,
 
 // A literal may carry an encoding prefix (L, u, U, u8), a raw marker (R), or
 // both.  *pre is the prefix length; *raw says how the closing quote is found.
-static int pm_lex_literal_at(const char* s, u64 i, u64 n, u64* pre, int* raw) {
+static int cprime_lex_literal_at(const char* s, u64 i, u64 n, u64* pre, int* raw) {
   u64 j = i;
   *raw = 0;
   if (j < n && (s[j] == 'L' || s[j] == 'u' || s[j] == 'U')) {
@@ -373,7 +373,7 @@ static int pm_lex_literal_at(const char* s, u64 i, u64 n, u64* pre, int* raw) {
 // are the bytes as written, from after the opening delimiter to the matching
 // close.  Returns the offset just past the closing quote, or 0 if there is none
 // - an unterminated raw string is a diagnostic, not a token that runs to EOF.
-static u64 pm_lex_raw_end(PmLexer* L, u64 after_quote) {
+static u64 cprime_lex_raw_end(CprimeLexer* L, u64 after_quote) {
   u64 d0 = after_quote;
   u64 d1 = d0;
   while (d1 < L->n && L->s[d1] != '(' && L->s[d1] != '"') d1++;
@@ -382,7 +382,7 @@ static u64 pm_lex_raw_end(PmLexer* L, u64 after_quote) {
   u64 k = d1 + 1;
   while (k < L->n) {
     if (L->s[k] == ')' && k + 1 + dlen < L->n
-        && pm_eq_n(L->s + k + 1, L->s + d0, dlen)
+        && cprime_eq_n(L->s + k + 1, L->s + d0, dlen)
         && L->s[k + 1 + dlen] == '"') {
       return k + 1 + dlen + 1;
     }
@@ -393,55 +393,55 @@ static u64 pm_lex_raw_end(PmLexer* L, u64 after_quote) {
 
 // A user-defined suffix (P0611R1's token shape): an identifier immediately
 // after the literal, with no intervening space.
-static void pm_lex_take_suffix(PmLexer* L, u32* flags) {
-  char c = pm_lex_cur(L);
-  if (!pm_lex_ident_start(c)) return;
-  *flags |= PM_TOK_SUFFIX;
-  while (pm_lex_ident_body(c)) { pm_lex_take(L); c = pm_lex_cur(L); }
+static void cprime_lex_take_suffix(CprimeLexer* L, u32* flags) {
+  char c = cprime_lex_cur(L);
+  if (!cprime_lex_ident_start(c)) return;
+  *flags |= CPRIME_TOK_SUFFIX;
+  while (cprime_lex_ident_body(c)) { cprime_lex_take(L); c = cprime_lex_cur(L); }
 }
 
-static void pm_lex_literal(PmLexer* L, u64 start, u32 line, u32 col,
+static void cprime_lex_literal(CprimeLexer* L, u64 start, u32 line, u32 col,
                            u32 in_flags) {
-  PmLexSink* pm_lex_sink_ = L->sink;
+  CprimeLexSink* cprime_lex_sink_ = L->sink;
   u64 pre = 0;
   int raw = 0;
-  pm_lex_literal_at(L->s, L->i, L->n, &pre, &raw);
-  u32 flags = in_flags | (pre ? PM_TOK_PREFIX : 0);
+  cprime_lex_literal_at(L->s, L->i, L->n, &pre, &raw);
+  u32 flags = in_flags | (pre ? CPRIME_TOK_PREFIX : 0);
   char quote = L->s[L->i + pre];
 
   if (raw) {
-    flags |= PM_TOK_RAW;
-    for (u64 k = 0; k < pre + 1; k++) pm_lex_adv(L);   // prefix and opening quote
-    u64 end = pm_lex_raw_end(L, L->i);
+    flags |= CPRIME_TOK_RAW;
+    for (u64 k = 0; k < pre + 1; k++) cprime_lex_adv(L);   // prefix and opening quote
+    u64 end = cprime_lex_raw_end(L, L->i);
     if (!end) {
-      pm_lex_fail(L, "PM0005", "unterminated raw string literal", line, col);
+      cprime_lex_fail(L, "CPRIME0005", "unterminated raw string literal", line, col);
       return;
     }
-    while (L->i < end) pm_lex_adv(L);
-    pm_lex_take_suffix(L, &flags);
-    pm_lex_emit(L, PM_TK_STRING, 0, start, L->i - start, line, col, flags);
+    while (L->i < end) cprime_lex_adv(L);
+    cprime_lex_take_suffix(L, &flags);
+    cprime_lex_emit(L, CPRIME_TK_STRING, 0, start, L->i - start, line, col, flags);
     return;
   }
 
-  for (u64 k = 0; k < pre; k++) pm_lex_adv(L);
-  pm_lex_adv(L);   // the opening quote
+  for (u64 k = 0; k < pre; k++) cprime_lex_adv(L);
+  cprime_lex_adv(L);   // the opening quote
   int closed = 0;
   for (;;) {
-    char c = pm_lex_cur(L);
+    char c = cprime_lex_cur(L);
     if (!c) break;
-    if (c == quote) { pm_lex_take(L); closed = 1; break; }
+    if (c == quote) { cprime_lex_take(L); closed = 1; break; }
     if (c == '\n' || c == '\r') break;
-    if (c == '\\') { pm_lex_take(L); pm_lex_take(L); continue; }
-    pm_lex_take(L);
+    if (c == '\\') { cprime_lex_take(L); cprime_lex_take(L); continue; }
+    cprime_lex_take(L);
   }
   if (!closed) {
-    pm_lex_fail(L, "PM0006", quote == '"'
+    cprime_lex_fail(L, "CPRIME0006", quote == '"'
                  ? "unterminated string literal" : "unterminated character literal",
                  line, col);
     return;
   }
-  pm_lex_take_suffix(L, &flags);
-  pm_lex_emit(L, quote == '"' ? PM_TK_STRING : PM_TK_CHAR, 0,
+  cprime_lex_take_suffix(L, &flags);
+  cprime_lex_emit(L, quote == '"' ? CPRIME_TK_STRING : CPRIME_TK_CHAR, 0,
               start, L->i - start, line, col, flags);
 }
 
@@ -450,7 +450,7 @@ static void pm_lex_literal(PmLexer* L, u64 start, u32 line, u32 col,
 // Header-names exist only where the preprocessor asks for one, so this is a
 // function the preprocessor calls, not a lexer mode: if the text at `i` is a
 // quoted or angled header-name, it returns its length, else 0.
-static u32 pm_scan_header_name(const char* s, u64 n, u64 i) {
+static u32 cprime_scan_header_name(const char* s, u64 n, u64 i) {
   if (i >= n) return 0;
   char open = s[i];
   char close = open == '"' ? '"' : (open == '<' ? '>' : 0);
@@ -467,7 +467,7 @@ static u32 pm_scan_header_name(const char* s, u64 n, u64 i) {
 // preprocessing directive.  Keep `#`/`##` available on directive lines (for
 // stringification and paste), and skip every other `#...` run before C token
 // rules can reject an apostrophe or quote inside an assembly comment.
-static int pm_lex_asm_hash(PmLexer* L) {
+static int cprime_lex_asm_hash(CprimeLexer* L) {
   if (L->asm_directive_line) return 1;
   u64 skip = L->i + 1;
   if (!L->bol) {
@@ -488,8 +488,8 @@ static int pm_lex_asm_hash(PmLexer* L) {
     "elif", "else", "endif", "line", "pragma", "error", "warning"
   };
   for (u32 i = 0; i < sizeof(directives) / sizeof(directives[0]); i++) {
-    u64 dl = pm_len(directives[i]);
-    if (dl == len && pm_eq_n(L->s + start, directives[i], dl)) {
+    u64 dl = cprime_len(directives[i]);
+    if (dl == len && cprime_eq_n(L->s + start, directives[i], dl)) {
       L->asm_directive_line = 1;
       return 1;
     }
@@ -500,14 +500,14 @@ static int pm_lex_asm_hash(PmLexer* L) {
 }
 
 // Whitespace, comments and splices.  Returns 0 at end of input.
-static int pm_lex_skip(PmLexer* L) {
+static int cprime_lex_skip(CprimeLexer* L) {
   for (;;) {
-    pm_lex_splice(L);
+    cprime_lex_splice(L);
     if (L->i >= L->n) return 0;
     char c = L->s[L->i];
 
     if (L->asm_mode && c == '#') {
-      if (!pm_lex_asm_hash(L)) continue;
+      if (!cprime_lex_asm_hash(L)) continue;
       return 1;
     }
     if (c == ' ' || c == '\t' || c == '\v' || c == '\f') {
@@ -521,13 +521,13 @@ static int pm_lex_skip(PmLexer* L) {
       continue;
     }
     if (c == '\r' || c == '\n') {
-      pm_lex_adv(L);
+      cprime_lex_adv(L);
       continue;
     }
 
     if (c == '/' && L->i + 1 < L->n && L->s[L->i + 1] == '/') {
-      pm_lex_adv(L);
-      pm_lex_adv(L);
+      cprime_lex_adv(L);
+      cprime_lex_adv(L);
       for (;;) {
         // A run of ordinary characters is taken whole: a comment is the one
         // place the lexer crosses many bytes that are not a token, and a step
@@ -542,9 +542,9 @@ static int pm_lex_skip(PmLexer* L) {
         L->i = i;
         if (L->i >= L->n) break;
         char d = L->s[L->i];
-        if (d == '\\') { pm_lex_splice(L); if (L->i >= L->n) break; d = L->s[L->i]; }
+        if (d == '\\') { cprime_lex_splice(L); if (L->i >= L->n) break; d = L->s[L->i]; }
         if (d == '\n' || d == '\r') break;
-        pm_lex_adv(L);
+        cprime_lex_adv(L);
       }
       continue;
     }
@@ -552,8 +552,8 @@ static int pm_lex_skip(PmLexer* L) {
     if (c == '/' && L->i + 1 < L->n && L->s[L->i + 1] == '*') {
       u32 line = L->line;
       u64 at = L->i;
-      pm_lex_adv(L);
-      pm_lex_adv(L);
+      cprime_lex_adv(L);
+      cprime_lex_adv(L);
       int closed = 0;
       for (;;) {
         // The same batching as the line comment: take the run of ordinary
@@ -565,19 +565,19 @@ static int pm_lex_skip(PmLexer* L) {
           i++;
         }
         L->i = i;
-        pm_lex_splice(L);
+        cprime_lex_splice(L);
         if (L->i >= L->n) break;
         char d = L->s[L->i];
         if (d == '*') {
-          pm_lex_adv(L);
-          pm_lex_splice(L);
-          if (L->i < L->n && L->s[L->i] == '/') { pm_lex_adv(L); closed = 1; break; }
+          cprime_lex_adv(L);
+          cprime_lex_splice(L);
+          if (L->i < L->n && L->s[L->i] == '/') { cprime_lex_adv(L); closed = 1; break; }
           continue;
         }
-        pm_lex_adv(L);
+        cprime_lex_adv(L);
       }
       if (!closed) {
-        pm_lex_fail(L, "PM0007", "unterminated comment", line,
+        cprime_lex_fail(L, "CPRIME0007", "unterminated comment", line,
                     (u32)(at - L->line_start + 1));
       }
       continue;
@@ -589,20 +589,20 @@ static int pm_lex_skip(PmLexer* L) {
 
 // The main scan.  Returns the token count; the last token is always END, so the
 // loop that consumes the stream never needs a bounds check of its own.
-static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
-                  PmLexError* err, int asm_mode) {
-  PmLexer L;
-  pm_lex_init(&L, s, n, sink, arena, err);
+static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* arena,
+                  CprimeLexError* err, int asm_mode) {
+  CprimeLexer L;
+  cprime_lex_init(&L, s, n, sink, arena, err);
   L.asm_mode = asm_mode;
-  PmLexSink* pm_lex_sink_ = sink;
+  CprimeLexSink* cprime_lex_sink_ = sink;
   // The keyword and punctuator tables are indexed once per process; asking for
   // that once here keeps a flag test out of the per-token path.
-  pm_kw_index();
-  pm_punct_index();
+  cprime_kw_index();
+  cprime_punct_index();
 
   for (;;) {
     // The skip, in place.  Blanks and line ends are what stands between tokens
-    // in real code, and `pm_lex_skip` was a call per token (G7.1: 73 per-mille
+    // in real code, and `cprime_lex_skip` was a call per token (G7.1: 73 per-mille
     // of the flat unit); only a comment (a '/') or a splice (a '\') needs the
     // function, because those need the splice rule and the line counter.
     {
@@ -629,13 +629,13 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
     if (L.i >= L.n) break;
     {
       char d0 = L.s[L.i];
-      if (d0 == '#' && L.asm_mode && !pm_lex_asm_hash(&L)) continue;
+      if (d0 == '#' && L.asm_mode && !cprime_lex_asm_hash(&L)) continue;
       if (d0 == '/' || d0 == '\\') {
         // The function takes splices, comments and whatever whitespace follows
         // them.  If it stops on a '/' that is a division operator it has
         // consumed nothing, so control falls through to the scan below rather
         // than looping back to this test.
-        if (!pm_lex_skip(&L)) break;
+        if (!cprime_lex_skip(&L)) break;
         if (L.i >= L.n) break;
       }
     }
@@ -644,11 +644,11 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
     u32 line = L.line;
     u32 col = (u32)(start - L.line_start + 1);
     char c = L.s[L.i];
-    u32 flags = L.bol ? PM_TOK_BOL : 0;
+    u32 flags = L.bol ? CPRIME_TOK_BOL : 0;
     // Whitespace and comments are replaced by a space, so a token that a gap
     // preceded remembers it: the preprocessed output and # stringizing both
     // need to know whether the source had a space here.
-    if (start != L.last_end) flags |= PM_TOK_SPACE;
+    if (start != L.last_end) flags |= CPRIME_TOK_SPACE;
     L.bol = 0;
 
     u64 pre = 0;
@@ -657,13 +657,13 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
     // prefixes, so the call is made for those and not for every token in the
     // file.
     if ((c == '"' || c == '\'' || c == 'L' || c == 'u' || c == 'U' || c == 'R')
-        && pm_lex_literal_at(L.s, L.i, L.n, &pre, &raw)) {
-      pm_lex_literal(&L, start, line, col, flags);
+        && cprime_lex_literal_at(L.s, L.i, L.n, &pre, &raw)) {
+      cprime_lex_literal(&L, start, line, col, flags);
       if (L.err->set) break;
       continue;
     }
 
-    if (pm_lex_ident_start(c)) {
+    if (cprime_lex_ident_start(c)) {
       // The identifier's body, scanned in place: the predicate is spelled out
       // and the cursor moves directly, so the common token costs one pass and
       // no calls.  A backslash is the only case that needs one, because a
@@ -678,36 +678,36 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
         }
         L.i = i;
         if (L.i < L.n && L.s[L.i] == '\\') {
-          pm_lex_splice(&L);
-          if (L.i < L.n && pm_lex_ident_body(L.s[L.i])) continue;
+          cprime_lex_splice(&L);
+          if (L.i < L.n && cprime_lex_ident_body(L.s[L.i])) continue;
         }
         break;
       }
       // The keyword table is asked only about names that could be keywords: one
       // load of `kw_first` and one length test, both in place, replace a call to
-      // `pm_keyword_id` for every identifier whose first byte no keyword starts
+      // `cprime_keyword_id` for every identifier whose first byte no keyword starts
       // with (and every one-byte name, since the shortest keyword is two bytes).
       u32 id = 0;
       {
         u32 likey = (u32)(L.i - start);
         if (likey >= 2 && likey <= kw_maxlen && kw_first[(u8)L.s[start]])
-          id = pm_keyword_id(L.s + start, likey);
+          id = cprime_keyword_id(L.s + start, likey);
       }
       // An alternative token is a keyword to this table and a punctuator to
       // everything after it, so it is emitted as the punctuator it stands for.
       if (id) {
-        u32 alt = pm_alt_token_punct(id);
+        u32 alt = cprime_alt_token_punct(id);
         if (alt) {
-          pm_lex_emit(&L, PM_TK_PUNCT, alt, start, L.i - start, line, col, flags);
+          cprime_lex_emit(&L, CPRIME_TK_PUNCT, alt, start, L.i - start, line, col, flags);
           continue;
         }
       }
-      pm_lex_emit(&L, id ? PM_TK_KEYWORD : PM_TK_IDENT, id, start,
+      cprime_lex_emit(&L, id ? CPRIME_TK_KEYWORD : CPRIME_TK_IDENT, id, start,
                   L.i - start, line, col, flags);
       continue;
     }
 
-    if (pm_lex_digit(c) || (c == '.' && L.i + 1 < L.n && pm_lex_digit(L.s[L.i + 1]))) {
+    if (cprime_lex_digit(c) || (c == '.' && L.i + 1 < L.n && cprime_lex_digit(L.s[L.i + 1]))) {
       // A pp-number: digits, letters, '.', an exponent sign, and - since C++14 -
       // a digit separator.  The separator only joins the number when a digit or
       // a nondigit follows it, which is what keeps `1'000` one token and leaves
@@ -737,7 +737,7 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
         // real case) ends the pp-number: looping on it would spin forever.
         if (L.i + 1 < L.n && L.s[L.i] == '\\'
             && (L.s[L.i + 1] == '\n' || L.s[L.i + 1] == '\r')) {
-          pm_lex_splice(&L);
+          cprime_lex_splice(&L);
           continue;
         }
         char d = L.i < L.n ? L.s[L.i] : 0;
@@ -745,24 +745,24 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
         if ((d == '+' || d == '-') && L.i > start) {
           char prev = L.s[L.i - 1];
           if (prev == 'e' || prev == 'E' || prev == 'p' || prev == 'P') {
-            pm_lex_take(&L);
+            cprime_lex_take(&L);
             continue;
           }
         } else if (d == 39) {   // the digit separator, spelled by value
-          char next = pm_lex_peek_next(&L);
-          if (pm_lex_digit(next) || pm_lex_ident_body(next)) {
-            pm_lex_take(&L);
+          char next = cprime_lex_peek_next(&L);
+          if (cprime_lex_digit(next) || cprime_lex_ident_body(next)) {
+            cprime_lex_take(&L);
             continue;
           }
         }
         break;
       }
-      pm_lex_emit(&L, PM_TK_NUMBER, 0, start, L.i - start, line, col, flags);
+      cprime_lex_emit(&L, CPRIME_TK_NUMBER, 0, start, L.i - start, line, col, flags);
       continue;
     }
 
     // Maximal munch over the punctuator table, longest spelling first, asking
-    // only the rows that can start with this byte (pm_token.h's punct index).
+    // only the rows that can start with this byte (cprime_token.h's punct index).
     u32 matched = 0;
     u64 mlen = 0;
     {
@@ -774,7 +774,7 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
         // one-character row *is* the match: no bytes to compare at all.  That is
         // most punctuators in real code (`=`, `+`, `;`, `(`, ...), and the byte
         // compare it used to run was a function call per token - G7.1 put
-        // `pm_lex_emit` and this scan at the top of the flat unit's profile.
+        // `cprime_lex_emit` and this scan at the top of the flat unit's profile.
         if (len == 1) {
           matched = k_punct[r].id;
           mlen = 1;
@@ -793,19 +793,19 @@ static u64 pm_lex(const char* s, u64 n, PmLexSink* sink, PmArena* arena,
       // spelling byte for byte), so the cursor and the column move directly -
       // one step per character was a call per character.
       L.i += mlen;
-      pm_lex_emit(&L, PM_TK_PUNCT, matched, start, mlen, line, col, flags);
+      cprime_lex_emit(&L, CPRIME_TK_PUNCT, matched, start, mlen, line, col, flags);
       continue;
     }
 
-    pm_lex_adv(&L);
-    pm_lex_emit(&L, PM_TK_OTHER, 0, start, 1, line, col, flags);
+    cprime_lex_adv(&L);
+    cprime_lex_emit(&L, CPRIME_TK_OTHER, 0, start, 1, line, col, flags);
   }
 
-  pm_lex_emit(&L, PM_TK_END, 0, L.n, 0, L.line,
+  cprime_lex_emit(&L, CPRIME_TK_END, 0, L.n, 0, L.line,
               (u32)(L.n - L.line_start + 1), 0);
-  pm_lex_finish(L.sink);
+  cprime_lex_finish(L.sink);
   if (L.overflow) {
-    pm_lex_fail(&L, "PM0004", "token buffer exhausted", 1, 1);
+    cprime_lex_fail(&L, "CPRIME0004", "token buffer exhausted", 1, 1);
   }
   return L.count;
 }

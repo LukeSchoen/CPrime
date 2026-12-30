@@ -40,24 +40,24 @@ class set {
   typedef const value_type& const_reference;
   typedef size_t     size_type;
 
-  class pm_iterator {
+  class cprime_iterator {
    public:
-    pm_iterator() : n_(0), t_(0) {}
-    pm_iterator(node* n, const set* t) : n_(n), t_(t) {}
+    cprime_iterator() : n_(0), t_(0) {}
+    cprime_iterator(node* n, const set* t) : n_(n), t_(t) {}
     Key& operator*() const { return n_->value; }
     Key* operator->() const { return &n_->value; }
-    pm_iterator& operator++() { n_ = t_->succ(n_); return *this; }
-    pm_iterator operator++(int) { pm_iterator o(*this); n_ = t_->succ(n_); return o; }
-    pm_iterator& operator--() { n_ = n_ ? t_->pred(n_) : t_->last(); return *this; }
-    bool operator==(const pm_iterator& o) const { return n_ == o.n_; }
-    bool operator!=(const pm_iterator& o) const { return n_ != o.n_; }
+    cprime_iterator& operator++() { n_ = t_->succ(n_); return *this; }
+    cprime_iterator operator++(int) { cprime_iterator o(*this); n_ = t_->succ(n_); return o; }
+    cprime_iterator& operator--() { n_ = n_ ? t_->pred(n_) : t_->last(); return *this; }
+    bool operator==(const cprime_iterator& o) const { return n_ == o.n_; }
+    bool operator!=(const cprime_iterator& o) const { return n_ != o.n_; }
     node* ptr() const { return n_; }
    private:
     node* n_;
     const set* t_;
   };
-  typedef pm_iterator iterator;
-  typedef pm_iterator const_iterator;
+  typedef cprime_iterator iterator;
+  typedef cprime_iterator const_iterator;
 
   set() : root_(0), size_(0), rng_(2463534242u) {}
   set(const set& o) : root_(0), size_(0), rng_(o.rng_) { root_ = clone(o.root_, 0); size_ = o.size_; }
@@ -283,24 +283,24 @@ class multiset {
   typedef const value_type& const_reference;
   typedef size_t     size_type;
 
-  class pm_iterator {
+  class cprime_iterator {
    public:
-    pm_iterator() : n_(0), t_(0) {}
-    pm_iterator(node* n, const multiset* t) : n_(n), t_(t) {}
+    cprime_iterator() : n_(0), t_(0) {}
+    cprime_iterator(node* n, const multiset* t) : n_(n), t_(t) {}
     Key& operator*() const { return n_->value; }
     Key* operator->() const { return &n_->value; }
-    pm_iterator& operator++() { n_ = t_->succ(n_); return *this; }
-    pm_iterator operator++(int) { pm_iterator o(*this); n_ = t_->succ(n_); return o; }
-    pm_iterator& operator--() { n_ = n_ ? t_->pred(n_) : t_->last(); return *this; }
-    bool operator==(const pm_iterator& o) const { return n_ == o.n_; }
-    bool operator!=(const pm_iterator& o) const { return n_ != o.n_; }
+    cprime_iterator& operator++() { n_ = t_->succ(n_); return *this; }
+    cprime_iterator operator++(int) { cprime_iterator o(*this); n_ = t_->succ(n_); return o; }
+    cprime_iterator& operator--() { n_ = n_ ? t_->pred(n_) : t_->last(); return *this; }
+    bool operator==(const cprime_iterator& o) const { return n_ == o.n_; }
+    bool operator!=(const cprime_iterator& o) const { return n_ != o.n_; }
     node* ptr() const { return n_; }
    private:
     node* n_;
     const multiset* t_;
   };
-  typedef pm_iterator iterator;
-  typedef pm_iterator const_iterator;
+  typedef cprime_iterator iterator;
+  typedef cprime_iterator const_iterator;
 
   multiset() : root_(0), size_(0), rng_(2463534242u) {}
   multiset(const multiset& o) : root_(0), size_(0), rng_(o.rng_) {

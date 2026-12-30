@@ -1,5 +1,5 @@
 // A nested class's injected-class-name is its own type inside a member body.
-// `pm_find` used to skip the class's own name and expect the tag in enclosing
+// `cprime_find` used to skip the class's own name and expect the tag in enclosing
 // scope; that works for a top-level class, but not for `Outer::Unit`.
 extern "C" int printf(const char*, ...);
 

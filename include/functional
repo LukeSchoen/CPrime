@@ -229,17 +229,17 @@ R& invoke(R C::*member, P& object) {
   return (&*object)->*member;
 }
 
-// `pm_ret<R>`: invoke a stored callable, discarding a non-void result when the
+// `cprime_ret<R>`: invoke a stored callable, discarding a non-void result when the
 // signature returns void (`std::function<void()>` around a callable that
 // returns a value).
 template <class R>
-struct pm_ret {
+struct cprime_ret {
   template <class F, class... A>
   static R go(F& f, A... a) { return f(a...); }
 };
 
 template <>
-struct pm_ret<void> {
+struct cprime_ret<void> {
   template <class F, class... A>
   static void go(F& f, A... a) { f(a...); }
 };
@@ -250,9 +250,9 @@ struct pm_ret<void> {
 // looked up by overload resolution - an *implicit* copy constructor is not a
 // member symbol this tree can name).
 template <class F, class R, class... A>
-struct pm_thunks {
+struct cprime_thunks {
   static R invoke(void* o, A... a) {
-    return pm_ret<R>::go(*static_cast<F*>(o), a...);
+    return cprime_ret<R>::go(*static_cast<F*>(o), a...);
   }
   static void* clone(void* o) {
     F* s = static_cast<F*>(o);
@@ -285,9 +285,9 @@ class function<R(Args...)> {
   function(F f) : obj_(0), call_(0), clone_(0), destroy_(0) {
     obj_ = new F;
     *static_cast<F*>(obj_) = f;
-    call_ = &pm_thunks<F, R, Args...>::invoke;
-    clone_ = &pm_thunks<F, R, Args...>::clone;
-    destroy_ = &pm_thunks<F, R, Args...>::destroy;
+    call_ = &cprime_thunks<F, R, Args...>::invoke;
+    clone_ = &cprime_thunks<F, R, Args...>::clone;
+    destroy_ = &cprime_thunks<F, R, Args...>::destroy;
   }
 
   function(const function& o) : obj_(0), call_(0), clone_(0), destroy_(0) {

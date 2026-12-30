@@ -1,6 +1,6 @@
 // cprime's shipped <new> - written from scratch, no borrowed code.
-#ifndef PM_NEW
-#define PM_NEW
+#ifndef CPRIME_NEW
+#define CPRIME_NEW
 
 #include <cstddef>
 #include <exception>
@@ -20,7 +20,7 @@ namespace std {
   // `inline` here is the marker for *weak*: [new.delete]/1 makes these four (and
   // their array and tagged forms) replaceable, so a program that defines one
   // replaces this body instead of colliding with it.  The compiler reads the
-  // marker, not the word: see pm_replaceable_alloc in src/pm_parse.h.
+  // marker, not the word: see cprime_replaceable_alloc in src/cprime_parse.h.
   inline void* operator new(size_t n) { return malloc(n); }
   inline void* operator new[](size_t n) { return malloc(n); }
   inline void  operator delete(void* p) { free(p); }

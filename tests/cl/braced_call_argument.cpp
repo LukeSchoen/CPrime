@@ -1,5 +1,5 @@
 // A braced record argument must have a defined value even when construction
-// fails, so overload probing reports a diagnostic instead of reading PmVal's
+// fails, so overload probing reports a diagnostic instead of reading CprimeVal's
 // uninitialized type.
 
 template <class T>

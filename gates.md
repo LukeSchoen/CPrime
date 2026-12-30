@@ -9,7 +9,7 @@ write project logs or maintain historical run records.
 From the repository root:
 
 ```text
-.\cpc.exe -o build\cprime.exe src\pm.c
+.\cpc.exe -o build\cprime.exe src\cprime.c
 .\cpc.exe -o build\run.exe tools\run.cpp
 ```
 
@@ -95,7 +95,7 @@ size; `-Gate list` prints the implemented command list.
 - G0.1: two consecutive builds are byte-identical, `cprime -h` exits 0, and the
   runner builds the expected artifact.
 - G0.2: `baseline/bootstrap.txt` names one host command and one link set.
-- G0.3: the build names `src/pm.c` as its only translation unit.
+- G0.3: the build names `src/cprime.c` as its only translation unit.
 - G0.4: calibration data exists in `baseline/rig.txt`.
 
 ### G1 - preprocessor
@@ -123,7 +123,7 @@ size; `-Gate list` prints the implemented command list.
   multiple `-S` inputs are covered; C++ and assembly inputs link together as
   modules; general inline and file-scope asm use the assembler and pass
   regressions.
-- G2.6: the same `src/pm.c` builds as freestanding C99 with Clang/lld, emits
+- G2.6: the same `src/cprime.c` builds as freestanding C99 with Clang/lld, emits
   byte-identical objects to the cpc-built compiler, runs a round-tripped
   program, and reports a faster self-compile median. The checked-in `cpc.exe`
   identifies as a Clang/lld build, matches a fresh Clang self object, runs the

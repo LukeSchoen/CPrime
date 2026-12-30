@@ -1,6 +1,6 @@
 // cprime's shipped <cstdio> - thin declarations only, written from scratch.
-#ifndef PM_CSTDIO
-#define PM_CSTDIO
+#ifndef CPRIME_CSTDIO
+#define CPRIME_CSTDIO
 
 #include <cstddef>
 

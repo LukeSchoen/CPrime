@@ -61,18 +61,18 @@ template <class R, class... A> struct is_function<R(A...) const> : true_type {};
 template <class R, class... A> struct is_function<R(A...) volatile> : true_type {};
 template <class R, class... A> struct is_function<R(A...) const volatile> : true_type {};
 
-template <class T> struct pm_inst_member_pointer : false_type {};
-template <class M, class C> struct pm_inst_member_pointer<M C::*> : true_type {};
-template <class T> struct is_member_pointer : pm_inst_member_pointer<T> {};
+template <class T> struct cprime_inst_member_pointer : false_type {};
+template <class M, class C> struct cprime_inst_member_pointer<M C::*> : true_type {};
+template <class T> struct is_member_pointer : cprime_inst_member_pointer<T> {};
 
-template <class T> struct pm_inst_member_function : false_type {};
-template <class M, class C> struct pm_inst_member_function<M C::*> : is_function<M> {};
-template <class T> struct is_member_function_pointer : pm_inst_member_function<T> {};
+template <class T> struct cprime_inst_member_function : false_type {};
+template <class M, class C> struct cprime_inst_member_function<M C::*> : is_function<M> {};
+template <class T> struct is_member_function_pointer : cprime_inst_member_function<T> {};
 
-template <class T> struct pm_inst_member_object : false_type {};
-template <class M, class C> struct pm_inst_member_object<M C::*>
+template <class T> struct cprime_inst_member_object : false_type {};
+template <class M, class C> struct cprime_inst_member_object<M C::*>
   : integral_constant<bool, !is_function<M>::value> {};
-template <class T> struct is_member_object_pointer : pm_inst_member_object<T> {};
+template <class T> struct is_member_object_pointer : cprime_inst_member_object<T> {};
 
 template <class T> struct is_void : false_type {};
 template <> struct is_void<void> : true_type {};
@@ -117,11 +117,11 @@ template <class T> struct is_enum : integral_constant<bool, __is_enum(T)> {};
 template <class T> struct is_class : integral_constant<bool, __is_class(T)> {};
 template <class T> struct is_union : integral_constant<bool, __is_union(T)> {};
 template <class T, bool = is_enum<T>::value>
-struct pm_underlying_if_enum {};
-template <class T> struct pm_underlying_if_enum<T, true> {
+struct cprime_underlying_if_enum {};
+template <class T> struct cprime_underlying_if_enum<T, true> {
   typedef __underlying_type(T) type;
 };
-template <class T> struct underlying_type : pm_underlying_if_enum<T> {};
+template <class T> struct underlying_type : cprime_underlying_if_enum<T> {};
 template <class T> using underlying_type_t = typename underlying_type<T>::type;
 
 template <class T> struct is_signed : false_type {};
@@ -205,19 +205,19 @@ template <class T> struct decay {
 // function taking `To` and one taking the ellipsis - and the compiler answers it
 // with the same conversion ranking a call uses, so `int` does *not* reach `void*`
 // (`build/sf1.cpp`, `build/it2.cpp`).  This header cannot include `<utility>`,
-// which includes it, so the declared-only `pm_declval` is the local spelling of
+// which includes it, so the declared-only `cprime_declval` is the local spelling of
 // `std::declval`; it exists only in an unevaluated operand, which is where the
 // `sizeof` above evaluates it.
-template <class T> T&& pm_declval() noexcept;
+template <class T> T&& cprime_declval() noexcept;
 template <class From, class To>
 struct is_convertible {
  private:
-  typedef char pm_yes_type;
-  typedef char pm_no_type[2];
-  static pm_yes_type pm_test_to(To);
-  static pm_no_type pm_test_to(...);
+  typedef char cprime_yes_type;
+  typedef char cprime_no_type[2];
+  static cprime_yes_type cprime_test_to(To);
+  static cprime_no_type cprime_test_to(...);
  public:
-  static const bool value = sizeof(pm_test_to(pm_declval<From>())) == sizeof(pm_yes_type);
+  static const bool value = sizeof(cprime_test_to(cprime_declval<From>())) == sizeof(cprime_yes_type);
 };
 
 template <class T> using remove_cv_t = typename remove_cv<T>::type;
@@ -237,25 +237,25 @@ using enable_if_t = typename enable_if<B, T>::type;
 // The conditional-expression rule.  `common_type` keeps the proven two-argument
 // form; the three-argument alias selects a helper through the already-supported
 // conditional template rather than an enable_if-guarded partial specialization.
-struct pm_common_none {};
+struct cprime_common_none {};
 template <class T, class U> struct common_type {
-  typedef decltype(false ? pm_declval<T>() : pm_declval<U>()) type;
+  typedef decltype(false ? cprime_declval<T>() : cprime_declval<U>()) type;
 };
 template <class T, class U, class V>
-struct pm_common_three {
+struct cprime_common_three {
   typedef typename common_type<T, U>::type first;
-  typedef decltype(false ? pm_declval<first>() : pm_declval<V>()) type;
+  typedef decltype(false ? cprime_declval<first>() : cprime_declval<V>()) type;
 };
-template <class T, class U, class V = pm_common_none>
-struct pm_common_select {
+template <class T, class U, class V = cprime_common_none>
+struct cprime_common_select {
   typedef typename conditional<
-      is_same<V, pm_common_none>::value,
+      is_same<V, cprime_common_none>::value,
       common_type<T, U>,
-      pm_common_three<T, U, V>>::type selected;
+      cprime_common_three<T, U, V>>::type selected;
   typedef typename selected::type type;
 };
-template <class T, class U, class V = pm_common_none>
-using common_type_t = typename pm_common_select<T, U, V>::type;
+template <class T, class U, class V = cprime_common_none>
+using common_type_t = typename cprime_common_select<T, U, V>::type;
 
 // Raw storage with a requested extent and alignment.  The contained object is
 // started later with placement new; the byte array itself has no constructor

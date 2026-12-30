@@ -47,12 +47,12 @@ typedef basic_iostream<char>    iostream;
 typedef basic_iostream<wchar_t> wiostream;
 
 template <class charT, class traits = char_traits<charT> >
-class __pm_consolebuf : public basic_streambuf<charT, traits> {
+class __cprime_consolebuf : public basic_streambuf<charT, traits> {
  public:
   typedef typename traits::int_type int_type;
   typedef traits traits_type;
 
-  explicit __pm_consolebuf(unsigned long which) : handle_(GetStdHandle(which)) {}
+  explicit __cprime_consolebuf(unsigned long which) : handle_(GetStdHandle(which)) {}
 
   streamsize xsputn(const charT* text, streamsize n) {
     if (!handle_ || n <= 0) return 0;
@@ -92,21 +92,21 @@ class __pm_consolebuf : public basic_streambuf<charT, traits> {
 };
 
 // `STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE`, `STD_ERROR_HANDLE`.
-static __pm_consolebuf<char> __pm_cin_buf(0xFFFFFFF6u);
-static __pm_consolebuf<char> __pm_cout_buf(0xFFFFFFF5u);
-static __pm_consolebuf<char> __pm_cerr_buf(0xFFFFFFF4u);
+static __cprime_consolebuf<char> __cprime_cin_buf(0xFFFFFFF6u);
+static __cprime_consolebuf<char> __cprime_cout_buf(0xFFFFFFF5u);
+static __cprime_consolebuf<char> __cprime_cerr_buf(0xFFFFFFF4u);
 
-static ostream cout(&__pm_cout_buf);
-static ostream cerr(&__pm_cerr_buf);
-static ostream clog(&__pm_cerr_buf);
-static istream cin(&__pm_cin_buf);
+static ostream cout(&__cprime_cout_buf);
+static ostream cerr(&__cprime_cerr_buf);
+static ostream clog(&__cprime_cerr_buf);
+static istream cin(&__cprime_cin_buf);
 
-class __pm_iostream_init {
+class __cprime_iostream_init {
  public:
-  __pm_iostream_init() {}
-  ~__pm_iostream_init() {}
+  __cprime_iostream_init() {}
+  ~__cprime_iostream_init() {}
 };
-static __pm_iostream_init __pm_ioinit;
+static __cprime_iostream_init __cprime_ioinit;
 
 }  // namespace std
 

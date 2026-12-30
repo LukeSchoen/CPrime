@@ -14,7 +14,7 @@ enum codecvt_mode {
   little_endian = 1
 };
 
-namespace __pm_codecvt {
+namespace __cprime_codecvt {
 
 inline unsigned decode_utf8(const char*& p, const char* end, bool& ok) {
   ok = true;
@@ -71,7 +71,7 @@ inline unsigned combine_units(unsigned first, unsigned second) {
   return 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
 }
 
-}  // namespace __pm_codecvt
+}  // namespace __cprime_codecvt
 
 template <class Elem, unsigned long MaxCode = 0x10FFFF,
           codecvt_mode Mode = (codecvt_mode)0>
@@ -112,7 +112,7 @@ class codecvt_utf16 : public locale::facet, public codecvt_base {
       bool pair = (sizeof(Elem) >= 4 && cp >= 0x10000 && cp <= MaxCode);
       if (sizeof(Elem) < 4 && cp >= 0xD800 && cp <= 0xDBFF && p != from_end) {
         unsigned lo = (unsigned)*p;
-        if (lo >= 0xDC00 && lo <= 0xDFFF) { ++p; cp = __pm_codecvt::combine_units(cp, lo); pair = true; }
+        if (lo >= 0xDC00 && lo <= 0xDFFF) { ++p; cp = __cprime_codecvt::combine_units(cp, lo); pair = true; }
       }
       if (pair) {
         if (to_end - q < 4) { next_from = p; next_to = q; return partial; }
@@ -156,7 +156,7 @@ class codecvt_utf16 : public locale::facet, public codecvt_base {
             ? (unsigned)((unsigned char)p[0] | ((unsigned char)p[1] << 8))
             : (unsigned)(((unsigned char)p[0] << 8) | (unsigned char)p[1]);
         p += 2;
-        cp = __pm_codecvt::combine_units(first, second);
+        cp = __cprime_codecvt::combine_units(first, second);
       }
       if (sizeof(Elem) < 4 && cp >= 0x10000) {
         if (to_end - q < 2) { next_from = p; next_to = q; return partial; }
@@ -235,9 +235,9 @@ class wstring_convert {
       unsigned cp = (unsigned)*p++;
       if (sizeof(Elem) < 4 && cp >= 0xD800 && cp <= 0xDBFF && p < last) {
         unsigned lo = (unsigned)*p;
-        if (lo >= 0xDC00 && lo <= 0xDFFF) { ++p; cp = __pm_codecvt::combine_units(cp, lo); }
+        if (lo >= 0xDC00 && lo <= 0xDFFF) { ++p; cp = __cprime_codecvt::combine_units(cp, lo); }
       }
-      __pm_codecvt::encode_utf8(cp, out);
+      __cprime_codecvt::encode_utf8(cp, out);
     }
     return out;
   }

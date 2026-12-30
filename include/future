@@ -40,7 +40,7 @@ class future_error : public exception {
   future_errc code_;
 };
 
-namespace __pm_future {
+namespace __cprime_future {
 
 template <class F> struct result_of { typedef void type; };
 template <class R> struct result_of<R (*)()> { typedef R type; };
@@ -551,7 +551,7 @@ struct VoidState {
   void release() { if (--references == 0) delete this; }
 };
 
-}  // namespace __pm_future
+}  // namespace __cprime_future
 
 template <class R> class shared_future;
 
@@ -559,7 +559,7 @@ template <class R>
 class shared_future {
  public:
   shared_future() : state_(0) {}
-  explicit shared_future(__pm_future::State<R>* state, int retain = 1)
+  explicit shared_future(__cprime_future::State<R>* state, int retain = 1)
       : state_(state) {
     if (retain && state_) state_->retain();
   }
@@ -627,14 +627,14 @@ class shared_future {
     if (state_) state_->release();
     state_ = 0;
   }
-  __pm_future::State<R>* state_;
+  __cprime_future::State<R>* state_;
 };
 
 template <class R>
 class shared_future<R&> {
  public:
   shared_future() : state_(0) {}
-  explicit shared_future(__pm_future::RefState<R>* state, int retain = 1)
+  explicit shared_future(__cprime_future::RefState<R>* state, int retain = 1)
       : state_(state) {
     if (retain && state_) state_->retain();
   }
@@ -702,14 +702,14 @@ class shared_future<R&> {
     if (state_) state_->release();
     state_ = 0;
   }
-  __pm_future::RefState<R>* state_;
+  __cprime_future::RefState<R>* state_;
 };
 
 template <>
 class shared_future<void> {
  public:
   shared_future() : state_(0) {}
-  explicit shared_future(__pm_future::VoidState* state, int retain = 1)
+  explicit shared_future(__cprime_future::VoidState* state, int retain = 1)
       : state_(state) {
     if (retain && state_) state_->retain();
   }
@@ -776,7 +776,7 @@ class shared_future<void> {
     if (state_) state_->release();
     state_ = 0;
   }
-  __pm_future::VoidState* state_;
+  __cprime_future::VoidState* state_;
 };
 
 template <class R>
@@ -838,16 +838,16 @@ class future {
   }
 
   future(launch policy, function<R()> callable) : state_(0) {
-    state_ = new __pm_future::State<R>(policy, callable);
+    state_ = new __cprime_future::State<R>(policy, callable);
     state_->start();
   }
 
-  explicit future(__pm_future::State<R>* state) : state_(state) {
+  explicit future(__cprime_future::State<R>* state) : state_(state) {
     if (state_) state_->retain();
   }
 
   shared_future<R> share() {
-    __pm_future::State<R>* state = state_;
+    __cprime_future::State<R>* state = state_;
     state_ = 0;
     return shared_future<R>(state, 0);
   }
@@ -859,7 +859,7 @@ class future {
     state_ = 0;
   }
 
-  __pm_future::State<R>* state_;
+  __cprime_future::State<R>* state_;
 };
 
 template <class R>
@@ -914,19 +914,19 @@ class future<R&> {
     if (state_->error) rethrow_exception(state_->error);
     return *state_->value;
   }
-  explicit future(__pm_future::RefState<R>* state) : state_(state) {
+  explicit future(__cprime_future::RefState<R>* state) : state_(state) {
     if (state_) {
       state_->retain();
       state_->start();
     }
   }
   shared_future<R&> share() {
-    __pm_future::RefState<R>* state = state_;
+    __cprime_future::RefState<R>* state = state_;
     state_ = 0;
     return shared_future<R&>(state, 0);
   }
  private:
-  __pm_future::RefState<R>* state_;
+  __cprime_future::RefState<R>* state_;
 };
 
 template <>
@@ -982,27 +982,27 @@ class future<void> {
   }
   future(launch policy, function<void()> callable)
       : state_(0) {
-    state_ = new __pm_future::VoidState(policy, callable);
+    state_ = new __cprime_future::VoidState(policy, callable);
     state_->start();
   }
-  explicit future(__pm_future::VoidState* state) : state_(state) {
+  explicit future(__cprime_future::VoidState* state) : state_(state) {
     if (state_) state_->retain();
   }
   shared_future<void> share() {
-    __pm_future::VoidState* state = state_;
+    __cprime_future::VoidState* state = state_;
     state_ = 0;
     return shared_future<void>(state, 0);
   }
  private:
   void clear() { if (state_) { state_->release(); state_ = 0; } }
-  __pm_future::VoidState* state_;
+  __cprime_future::VoidState* state_;
 };
 
 template <class R>
 class promise {
  public:
   promise()
-      : state_(new __pm_future::State<R>()), retrieved_(false),
+      : state_(new __cprime_future::State<R>()), retrieved_(false),
         satisfied_(false) {}
   promise(promise&& other)
       : state_(other.state_), retrieved_(other.retrieved_),
@@ -1049,7 +1049,7 @@ class promise {
     satisfied_ = true;
   }
   void swap(promise& other) {
-    __pm_future::State<R>* state = state_;
+    __cprime_future::State<R>* state = state_;
     bool retrieved = retrieved_;
     bool satisfied = satisfied_;
     state_ = other.state_;
@@ -1072,7 +1072,7 @@ class promise {
     state_->release();
     state_ = 0;
   }
-  __pm_future::State<R>* state_;
+  __cprime_future::State<R>* state_;
   bool retrieved_;
   bool satisfied_;
 };
@@ -1081,7 +1081,7 @@ template <class R>
 class promise<R&> {
  public:
   promise()
-      : state_(new __pm_future::RefState<R>()), retrieved_(false),
+      : state_(new __cprime_future::RefState<R>()), retrieved_(false),
         satisfied_(false) {}
   promise(promise&& other)
       : state_(other.state_), retrieved_(other.retrieved_),
@@ -1122,7 +1122,7 @@ class promise<R&> {
     satisfied_ = true;
   }
   void swap(promise& other) {
-    __pm_future::RefState<R>* state = state_;
+    __cprime_future::RefState<R>* state = state_;
     bool retrieved = retrieved_;
     bool satisfied = satisfied_;
     state_ = other.state_;
@@ -1145,7 +1145,7 @@ class promise<R&> {
     state_->release();
     state_ = 0;
   }
-  __pm_future::RefState<R>* state_;
+  __cprime_future::RefState<R>* state_;
   bool retrieved_;
   bool satisfied_;
 };
@@ -1154,7 +1154,7 @@ template <>
 class promise<void> {
  public:
   promise()
-      : state_(new __pm_future::VoidState()), retrieved_(false),
+      : state_(new __cprime_future::VoidState()), retrieved_(false),
         satisfied_(false) {}
   promise(promise&& other)
       : state_(other.state_), retrieved_(other.retrieved_),
@@ -1195,7 +1195,7 @@ class promise<void> {
     satisfied_ = true;
   }
   void swap(promise& other) {
-    __pm_future::VoidState* state = state_;
+    __cprime_future::VoidState* state = state_;
     bool retrieved = retrieved_;
     bool satisfied = satisfied_;
     state_ = other.state_;
@@ -1218,7 +1218,7 @@ class promise<void> {
     state_->release();
     state_ = 0;
   }
-  __pm_future::VoidState* state_;
+  __cprime_future::VoidState* state_;
   bool retrieved_;
   bool satisfied_;
 };
@@ -1453,10 +1453,10 @@ template <class R>
 future<R> async(launch policy, R (*fn)()) {
   if constexpr (is_lvalue_reference<R>::value) {
     typedef typename remove_reference<R>::type Value;
-    __pm_future::RefCall0<Value> job(fn);
-    return future<R>(__pm_future::make_ref_state<Value>(policy, job));
+    __cprime_future::RefCall0<Value> job(fn);
+    return future<R>(__cprime_future::make_ref_state<Value>(policy, job));
   } else {
-    __pm_future::Call0<R, R (*)()> job(fn);
+    __cprime_future::Call0<R, R (*)()> job(fn);
     function<R()> callable(job);
     return future<R>(policy, callable);
   }
@@ -1464,7 +1464,7 @@ future<R> async(launch policy, R (*fn)()) {
 
 template <class R, class A1>
 future<R> async(launch policy, R (*fn)(A1), A1 a1) {
-  __pm_future::Call1<R, R (*)(A1), A1> job(fn, a1);
+  __cprime_future::Call1<R, R (*)(A1), A1> job(fn, a1);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1472,7 +1472,7 @@ future<R> async(launch policy, R (*fn)(A1), A1 a1) {
 template <class R, class W, class A2>
 future<R> async(launch policy, R (*fn)(W&, A2),
                 reference_wrapper<W> a1, A2 a2) {
-  __pm_future::RefCall2<R, W, A2> job(fn, a1.get(), a2);
+  __cprime_future::RefCall2<R, W, A2> job(fn, a1.get(), a2);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1481,7 +1481,7 @@ template <class F, class W>
 auto
 async(launch policy, reference_wrapper<F> fn, reference_wrapper<W> a1) {
   typedef decltype(declval<F&>()(declval<W&>())) R;
-  __pm_future::CallableRef1<R, F, W> job(fn.get(), a1.get());
+  __cprime_future::CallableRef1<R, F, W> job(fn.get(), a1.get());
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1493,7 +1493,7 @@ future<R> async(R (*fn)(W&, A2), reference_wrapper<W> a1, A2 a2) {
 
 template <class R, class A1, class A2, class A3>
 future<R> async(launch policy, R (*fn)(A1, A2, A3), A1 a1, A2 a2, A3 a3) {
-  __pm_future::Call3<R, R (*)(A1, A2, A3), A1, A2, A3> job(fn, a1, a2, a3);
+  __cprime_future::Call3<R, R (*)(A1, A2, A3), A1, A2, A3> job(fn, a1, a2, a3);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1501,7 +1501,7 @@ future<R> async(launch policy, R (*fn)(A1, A2, A3), A1 a1, A2 a2, A3 a3) {
 template <class R, class A1, class A2, class A3, class W>
 future<R> async(launch policy, R (*fn)(A1, A2, A3),
                 reference_wrapper<W> a1, A2 a2, A3 a3) {
-  __pm_future::Call3<R, R (*)(A1, A2, A3), A1, A2, A3>
+  __cprime_future::Call3<R, R (*)(A1, A2, A3), A1, A2, A3>
       job(fn, a1, a2, a3);
   function<R()> callable(job);
   return future<R>(policy, callable);
@@ -1509,14 +1509,14 @@ future<R> async(launch policy, R (*fn)(A1, A2, A3),
 
 template <class R, class C>
 future<R> async(launch policy, R (C::*pm)(), C* obj) {
-  __pm_future::Mem0<R, C> job(pm, obj);
+  __cprime_future::Mem0<R, C> job(pm, obj);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
 
 template <class R, class C, class A1>
 future<R> async(launch policy, R (C::*pm)(A1), C* obj, A1 a1) {
-  __pm_future::Mem1<R, C, A1> job(pm, obj, a1);
+  __cprime_future::Mem1<R, C, A1> job(pm, obj, a1);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1524,14 +1524,14 @@ future<R> async(launch policy, R (C::*pm)(A1), C* obj, A1 a1) {
 template <class R, class C, class A1, class W>
 future<R> async(launch policy, R (C::*pm)(A1),
                 reference_wrapper<C> obj, reference_wrapper<W> a1) {
-  __pm_future::MemRef1<R, C, W> job(pm, &obj.get(), a1.get());
+  __cprime_future::MemRef1<R, C, W> job(pm, &obj.get(), a1.get());
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
 
 template <class R, class C, class A1, class A2>
 future<R> async(launch policy, R (C::*pm)(A1, A2), C* obj, A1 a1, A2 a2) {
-  __pm_future::Mem2<R, C, A1, A2> job(pm, obj, a1, a2);
+  __cprime_future::Mem2<R, C, A1, A2> job(pm, obj, a1, a2);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1539,14 +1539,14 @@ future<R> async(launch policy, R (C::*pm)(A1, A2), C* obj, A1 a1, A2 a2) {
 template <class R, class C, class A1, class A2, class W>
 future<R> async(launch policy, R (C::*pm)(A1, A2), C* obj,
                 reference_wrapper<W> a1, A2 a2) {
-  __pm_future::MemRef2<R, C, W, A2> job(pm, obj, a1.get(), a2);
+  __cprime_future::MemRef2<R, C, W, A2> job(pm, obj, a1.get(), a2);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
 
 template <class R, class C>
 future<R> async(launch policy, R (C::*pm)() const, const C* obj) {
-  __pm_future::ConstMem0<R, C> job(pm, obj);
+  __cprime_future::ConstMem0<R, C> job(pm, obj);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1554,14 +1554,14 @@ future<R> async(launch policy, R (C::*pm)() const, const C* obj) {
 template <class R, class C>
 future<R> async(launch policy, R (C::*pm)() const,
                 reference_wrapper<const C> obj) {
-  __pm_future::ConstMem0<R, C> job(pm, &obj.get());
+  __cprime_future::ConstMem0<R, C> job(pm, &obj.get());
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
 
 template <class R, class C, class A1>
 future<R> async(launch policy, R (C::*pm)(A1) const, C* obj, A1 a1) {
-  __pm_future::ConstMem1<R, C, A1> job(pm, obj, a1);
+  __cprime_future::ConstMem1<R, C, A1> job(pm, obj, a1);
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1569,7 +1569,7 @@ future<R> async(launch policy, R (C::*pm)(A1) const, C* obj, A1 a1) {
 template <class R, class C, class A1, class W>
 future<R> async(launch policy, R (C::*pm)(A1) const,
                 reference_wrapper<C> obj, reference_wrapper<W> a1) {
-  __pm_future::ConstMemRef1<R, C, W> job(pm, &obj.get(), a1.get());
+  __cprime_future::ConstMemRef1<R, C, W> job(pm, &obj.get(), a1.get());
   function<R()> callable(job);
   return future<R>(policy, callable);
 }
@@ -1577,7 +1577,7 @@ future<R> async(launch policy, R (C::*pm)(A1) const,
 #if 0
 template <class R, class C>
 future<R&> async(launch policy, R C::*pm, C* obj) {
-  __pm_future::Data<R, C> job(pm, obj);
+  __cprime_future::Data<R, C> job(pm, obj);
   function<R&()> callable(job);
   return future<R&>(policy, callable);
 }
@@ -1585,8 +1585,8 @@ future<R&> async(launch policy, R C::*pm, C* obj) {
 
 template <class R, class C>
 future<R&> async(launch policy, R C::*pm, reference_wrapper<C> obj) {
-  __pm_future::Data<R, C> job(pm, &obj.get());
-  return future<R&>(__pm_future::make_ref_state<R>(policy, job));
+  __cprime_future::Data<R, C> job(pm, &obj.get());
+  return future<R&>(__cprime_future::make_ref_state<R>(policy, job));
 }
 
 }  // namespace std

@@ -5,7 +5,7 @@
 // and writes the evidence each gate names.  It is the first thing a working run
 // builds and the last thing it reads.
 //
-// It shares the compiler's operating-system surface (src/pm_os.h) because that
+// It shares the compiler's operating-system surface (src/cprime_os.h) because that
 // surface is first-party code, not a library.
 //
 // Usage, from the cprime directory:
@@ -14,12 +14,12 @@
 //   tools/run.exe -CountLines      the src/** line budget
 //   tools/run.exe -Gate list       what is built
 
-#include "../src/pm_os.h"
+#include "../src/cprime_os.h"
 
 // --- the parts of the operating system only the tool needs -----------------
 
 extern "C" {
-int   CreatePipe(handle* rd, handle* wr, PmSecurity* sa, u32 size);
+int   CreatePipe(handle* rd, handle* wr, CprimeSecurity* sa, u32 size);
 int   SetHandleInformation(handle h, u32 mask, u32 flags);
 int   PeekNamedPipe(handle h, void* buf, u32 n, u32* got, u32* avail, u32* left);
 int   TerminateProcess(handle h, u32 code);
@@ -32,9 +32,9 @@ void  Sleep(u32 ms);
 }
 
 enum {
-  PM_INHERIT_FLAG         = 1u,
-  PM_STARTF_USESTDHANDLES = 0x100u,
-  PM_WAIT_OBJECT_0        = 0u
+  CPRIME_INHERIT_FLAG         = 1u,
+  CPRIME_STARTF_USESTDHANDLES = 0x100u,
+  CPRIME_WAIT_OBJECT_0        = 0u
 };
 
 // The working directory for the next spawn, when it needs one of its own.
@@ -43,44 +43,44 @@ static cstr g_spawn_cwd = 0;
 // The frozen timeout budget (G6.1): a corpus input that makes the compiler take
 // longer than this is a hang, not a slow compile.  `-Calibrate` records it in
 // baseline/rig.txt so a later run cannot quietly change it.
-enum { PM_FUZZ_TIMEOUT_MS = 5000 };
+enum { CPRIME_FUZZ_TIMEOUT_MS = 5000 };
 
 // --- small helpers ---------------------------------------------------------
 
-static void pm_zero(void* p, u64 n) {
+static void cprime_zero(void* p, u64 n) {
   u8* b = (u8*)p;
   for (u64 i = 0; i < n; i++) b[i] = 0;
 }
 
-static void pm_copy(char* dst, u64 cap, cstr src) {
+static void cprime_copy(char* dst, u64 cap, cstr src) {
   u64 i = 0;
   while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
   dst[i] = 0;
 }
 
-static void pm_append(char* dst, u64 cap, cstr src) {
-  u64 n = pm_len(dst);
+static void cprime_append(char* dst, u64 cap, cstr src) {
+  u64 n = cprime_len(dst);
   u64 i = 0;
   while (src[i] && n + i + 1 < cap) { dst[n + i] = src[i]; i++; }
   dst[n + i] = 0;
 }
 
-static int pm_contains(const u8* hay, u64 n, cstr needle) {
-  u64 m = pm_len(needle);
+static int cprime_contains(const u8* hay, u64 n, cstr needle) {
+  u64 m = cprime_len(needle);
   if (m == 0 || m > n) return 0;
   for (u64 i = 0; i + m <= n; i++) {
-    if (pm_eq_n((cstr)hay + i, needle, m)) return 1;
+    if (cprime_eq_n((cstr)hay + i, needle, m)) return 1;
   }
   return 0;
 }
 
-static void pm_mkdir(cstr path) { CreateDirectoryA(path, 0); }
+static void cprime_mkdir(cstr path) { CreateDirectoryA(path, 0); }
 
-static int pm_digest_file(cstr path, u64* size, u64* digest) {
-  PmBytes b;
-  if (!pm_read_file(path, &b)) return 0;
+static int cprime_digest_file(cstr path, u64* size, u64* digest) {
+  CprimeBytes b;
+  if (!cprime_read_file(path, &b)) return 0;
   *size = b.len;
-  *digest = pm_digest(b.data, b.len);
+  *digest = cprime_digest(b.data, b.len);
   return 1;
 }
 
@@ -135,7 +135,7 @@ static void text_pad2(Text* t, u32 v) {
 
 // --- running a child -------------------------------------------------------
 
-struct PmProc {
+struct CprimeProc {
   u32 exit;
   u64 ms;
   u8* out;
@@ -143,8 +143,8 @@ struct PmProc {
   u64 out_cap;
 };
 
-static void pm_proc_free(PmProc* p) {
-  if (p->out) VirtualFree(p->out, 0, PM_MEM_RELEASE);
+static void cprime_proc_free(CprimeProc* p) {
+  if (p->out) VirtualFree(p->out, 0, CPRIME_MEM_RELEASE);
   p->out = 0;
 }
 
@@ -152,37 +152,37 @@ static void pm_proc_free(PmProc* p) {
 // captures stdout and stderr together.  Nothing is inherited except the pipe the
 // child writes to, so a run leaves nothing behind.  `timeout_ms` of 0 waits
 // forever; otherwise the child is killed at the deadline and `*hung` is set.
-static int pm_spawn_to(cstr cmd, PmProc* p, u32 timeout_ms, u32* hung) {
+static int cprime_spawn_to(cstr cmd, CprimeProc* p, u32 timeout_ms, u32* hung) {
   p->exit = 0;
   p->ms = 0;
   p->out_cap = 1u << 22;
   p->out_len = 0;
   if (hung) *hung = 0;
-  p->out = (u8*)VirtualAlloc(0, p->out_cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                             PM_PAGE_READWRITE);
+  p->out = (u8*)VirtualAlloc(0, p->out_cap, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                             CPRIME_PAGE_READWRITE);
   if (!p->out) return 0;
 
   handle rd = 0;
   handle wr = 0;
-  PmSecurity sa;
-  sa.n_length = sizeof(PmSecurity);
+  CprimeSecurity sa;
+  sa.n_length = sizeof(CprimeSecurity);
   sa.descriptor = 0;
   sa.inherit = 1;
   if (!CreatePipe(&rd, &wr, &sa, 0)) return 0;
-  SetHandleInformation(rd, PM_INHERIT_FLAG, 0);
+  SetHandleInformation(rd, CPRIME_INHERIT_FLAG, 0);
 
-  PmStartupInfo si;
-  pm_zero(&si, sizeof(si));
-  si.cb = sizeof(PmStartupInfo);
-  si.flags = PM_STARTF_USESTDHANDLES;
+  CprimeStartupInfo si;
+  cprime_zero(&si, sizeof(si));
+  si.cb = sizeof(CprimeStartupInfo);
+  si.flags = CPRIME_STARTF_USESTDHANDLES;
   si.std_out = wr;
   si.std_err = wr;
 
-  PmProcessInfo pi;
-  pm_zero(&pi, sizeof(pi));
+  CprimeProcessInfo pi;
+  cprime_zero(&pi, sizeof(pi));
 
   static char line[4096];
-  pm_copy(line, sizeof(line), cmd);
+  cprime_copy(line, sizeof(line), cmd);
 
   u64 t0 = GetTickCount64();
   if (!CreateProcessA(0, line, 0, 0, 1, 0, 0, g_spawn_cwd, &si, &pi)) {
@@ -198,7 +198,7 @@ static int pm_spawn_to(cstr cmd, PmProc* p, u32 timeout_ms, u32* hung) {
     if (!PeekNamedPipe(rd, 0, 0, 0, &avail, 0)) avail = 0;
     if (avail == 0) {
       // Nothing to read: either the child is still working or it has finished.
-      int done = (WaitForSingleObject(pi.process, 5) == PM_WAIT_OBJECT_0);
+      int done = (WaitForSingleObject(pi.process, 5) == CPRIME_WAIT_OBJECT_0);
       if (done) {
         for (;;) {
           if (p->out_len >= p->out_cap) break;
@@ -214,7 +214,7 @@ static int pm_spawn_to(cstr cmd, PmProc* p, u32 timeout_ms, u32* hung) {
       }
       if (timeout_ms && GetTickCount64() - t0 > (u64)timeout_ms) {
         TerminateProcess(pi.process, 0xFFFFFFFFu);
-        WaitForSingleObject(pi.process, PM_INFINITE);
+        WaitForSingleObject(pi.process, CPRIME_INFINITE);
         if (hung) *hung = 1;
         break;
       }
@@ -227,7 +227,7 @@ static int pm_spawn_to(cstr cmd, PmProc* p, u32 timeout_ms, u32* hung) {
     p->out_len += got;
   }
 
-  if (WaitForSingleObject(pi.process, PM_INFINITE) != PM_WAIT_OBJECT_0) { /* killed */ }
+  if (WaitForSingleObject(pi.process, CPRIME_INFINITE) != CPRIME_WAIT_OBJECT_0) { /* killed */ }
   GetExitCodeProcess(pi.process, &p->exit);
   p->ms = GetTickCount64() - t0;
   CloseHandle(pi.thread);
@@ -236,17 +236,17 @@ static int pm_spawn_to(cstr cmd, PmProc* p, u32 timeout_ms, u32* hung) {
   return 1;
 }
 
-static int pm_spawn(cstr cmd, PmProc* p) {
-  return pm_spawn_to(cmd, p, 0, 0);
+static int cprime_spawn(cstr cmd, CprimeProc* p) {
+  return cprime_spawn_to(cmd, p, 0, 0);
 }
 
 // A spawn that runs in a directory of its own.  The payload gate needs it: the
 // compiler's include search puts the working directory's `include/` on the
 // path, so a packed image can only be shown to be self-contained if it is run
 // somewhere that has no `include/` to find.
-static int pm_spawn_in(cstr cmd, cstr cwd, PmProc* p) {
+static int cprime_spawn_in(cstr cmd, cstr cwd, CprimeProc* p) {
   g_spawn_cwd = cwd;
-  int ok = pm_spawn_to(cmd, p, 0, 0);
+  int ok = cprime_spawn_to(cmd, p, 0, 0);
   g_spawn_cwd = 0;
   return ok;
 }
@@ -255,45 +255,45 @@ static int pm_spawn_in(cstr cmd, cstr cwd, PmProc* p) {
 // megabytes of text, and the pipe the other spawns use would fill and stall the
 // child - the very thing a speed gate must not measure.  NUL is a file, so the
 // child's writes still cost a syscall, which is what a real `-E` run costs.
-enum { PM_SHARE_WRITE = 0x00000002u };
+enum { CPRIME_SHARE_WRITE = 0x00000002u };
 
-enum { PM_SPAWN_TIMEOUT = 0x7FFFFFF0u };   // a killed child's exit code
+enum { CPRIME_SPAWN_TIMEOUT = 0x7FFFFFF0u };   // a killed child's exit code
 
 // `timeout_ms` of 0 waits forever; otherwise the child is killed at the deadline
 // and `p->exit` is the sentinel below, which every caller already treats as
 // failure.  The G8.2 census needs this: CPrime ships a stress test cprime answers
 // in 145 ms once and does not answer at all another time, and a census may not
 // hang on one input.
-static int pm_spawn_silent(cstr cmd, PmProc* p, u32 timeout_ms) {
+static int cprime_spawn_silent(cstr cmd, CprimeProc* p, u32 timeout_ms) {
   p->exit = 0;
   p->ms = 0;
   p->out = 0;
   p->out_len = 0;
   p->out_cap = 0;
-  handle nul = CreateFileA("NUL", PM_ACCESS_WRITE, PM_SHARE_WRITE, 0,
-                           PM_OPEN_EXISTING, PM_ATTR_NORMAL, 0);
-  if ((u64)nul == PM_INVALID_HANDLE) return 0;
-  PmStartupInfo si;
-  pm_zero(&si, sizeof(si));
-  si.cb = sizeof(PmStartupInfo);
-  si.flags = PM_STARTF_USESTDHANDLES;
+  handle nul = CreateFileA("NUL", CPRIME_ACCESS_WRITE, CPRIME_SHARE_WRITE, 0,
+                           CPRIME_OPEN_EXISTING, CPRIME_ATTR_NORMAL, 0);
+  if ((u64)nul == CPRIME_INVALID_HANDLE) return 0;
+  CprimeStartupInfo si;
+  cprime_zero(&si, sizeof(si));
+  si.cb = sizeof(CprimeStartupInfo);
+  si.flags = CPRIME_STARTF_USESTDHANDLES;
   si.std_out = nul;
   si.std_err = nul;
-  PmProcessInfo pi;
-  pm_zero(&pi, sizeof(pi));
+  CprimeProcessInfo pi;
+  cprime_zero(&pi, sizeof(pi));
   static char line[4096];
-  pm_copy(line, sizeof(line), cmd);
+  cprime_copy(line, sizeof(line), cmd);
   u64 t0 = GetTickCount64();
   if (!CreateProcessA(0, line, 0, 0, 1, 0, 0, 0, &si, &pi)) {
     CloseHandle(nul);
     return 0;
   }
   CloseHandle(nul);
-  if (WaitForSingleObject(pi.process, timeout_ms ? timeout_ms : PM_INFINITE)
-      != PM_WAIT_OBJECT_0) {
+  if (WaitForSingleObject(pi.process, timeout_ms ? timeout_ms : CPRIME_INFINITE)
+      != CPRIME_WAIT_OBJECT_0) {
     TerminateProcess(pi.process, 0xFFFFFFFFu);
-    WaitForSingleObject(pi.process, PM_INFINITE);
-    p->exit = PM_SPAWN_TIMEOUT;
+    WaitForSingleObject(pi.process, CPRIME_INFINITE);
+    p->exit = CPRIME_SPAWN_TIMEOUT;
   }
   GetExitCodeProcess(pi.process, &p->exit);
   p->ms = GetTickCount64() - t0;
@@ -307,10 +307,10 @@ static int pm_spawn_silent(cstr cmd, PmProc* p, u32 timeout_ms) {
 // The one command and the one link set live in baseline/bootstrap.txt (G0.2).
 // This pulls out the field named `key:`; the file is the authority, not a copy
 // of the command line buried in this program.
-static int pm_field(cstr key, char* out, u64 cap) {
-  PmBytes b;
-  if (!pm_read_file("baseline/bootstrap.txt", &b)) return 0;
-  u64 n = pm_len(key);
+static int cprime_field(cstr key, char* out, u64 cap) {
+  CprimeBytes b;
+  if (!cprime_read_file("baseline/bootstrap.txt", &b)) return 0;
+  u64 n = cprime_len(key);
   u64 line = 0;
   while (line < b.len) {
     u64 at = line;
@@ -319,7 +319,7 @@ static int pm_field(cstr key, char* out, u64 cap) {
     if (line < b.len) line++;
     while (end > at && (b.data[end - 1] == '\r' || b.data[end - 1] == ' ')) end--;
     if (end - at <= n) continue;
-    if (!pm_eq_n((cstr)b.data + at, key, n)) continue;
+    if (!cprime_eq_n((cstr)b.data + at, key, n)) continue;
     if (b.data[at + n] != ':') continue;
     u64 v = at + n + 1;
     while (v < end && b.data[v] == ' ') v++;
@@ -332,8 +332,8 @@ static int pm_field(cstr key, char* out, u64 cap) {
 }
 
 // G0.3: the build command names exactly one C or C++ source input.
-static u32 pm_count_sources(cstr cmd) {
-  u64 n = pm_len(cmd);
+static u32 cprime_count_sources(cstr cmd) {
+  u64 n = cprime_len(cmd);
   u64 i = 0;
   u32 count = 0;
   while (i < n) {
@@ -348,7 +348,7 @@ static u32 pm_count_sources(cstr cmd) {
     }
     if (!has_dot) continue;
     cstr ext = cmd + dot + 1;
-    if (pm_eq(ext, "c") || pm_eq(ext, "cpp")) count++;
+    if (cprime_eq(ext, "c") || cprime_eq(ext, "cpp")) count++;
   }
   return count;
 }
@@ -361,7 +361,7 @@ static u32 pm_count_sources(cstr cmd) {
 // and the gate printed `byte-identical: yes` beside `build 2: exit 1` - the
 // comparison was against itself.  (Measured: five consecutive `-Gate core` runs
 // gave PASS, FAIL, FAIL, PASS, FAIL, all at `build`, with exactly that shape.)
-static void pm_cmd_out(cstr cmd, cstr out, char* buf, u64 cap) {
+static void cprime_cmd_out(cstr cmd, cstr out, char* buf, u64 cap) {
   u64 n = 0;
   u64 i = 0;
   while (cmd[i]) {
@@ -379,8 +379,8 @@ static void pm_cmd_out(cstr cmd, cstr out, char* buf, u64 cap) {
 }
 
 static int gate_build() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  pm_mkdir("build");
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_mkdir("build");
 
   // Static, not automatic: a frame larger than a page makes cpc emit a stack
   // probe, and a stack probe is runtime support this build does not link.  The
@@ -388,28 +388,28 @@ static int gate_build() {
   // kernel32 alone.
   static char cmd[2048];
   static char runner[2048];
-  if (!pm_field("command", cmd, sizeof(cmd))) {
-    pm_ws(o, "FAIL: baseline/bootstrap.txt has no `command:` line\r\n");
+  if (!cprime_field("command", cmd, sizeof(cmd))) {
+    cprime_ws(o, "FAIL: baseline/bootstrap.txt has no `command:` line\r\n");
     return 1;
   }
-  pm_field("runner-command", runner, sizeof(runner));
+  cprime_field("runner-command", runner, sizeof(runner));
 
   // Two *distinct* outputs, each digested from the file that build wrote - the
   // whole point of the fix above.
   static char cmd1[2048], cmd2[2048];
-  pm_cmd_out(cmd, "build/cprime-1.exe", cmd1, sizeof(cmd1));
-  pm_cmd_out(cmd, "build/cprime-2.exe", cmd2, sizeof(cmd2));
+  cprime_cmd_out(cmd, "build/cprime-1.exe", cmd1, sizeof(cmd1));
+  cprime_cmd_out(cmd, "build/cprime-2.exe", cmd2, sizeof(cmd2));
   u64 size1 = 0, size2 = 0, d1 = 0, d2 = 0;
-  PmProc p1;
-  int ran1 = pm_spawn(cmd1, &p1);
+  CprimeProc p1;
+  int ran1 = cprime_spawn(cmd1, &p1);
   u32 exit1 = p1.exit;
-  if (ran1) pm_proc_free(&p1);
-  int got1 = pm_digest_file("build/cprime-1.exe", &size1, &d1);
+  if (ran1) cprime_proc_free(&p1);
+  int got1 = cprime_digest_file("build/cprime-1.exe", &size1, &d1);
 
-  PmProc p2;
-  int ran2 = pm_spawn(cmd2, &p2);
+  CprimeProc p2;
+  int ran2 = cprime_spawn(cmd2, &p2);
   u32 exit2 = p2.exit;
-  if (ran2) pm_proc_free(&p2);
+  if (ran2) cprime_proc_free(&p2);
   // A second build that fails is retried once: the record is that a child which
   // outlived an earlier gate can still hold the image (the host refuses to
   // overwrite a running image), and the holder is gone a moment later.  The
@@ -417,10 +417,10 @@ static int gate_build() {
   int retried2 = 0;
   if (!ran2 || exit2 != 0) {
     retried2 = 1;
-    PmProc p2b;
-    if (pm_spawn(cmd2, &p2b)) { exit2 = p2b.exit; ran2 = 1; pm_proc_free(&p2b); }
+    CprimeProc p2b;
+    if (cprime_spawn(cmd2, &p2b)) { exit2 = p2b.exit; ran2 = 1; cprime_proc_free(&p2b); }
   }
-  int got2 = pm_digest_file("build/cprime-2.exe", &size2, &d2);
+  int got2 = cprime_digest_file("build/cprime-2.exe", &size2, &d2);
 
   // The artifact the other gates run is build/cprime.exe; installing it is a
   // *copy* of build 1, and it can fail when a child from an earlier gate still
@@ -438,25 +438,25 @@ static int gate_build() {
     if (!installed) held = 1;
   }
 
-  PmProc h;
-  int ran3 = pm_spawn("build/cprime-1.exe -h", &h);
+  CprimeProc h;
+  int ran3 = cprime_spawn("build/cprime-1.exe -h", &h);
   int has_usage = ran3 && h.exit == 0
-                  && pm_contains(h.out, h.out_len, "usage: cprime");
+                  && cprime_contains(h.out, h.out_len, "usage: cprime");
   if (ran3) {
-    pm_write_file("build/g0-usage.txt", h.out, h.out_len);
-    pm_proc_free(&h);
+    cprime_write_file("build/g0-usage.txt", h.out, h.out_len);
+    cprime_proc_free(&h);
   }
 
-  u32 sources = pm_count_sources(cmd);
-  int names_c_source = pm_contains((const u8*)cmd, pm_len(cmd), "src/pm.c");
+  u32 sources = cprime_count_sources(cmd);
+  int names_c_source = cprime_contains((const u8*)cmd, cprime_len(cmd), "src/cprime.c");
   // `byte-identical` is claimed only when *both* builds exited 0 and both files
   // were digested: a failed build cannot be compared with anything.
   int identical = ran1 && exit1 == 0 && ran2 && exit2 == 0
                   && got1 && got2 && size1 == size2 && d1 == d2;
   int pass = identical && !held && sources == 1 && names_c_source && has_usage;
 
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 16);
 
@@ -480,16 +480,16 @@ static int gate_build() {
   text_u64(&t, sources); text_str(&t, "\r\n");
   text_line(&t, sources == 1 ? "one translation unit: yes"
                              : "one translation unit: NO");
-  text_line(&t, names_c_source ? "C translation unit: src/pm.c"
-                               : "C translation unit: NOT src/pm.c");
+  text_line(&t, names_c_source ? "C translation unit: src/cprime.c"
+                               : "C translation unit: NOT src/cprime.c");
   text_line(&t, has_usage ? "cprime -h: exit 0, usage text printed"
                           : "cprime -h: FAILED");
   text_line(&t, "usage captured in build/g0-usage.txt");
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
 
-  pm_write_file("build/g0-build.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g0-build.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -497,7 +497,7 @@ static int gate_build() {
 
 static i64 g_freq = 0;
 
-static i64 pm_now_us() {
+static i64 cprime_now_us() {
   if (!g_freq) QueryPerformanceFrequency(&g_freq);
   i64 c = 0;
   QueryPerformanceCounter(&c);
@@ -506,7 +506,7 @@ static i64 pm_now_us() {
 
 // Median of the samples, by insertion sort: gates.md never accepts a mean and
 // never accepts a single run.
-static i64 pm_median(i64* v, u64 n) {
+static i64 cprime_median(i64* v, u64 n) {
   for (u64 i = 1; i < n; i++) {
     i64 k = v[i];
     u64 j = i;
@@ -523,7 +523,7 @@ struct Timing {
   u32 runs;
 };
 
-static Timing pm_time_command(cstr cmd, u32 runs) {
+static Timing cprime_time_command(cstr cmd, u32 runs) {
   Timing r;
   r.median_us = -1;
   r.min_us = -1;
@@ -533,43 +533,43 @@ static Timing pm_time_command(cstr cmd, u32 runs) {
   if (runs > 32) runs = 32;
   r.runs = runs;
   for (u32 i = 0; i < runs; i++) {
-    PmProc p;
-    i64 t0 = pm_now_us();
-    if (!pm_spawn(cmd, &p)) return r;
-    i64 t1 = pm_now_us();
+    CprimeProc p;
+    i64 t0 = cprime_now_us();
+    if (!cprime_spawn(cmd, &p)) return r;
+    i64 t1 = cprime_now_us();
     r.exit = p.exit;
     samples[i] = t1 - t0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  r.median_us = pm_median(samples, runs);
+  r.median_us = cprime_median(samples, runs);
   r.min_us = samples[0];
   return r;
 }
 
 static int gate_calibrate() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  pm_mkdir("build");
-  pm_mkdir("baseline");
-  pm_mkdir("tests");
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_mkdir("build");
+  cprime_mkdir("baseline");
+  cprime_mkdir("tests");
 
   // The empty translation unit is the smallest honest compile the rig can time
   // before the corpus exists.
-  pm_write_file("build/empty.cpp", "", 0);
+  cprime_write_file("build/empty.cpp", "", 0);
 
-  Timing help       = pm_time_command("build/cprime.exe -h", 15);
-  Timing empty      = pm_time_command("build/cprime.exe build/empty.cpp", 15);
+  Timing help       = cprime_time_command("build/cprime.exe -h", 15);
+  Timing empty      = cprime_time_command("build/cprime.exe build/empty.cpp", 15);
   // No -nostdinc here: cpc pre-includes its own header, and the preprocess
   // comparison is against cpc as it ships.
-  Timing cpc_empty  = pm_time_command("../cprime_old/cpc.exe -E build/empty.cpp", 15);
-  Timing cpc_verify = pm_time_command("../cprime_old/cpc.exe -v", 15);
+  Timing cpc_empty  = cprime_time_command("../cprime_old/cpc.exe -E build/empty.cpp", 15);
+  Timing cpc_verify = cprime_time_command("../cprime_old/cpc.exe -v", 15);
   if (help.median_us < 0 || empty.median_us < 0
       || cpc_empty.median_us < 0 || cpc_verify.median_us < 0) {
-    pm_ws(o, "FAIL: a timed command could not be started (is cprime built?)\r\n");
+    cprime_ws(o, "FAIL: a timed command could not be started (is cprime built?)\r\n");
     return 1;
   }
 
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 16);
 
@@ -591,7 +591,7 @@ static int gate_calibrate() {
   rows[3] = &cpc_verify;
   for (u32 i = 0; i < 4; i++) {
     text_str(&t, names[i]);
-    u64 pad = pm_len(names[i]);
+    u64 pad = cprime_len(names[i]);
     while (pad < 36) { text_str(&t, " "); pad++; }
     text_u64(&t, rows[i]->runs);
     text_str(&t, "     ");
@@ -608,13 +608,13 @@ static int gate_calibrate() {
                  ? (u64)((empty.median_us * 1000) / cpc_empty.median_us) : 0);
   text_str(&t, " / 1000\r\n");
   text_str(&t, "timeout-ms: ");
-  text_u64(&t, PM_FUZZ_TIMEOUT_MS);
+  text_u64(&t, CPRIME_FUZZ_TIMEOUT_MS);
   text_line(&t, "  (a corpus input slower than this is a hang, not a slow compile)");
   text_line(&t, "floors: see plan.md, `The target curve`.");
 
-  pm_write_file("baseline/rig.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("baseline/rig.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return 0;
 }
 
@@ -628,21 +628,21 @@ static u32   g_c_ncases;
 
 static void c_walk(cstr dir) {
   char pattern[512];
-  pm_copy(pattern, sizeof(pattern), dir);
-  pm_append(pattern, sizeof(pattern), "/*");
-  PmFindData fd;
+  cprime_copy(pattern, sizeof(pattern), dir);
+  cprime_append(pattern, sizeof(pattern), "/*");
+  CprimeFindData fd;
   handle find = FindFirstFileA(pattern, &fd);
-  if ((u64)find == PM_INVALID_HANDLE) return;
+  if ((u64)find == CPRIME_INVALID_HANDLE) return;
   for (;;) {
-    if (!(fd.attrs & PM_ATTR_DIRECTORY)
-        && (pm_path_has_ext(fd.name, ".c") || pm_path_has_ext(fd.name, ".cpp"))
+    if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)
+        && (cprime_path_has_ext(fd.name, ".c") || cprime_path_has_ext(fd.name, ".cpp"))
         && g_c_ncases < 256) {
       char path[512];
-      pm_copy(path, sizeof(path), dir);
-      pm_append(path, sizeof(path), "/");
-      pm_append(path, sizeof(path), fd.name);
-      pm_copy(g_c_cases[g_c_ncases].path, 512, path);
-      pm_copy(g_c_cases[g_c_ncases].name, 256, fd.name);
+      cprime_copy(path, sizeof(path), dir);
+      cprime_append(path, sizeof(path), "/");
+      cprime_append(path, sizeof(path), fd.name);
+      cprime_copy(g_c_cases[g_c_ncases].path, 512, path);
+      cprime_copy(g_c_cases[g_c_ncases].name, 256, fd.name);
       g_c_ncases++;
     }
     if (!FindNextFileA(find, &fd)) break;
@@ -697,17 +697,17 @@ static int behaviour_gate(cstr dir, cstr golden_dir, cstr report, int record) {
 // against the recorded goldens.
 static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int record,
                                 cstr pairs) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  pm_mkdir("build");
-  pm_mkdir("tests");
-  pm_mkdir("tests/golden");
-  pm_mkdir(golden_dir);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_mkdir("build");
+  cprime_mkdir("tests");
+  cprime_mkdir("tests/golden");
+  cprime_mkdir(golden_dir);
   g_c_ncases = 0;
   c_walk(dir);
 
   u32 passed = 0, failed = 0, recorded = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_str(&t, "gate: behaviour corpus ");
@@ -717,17 +717,17 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
   for (u32 i = 0; i < g_c_ncases; i++) {
     CCase* c = &g_c_cases[i];
     char exe[512];
-    pm_copy(exe, sizeof(exe), "build/c-");
-    pm_append(exe, sizeof(exe), c->name);
-    pm_append(exe, sizeof(exe), ".exe");
+    cprime_copy(exe, sizeof(exe), "build/c-");
+    cprime_append(exe, sizeof(exe), c->name);
+    cprime_append(exe, sizeof(exe), ".exe");
 
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o ");
-    pm_append(cmd, sizeof(cmd), exe);
-    pm_append(cmd, sizeof(cmd), " ");
-    pm_append(cmd, sizeof(cmd), c->path);
-    PmProc build;
-    if (!pm_spawn(cmd, &build)) {
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o ");
+    cprime_append(cmd, sizeof(cmd), exe);
+    cprime_append(cmd, sizeof(cmd), " ");
+    cprime_append(cmd, sizeof(cmd), c->path);
+    CprimeProc build;
+    if (!cprime_spawn(cmd, &build)) {
       text_str(&t, "  "); text_str(&t, c->name);
       text_line(&t, ": could not start cprime");
       failed++;
@@ -746,34 +746,34 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
       }
       text_str(&t, ")\r\n");
     }
-    pm_proc_free(&build);
+    cprime_proc_free(&build);
     if (!build_ok) { failed++; continue; }
 
-    PmProc run;
-    if (!pm_spawn(exe, &run)) {
+    CprimeProc run;
+    if (!cprime_spawn(exe, &run)) {
       text_str(&t, "  "); text_str(&t, c->name);
       text_line(&t, ": the program could not be started");
       failed++;
       continue;
     }
-    u8* golden = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                                   PM_PAGE_READWRITE);
+    u8* golden = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                                   CPRIME_PAGE_READWRITE);
     Text g;
     text_init(&g, golden, 1 << 18);
     c_golden_text(run.exit, run.out, run.out_len, &g);
 
     char gpath[1024];
-    pm_copy(gpath, sizeof(gpath), golden_dir);
-    pm_append(gpath, sizeof(gpath), "/");
-    pm_append(gpath, sizeof(gpath), c->name);
-    pm_append(gpath, sizeof(gpath), ".txt");
+    cprime_copy(gpath, sizeof(gpath), golden_dir);
+    cprime_append(gpath, sizeof(gpath), "/");
+    cprime_append(gpath, sizeof(gpath), c->name);
+    cprime_append(gpath, sizeof(gpath), ".txt");
     if (record) {
-      pm_write_file(gpath, g.p, g.n);
+      cprime_write_file(gpath, g.p, g.n);
       recorded++;
       passed++;
     } else {
-      PmBytes mine;
-      if (!pm_read_file(gpath, &mine)) {
+      CprimeBytes mine;
+      if (!cprime_read_file(gpath, &mine)) {
         text_str(&t, "  "); text_str(&t, c->name);
         text_line(&t, ": no golden (run -Gate c -Record first)");
         failed++;
@@ -785,8 +785,8 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
         failed++;
       }
     }
-    VirtualFree(golden, 0, PM_MEM_RELEASE);
-    pm_proc_free(&run);
+    VirtualFree(golden, 0, CPRIME_MEM_RELEASE);
+    cprime_proc_free(&run);
   }
 
   text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
@@ -801,8 +801,8 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
     // is the control (moving a declaration that a dependent call finds by ADL
     // changes nothing).  The verdict is checked against the goldens, which the
     // case loop above just confirmed the compiler still reproduces.
-    PmBytes man;
-    if (!pm_read_file(pairs, &man)) {
+    CprimeBytes man;
+    if (!cprime_read_file(pairs, &man)) {
       text_str(&t, "  missing manifest: "); text_line(&t, pairs);
       failed++;
     } else {
@@ -832,34 +832,34 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
           if (k) nw++;
         }
         if (nw < 3) continue;
-        int want_same = pm_eq(w[1], "same");
-        int want_diff = pm_eq(w[1], "differs");
+        int want_same = cprime_eq(w[1], "same");
+        int want_diff = cprime_eq(w[1], "differs");
         if (!want_same && !want_diff) continue;
         npairs++;
         // Read both goldens (a `-Record` run has just written them).
         char ga[1024], gb[1024];
-        pm_copy(ga, sizeof(ga), golden_dir);
-        pm_append(ga, sizeof(ga), "/");
-        pm_append(ga, sizeof(ga), w[0]);
+        cprime_copy(ga, sizeof(ga), golden_dir);
+        cprime_append(ga, sizeof(ga), "/");
+        cprime_append(ga, sizeof(ga), w[0]);
         // The behaviour loop keys the golden on the file name, extension and
         // all; a manifest line may name the case either way.
-        u64 la = pm_len(ga);
-        pm_append(ga, sizeof(ga), ((la >= 4 && pm_eq(ga + la - 4, ".cpp")) ? ".txt" : ".cpp.txt"));
-        pm_copy(gb, sizeof(gb), golden_dir);
-        pm_append(gb, sizeof(gb), "/");
-        pm_append(gb, sizeof(gb), w[2]);
-        u64 lb = pm_len(gb);
-        pm_append(gb, sizeof(gb), ((lb >= 4 && pm_eq(gb + lb - 4, ".cpp")) ? ".txt" : ".cpp.txt"));
-        PmBytes a, b;
-        int have_a = pm_read_file(ga, &a);
-        int have_b = pm_read_file(gb, &b);
+        u64 la = cprime_len(ga);
+        cprime_append(ga, sizeof(ga), ((la >= 4 && cprime_eq(ga + la - 4, ".cpp")) ? ".txt" : ".cpp.txt"));
+        cprime_copy(gb, sizeof(gb), golden_dir);
+        cprime_append(gb, sizeof(gb), "/");
+        cprime_append(gb, sizeof(gb), w[2]);
+        u64 lb = cprime_len(gb);
+        cprime_append(gb, sizeof(gb), ((lb >= 4 && cprime_eq(gb + lb - 4, ".cpp")) ? ".txt" : ".cpp.txt"));
+        CprimeBytes a, b;
+        int have_a = cprime_read_file(ga, &a);
+        int have_b = cprime_read_file(gb, &b);
         if (!have_a || !have_b) {
           text_str(&t, "  pair "); text_str(&t, w[0]);
           text_str(&t, " / "); text_str(&t, w[2]);
           text_line(&t, ": a golden is missing");
           nbad++;
         } else {
-          int same = (a.len == b.len) && pm_eq_n((cstr)a.data, (cstr)b.data, a.len);
+          int same = (a.len == b.len) && cprime_eq_n((cstr)a.data, (cstr)b.data, a.len);
           if (want_same != same) {
             text_str(&t, "  pair "); text_str(&t, w[0]);
             text_str(&t, " / "); text_str(&t, w[2]);
@@ -869,10 +869,10 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
             nbad++;
           }
         }
-        if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
-        if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
+        if (have_a) VirtualFree(a.data, 0, CPRIME_MEM_RELEASE);
+        if (have_b) VirtualFree(b.data, 0, CPRIME_MEM_RELEASE);
       }
-      VirtualFree(man.data, 0, PM_MEM_RELEASE);
+      VirtualFree(man.data, 0, CPRIME_MEM_RELEASE);
       text_str(&t, "pairs: "); text_u64(&t, npairs);
       text_str(&t, ", wrong: "); text_u64(&t, nbad);
       text_str(&t, "\r\n");
@@ -880,9 +880,9 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
     }
   }
   text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file(report, t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file(report, t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return failed == 0 ? 0 : 1;
 }
 
@@ -899,8 +899,8 @@ static int gate_cpp(int record) {
 // vocabulary declares only defined labels, so the comparison is over the
 // payload each object ultimately links.
 static int coff_sections_equal(cstr ap, cstr bp) {
-  PmBytes a, b;
-  if (!pm_read_file(ap, &a) || !pm_read_file(bp, &b)) return 0;
+  CprimeBytes a, b;
+  if (!cprime_read_file(ap, &a) || !cprime_read_file(bp, &b)) return 0;
   int ok = 0;
   if (a.len >= 20 && b.len >= 20) {
     u32 na = (u32)a.data[2] | ((u32)a.data[3] << 8);
@@ -931,8 +931,8 @@ static int coff_sections_equal(cstr ap, cstr bp) {
         if (a.data[pa + k] != b.data[pb + k]) { ok = 0; break; }
     }
   }
-  VirtualFree(a.data, 0, PM_MEM_RELEASE);
-  VirtualFree(b.data, 0, PM_MEM_RELEASE);
+  VirtualFree(a.data, 0, CPRIME_MEM_RELEASE);
+  VirtualFree(b.data, 0, CPRIME_MEM_RELEASE);
   return ok;
 }
 
@@ -943,13 +943,13 @@ static int coff_sections_equal(cstr ap, cstr bp) {
 // linked and run, and -Sbytes is checked against the direct object at section
 // granularity.
 static int gate_asm(void) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G2.5 mnemonic -S, assembler, preprocessing, inline asm, mixed linking");
-  pm_mkdir("build");
+  cprime_mkdir("build");
   static const cstr clean[] = {
     "build/asm-roundtrip.s", "build/asm-roundtrip.obj", "build/asm-roundtrip.exe",
     "build/asm-shapes.s", "build/asm-shapes.obj", "build/asm-shapes.exe",
@@ -972,94 +972,94 @@ static int gate_asm(void) {
     DeleteFileA(clean[i]);
 
   int emitted = 0, assembled = 0, linked = 0, ran = 0, text_ok = 0;
-  PmProc p;
-  if (pm_spawn("build/cprime.exe -S -o build/asm-roundtrip.s tests/asm/roundtrip.cpp", &p)) {
-    emitted = p.exit == 0 && pm_file_exists("build/asm-roundtrip.s");
-    pm_proc_free(&p);
+  CprimeProc p;
+  if (cprime_spawn("build/cprime.exe -S -o build/asm-roundtrip.s tests/asm/roundtrip.cpp", &p)) {
+    emitted = p.exit == 0 && cprime_file_exists("build/asm-roundtrip.s");
+    cprime_proc_free(&p);
   }
-  PmBytes asm_text;
-  if (pm_read_file("build/asm-roundtrip.s", &asm_text)) {
-    text_ok = pm_contains(asm_text.data, asm_text.len, ".globl main")
-              && pm_contains(asm_text.data, asm_text.len, "pushq %r15")
-              && pm_contains(asm_text.data, asm_text.len, "movq ")
-              && pm_contains(asm_text.data, asm_text.len, "call ");
-    VirtualFree(asm_text.data, 0, PM_MEM_RELEASE);
+  CprimeBytes asm_text;
+  if (cprime_read_file("build/asm-roundtrip.s", &asm_text)) {
+    text_ok = cprime_contains(asm_text.data, asm_text.len, ".globl main")
+              && cprime_contains(asm_text.data, asm_text.len, "pushq %r15")
+              && cprime_contains(asm_text.data, asm_text.len, "movq ")
+              && cprime_contains(asm_text.data, asm_text.len, "call ");
+    VirtualFree(asm_text.data, 0, CPRIME_MEM_RELEASE);
   }
   text_line(&t, emitted ? "-S wrote mnemonic text: yes" : "-S wrote mnemonic text: FAIL");
   text_line(&t, text_ok ? "-S contains labels and mnemonics: yes"
                         : "-S contains labels and mnemonics: FAIL");
 
   if (emitted) {
-    if (pm_spawn("build/cprime.exe -c -o build/asm-roundtrip.obj build/asm-roundtrip.s", &p)) {
-      assembled = p.exit == 0 && pm_file_exists("build/asm-roundtrip.obj");
-      pm_proc_free(&p);
+    if (cprime_spawn("build/cprime.exe -c -o build/asm-roundtrip.obj build/asm-roundtrip.s", &p)) {
+      assembled = p.exit == 0 && cprime_file_exists("build/asm-roundtrip.obj");
+      cprime_proc_free(&p);
     }
   }
   text_line(&t, assembled ? "mnemonic text -> object: yes" : "mnemonic text -> object: FAIL");
   if (assembled) {
-    if (pm_spawn("build/cprime.exe build/asm-roundtrip.obj -o build/asm-roundtrip.exe", &p)) {
-      linked = p.exit == 0 && pm_file_exists("build/asm-roundtrip.exe");
-      pm_proc_free(&p);
+    if (cprime_spawn("build/cprime.exe build/asm-roundtrip.obj -o build/asm-roundtrip.exe", &p)) {
+      linked = p.exit == 0 && cprime_file_exists("build/asm-roundtrip.exe");
+      cprime_proc_free(&p);
     }
   }
   if (linked) {
-    if (pm_spawn("build/asm-roundtrip.exe", &p)) {
-      ran = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
-      pm_proc_free(&p);
+    if (cprime_spawn("build/asm-roundtrip.exe", &p)) {
+      ran = p.exit == 0 && cprime_contains(p.out, p.out_len, "asm 37");
+      cprime_proc_free(&p);
     }
   }
   text_line(&t, ran ? "-S round trip ran: asm 37" : "-S round trip: FAIL");
 
   int shapes = 0;
-  if (pm_spawn("build/cprime.exe -S -o build/asm-shapes.s tests/asm/roundtrip_shapes.cpp", &p)) {
+  if (cprime_spawn("build/cprime.exe -S -o build/asm-shapes.s tests/asm/roundtrip_shapes.cpp", &p)) {
     shapes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   int shape_mnemonics = 0;
   if (shapes) {
-    PmBytes st;
-    if (pm_read_file("build/asm-shapes.s", &st)) {
+    CprimeBytes st;
+    if (cprime_read_file("build/asm-shapes.s", &st)) {
       shape_mnemonics =
-          pm_contains(st.data, st.len, "addsd ")
-          && pm_contains(st.data, st.len, "idivq ")
-          && pm_contains(st.data, st.len, "shrq ")
-          && pm_contains(st.data, st.len, "rep stosq")
-          && pm_contains(st.data, st.len, "lock cmpxchg")
-          && pm_contains(st.data, st.len, "paddd ")
-          && pm_contains(st.data, st.len, "packuswb ")
-          && pm_contains(st.data, st.len, "ucomisd ");
-      VirtualFree(st.data, 0, PM_MEM_RELEASE);
+          cprime_contains(st.data, st.len, "addsd ")
+          && cprime_contains(st.data, st.len, "idivq ")
+          && cprime_contains(st.data, st.len, "shrq ")
+          && cprime_contains(st.data, st.len, "rep stosq")
+          && cprime_contains(st.data, st.len, "lock cmpxchg")
+          && cprime_contains(st.data, st.len, "paddd ")
+          && cprime_contains(st.data, st.len, "packuswb ")
+          && cprime_contains(st.data, st.len, "ucomisd ");
+      VirtualFree(st.data, 0, CPRIME_MEM_RELEASE);
     }
     shapes = shape_mnemonics;
   }
-  if (shapes && pm_spawn("build/cprime.exe -c -o build/asm-shapes.obj build/asm-shapes.s", &p)) {
+  if (shapes && cprime_spawn("build/cprime.exe -c -o build/asm-shapes.obj build/asm-shapes.s", &p)) {
     shapes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (shapes && pm_spawn("build/cprime.exe build/asm-shapes.obj -o build/asm-shapes.exe", &p)) {
+  if (shapes && cprime_spawn("build/cprime.exe build/asm-shapes.obj -o build/asm-shapes.exe", &p)) {
     shapes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (shapes && pm_spawn("build/asm-shapes.exe", &p)) {
-    shapes = p.exit == 0 && pm_contains(p.out, p.out_len, "asm shapes 42");
-    pm_proc_free(&p);
+  if (shapes && cprime_spawn("build/asm-shapes.exe", &p)) {
+    shapes = p.exit == 0 && cprime_contains(p.out, p.out_len, "asm shapes 42");
+    cprime_proc_free(&p);
   }
   text_line(&t, shapes && shape_mnemonics
                     ? "-S wide emitter-shape round trip: asm shapes 42"
                     : "-S wide emitter-shape round trip: FAIL");
 
   int bytes_direct = 0, bytes_exact = 0, bytes_asm = 0;
-  if (pm_spawn("build/cprime.exe -c -o build/asm-byte-direct.obj tests/asm/roundtrip.cpp", &p)) {
-    bytes_direct = p.exit == 0 && pm_file_exists("build/asm-byte-direct.obj");
-    pm_proc_free(&p);
+  if (cprime_spawn("build/cprime.exe -c -o build/asm-byte-direct.obj tests/asm/roundtrip.cpp", &p)) {
+    bytes_direct = p.exit == 0 && cprime_file_exists("build/asm-byte-direct.obj");
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe -Sbytes -o build/asm-bytes.s tests/asm/roundtrip.cpp", &p)) {
-    bytes_exact = p.exit == 0 && pm_file_exists("build/asm-bytes.s");
-    pm_proc_free(&p);
+  if (cprime_spawn("build/cprime.exe -Sbytes -o build/asm-bytes.s tests/asm/roundtrip.cpp", &p)) {
+    bytes_exact = p.exit == 0 && cprime_file_exists("build/asm-bytes.s");
+    cprime_proc_free(&p);
   }
-  if (bytes_exact && pm_spawn("build/cprime.exe -c -o build/asm-bytes.obj build/asm-bytes.s", &p)) {
-    bytes_asm = p.exit == 0 && pm_file_exists("build/asm-bytes.obj");
-    pm_proc_free(&p);
+  if (bytes_exact && cprime_spawn("build/cprime.exe -c -o build/asm-bytes.obj build/asm-bytes.s", &p)) {
+    bytes_asm = p.exit == 0 && cprime_file_exists("build/asm-bytes.obj");
+    cprime_proc_free(&p);
   }
   bytes_exact = bytes_direct && bytes_exact && bytes_asm
                 && coff_sections_equal("build/asm-byte-direct.obj",
@@ -1067,95 +1067,95 @@ static int gate_asm(void) {
   text_line(&t, bytes_exact ? "-Sbytes section bytes: exact" : "-Sbytes section bytes: FAIL");
 
   int hand = 0, hand_exit = 0;
-  if (pm_spawn("build/cprime.exe tests/asm/hello.s -o build/asm-hello.exe", &p)) {
-    hand = p.exit == 0 && pm_file_exists("build/asm-hello.exe");
-    pm_proc_free(&p);
+  if (cprime_spawn("build/cprime.exe tests/asm/hello.s -o build/asm-hello.exe", &p)) {
+    hand = p.exit == 0 && cprime_file_exists("build/asm-hello.exe");
+    cprime_proc_free(&p);
   }
-  if (hand && pm_spawn("build/asm-hello.exe", &p)) {
+  if (hand && cprime_spawn("build/asm-hello.exe", &p)) {
     hand_exit = p.exit;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   hand = hand && hand_exit == 42;
   text_line(&t, hand ? "mnemonic .s links and returns 42: yes"
                      : "mnemonic .s links and returns 42: FAIL");
 
   int features = 0, mixed = 0, macros = 0, inline_ok = 0, inline_rt = 0;
-  if (pm_spawn("build/cprime.exe tests/asm/features.s tests/asm/features_main.cpp -o build/asm-features.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/asm/features.s tests/asm/features_main.cpp -o build/asm-features.exe", &p)) {
     features = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (features && pm_spawn("build/asm-features.exe", &p)) {
+  if (features && cprime_spawn("build/asm-features.exe", &p)) {
     features = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, features ? "assembler directives, expressions, FP/MMX/SSE, prefixes: pass"
                          : "assembler directives, expressions, FP/MMX/SSE, prefixes: FAIL");
 
-  if (pm_spawn("build/cprime.exe tests/asm/mixed_main.cpp tests/asm/mixed_add.s -o build/asm-mixed.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/asm/mixed_main.cpp tests/asm/mixed_add.s -o build/asm-mixed.exe", &p)) {
     mixed = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (mixed && pm_spawn("build/asm-mixed.exe", &p)) {
+  if (mixed && cprime_spawn("build/asm-mixed.exe", &p)) {
     mixed = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, mixed ? "mixed C++/.s module link and run: yes"
                       : "mixed C++/.s module link and run: FAIL");
 
-  if (pm_spawn("build/cprime.exe tests/asm/macros_main.cpp tests/asm/macros.S -o build/asm-macros.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/asm/macros_main.cpp tests/asm/macros.S -o build/asm-macros.exe", &p)) {
     macros = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (macros && pm_spawn("build/asm-macros.exe", &p)) {
+  if (macros && cprime_spawn("build/asm-macros.exe", &p)) {
     macros = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, macros ? ".S macros, conditionals, and include: yes"
                        : ".S macros, conditionals, and include: FAIL");
 
-  if (pm_spawn("build/cprime.exe tests/asm/inline.cpp -o build/asm-inline.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/asm/inline.cpp -o build/asm-inline.exe", &p)) {
     inline_ok = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (inline_ok && pm_spawn("build/asm-inline.exe", &p)) {
+  if (inline_ok && cprime_spawn("build/asm-inline.exe", &p)) {
     inline_ok = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (inline_ok && pm_spawn("build/cprime.exe -S -o build/asm-inline.s tests/asm/inline.cpp", &p)) {
+  if (inline_ok && cprime_spawn("build/cprime.exe -S -o build/asm-inline.s tests/asm/inline.cpp", &p)) {
     inline_rt = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (inline_rt && pm_spawn("build/cprime.exe -c -o build/asm-inline.obj build/asm-inline.s", &p)) {
+  if (inline_rt && cprime_spawn("build/cprime.exe -c -o build/asm-inline.obj build/asm-inline.s", &p)) {
     inline_rt = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (inline_rt && pm_spawn("build/cprime.exe build/asm-inline.obj -o build/asm-inline.rt.exe", &p)) {
+  if (inline_rt && cprime_spawn("build/cprime.exe build/asm-inline.obj -o build/asm-inline.rt.exe", &p)) {
     inline_rt = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (inline_rt && pm_spawn("build/asm-inline.rt.exe", &p)) {
+  if (inline_rt && cprime_spawn("build/asm-inline.rt.exe", &p)) {
     inline_rt = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, inline_ok && inline_rt ? "general inline asm and -S round trip: yes"
                                        : "general inline asm and -S round trip: FAIL");
 
   int global_asm = 0, bswap_inline = 0;
-  if (pm_spawn("build/cprime.exe tests/asm/global_asm.cpp -o build/asm-global.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/asm/global_asm.cpp -o build/asm-global.exe", &p)) {
     global_asm = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (global_asm && pm_spawn("build/asm-global.exe", &p)) {
+  if (global_asm && cprime_spawn("build/asm-global.exe", &p)) {
     global_asm = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe tests/cl/gnu_asm_bswap.cpp -o build/asm-bswap.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/cl/gnu_asm_bswap.cpp -o build/asm-bswap.exe", &p)) {
     bswap_inline = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (bswap_inline && pm_spawn("build/asm-bswap.exe", &p)) {
+  if (bswap_inline && cprime_spawn("build/asm-bswap.exe", &p)) {
     bswap_inline = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, global_asm ? "file-scope asm definition links: yes"
                            : "file-scope asm definition links: FAIL");
@@ -1164,44 +1164,44 @@ static int gate_asm(void) {
 
   int pre_stdout = 0, pre_file = 0, pre_s_comments = 0, pre_multi = 0;
   int pre_dash = 0, pre_c = 0;
-  if (pm_spawn("build/cprime.exe -E tests/asm/macros.S", &p)) {
+  if (cprime_spawn("build/cprime.exe -E tests/asm/macros.S", &p)) {
     pre_stdout = p.exit == 0
-                 && pm_contains(p.out, p.out_len, "movl $42, %eax")
-                 && !pm_contains(p.out, p.out_len, "ASM_ANSWER")
-                 && !pm_contains(p.out, p.out_len, "#if");
-    pm_proc_free(&p);
+                 && cprime_contains(p.out, p.out_len, "movl $42, %eax")
+                 && !cprime_contains(p.out, p.out_len, "ASM_ANSWER")
+                 && !cprime_contains(p.out, p.out_len, "#if");
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe -E tests/asm/macros.S -o build/asm-macros.i", &p)) {
-    PmBytes f;
+  if (cprime_spawn("build/cprime.exe -E tests/asm/macros.S -o build/asm-macros.i", &p)) {
+    CprimeBytes f;
     f.data = 0;
-    if (p.exit == 0 && pm_read_file("build/asm-macros.i", &f)) {
-      pre_file = pm_contains(f.data, f.len, "movl $42, %eax")
-                 && !pm_contains(f.data, f.len, "ASM_ANSWER");
-      VirtualFree(f.data, 0, PM_MEM_RELEASE);
+    if (p.exit == 0 && cprime_read_file("build/asm-macros.i", &f)) {
+      pre_file = cprime_contains(f.data, f.len, "movl $42, %eax")
+                 && !cprime_contains(f.data, f.len, "ASM_ANSWER");
+      VirtualFree(f.data, 0, CPRIME_MEM_RELEASE);
     }
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe -E tests/asm/hello.s", &p)) {
+  if (cprime_spawn("build/cprime.exe -E tests/asm/hello.s", &p)) {
     pre_s_comments = p.exit == 0
-                     && pm_contains(p.out, p.out_len, "main:")
-                     && pm_contains(p.out, p.out_len, "movl $42, %eax");
-    pm_proc_free(&p);
+                     && cprime_contains(p.out, p.out_len, "main:")
+                     && cprime_contains(p.out, p.out_len, "movl $42, %eax");
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe -E tests/asm/hello.s tests/asm/macros.S", &p)) {
+  if (cprime_spawn("build/cprime.exe -E tests/asm/hello.s tests/asm/macros.S", &p)) {
     pre_multi = p.exit == 0
-                && pm_contains(p.out, p.out_len, "main:")
-                && pm_contains(p.out, p.out_len, "asm_pre_answer:");
-    pm_proc_free(&p);
+                && cprime_contains(p.out, p.out_len, "main:")
+                && cprime_contains(p.out, p.out_len, "asm_pre_answer:");
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe -E -o - tests/asm/macros.S", &p)) {
-    pre_dash = p.exit == 0 && pm_contains(p.out, p.out_len, "movl $42, %eax");
-    pm_proc_free(&p);
+  if (cprime_spawn("build/cprime.exe -E -o - tests/asm/macros.S", &p)) {
+    pre_dash = p.exit == 0 && cprime_contains(p.out, p.out_len, "movl $42, %eax");
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("build/cprime.exe -E tests/c/basics.c -o build/asm-pre-c.i", &p)) {
-    pre_c = p.exit == 0 && pm_file_exists("build/asm-pre-c.i")
-            && !pm_file_exists("build/asm-pre-c.obj")
-            && !pm_file_exists("build/asm-pre-c.exe");
-    pm_proc_free(&p);
+  if (cprime_spawn("build/cprime.exe -E tests/c/basics.c -o build/asm-pre-c.i", &p)) {
+    pre_c = p.exit == 0 && cprime_file_exists("build/asm-pre-c.i")
+            && !cprime_file_exists("build/asm-pre-c.obj")
+            && !cprime_file_exists("build/asm-pre-c.exe");
+    cprime_proc_free(&p);
   }
   text_line(&t, pre_stdout && pre_file && pre_s_comments && pre_multi
                    && pre_dash && pre_c
@@ -1209,155 +1209,155 @@ static int gate_asm(void) {
                     : "-E assembly and -o file/stdout: FAIL");
 
   int line_macros = 0;
-  if (pm_spawn("build/cprime.exe -E tests/asm/line_macros.S", &p)) {
+  if (cprime_spawn("build/cprime.exe -E tests/asm/line_macros.S", &p)) {
     line_macros = p.exit == 0
-                  && pm_contains(p.out, p.out_len, "\r\n20\r\n")
-                  && pm_contains(p.out, p.out_len, "\r\n40\r\n")
-                  && pm_contains(p.out, p.out_len, "\r\n60 \"line_after.h\"");
-    pm_proc_free(&p);
+                  && cprime_contains(p.out, p.out_len, "\r\n20\r\n")
+                  && cprime_contains(p.out, p.out_len, "\r\n40\r\n")
+                  && cprime_contains(p.out, p.out_len, "\r\n60 \"line_after.h\"");
+    cprime_proc_free(&p);
   }
   text_line(&t, line_macros ? "-E expands #line file and line macros: yes"
                             : "-E expands #line file and line macros: FAIL");
 
   int named_variadic = 0;
-  if (pm_spawn("build/cprime.exe tests/asm/named_variadic.S -o build/asm-named-variadic.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe tests/asm/named_variadic.S -o build/asm-named-variadic.exe", &p)) {
     named_variadic = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (named_variadic && pm_spawn("build/asm-named-variadic.exe", &p)) {
+  if (named_variadic && cprime_spawn("build/asm-named-variadic.exe", &p)) {
     named_variadic = p.exit == 42;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, named_variadic ? "GNU named variadic .S macro expands and runs: yes"
                                : "GNU named variadic .S macro expands and runs: FAIL");
 
   int pp_text = 0;
-  if (pm_spawn("build/cprime.exe -S tests/asm/macros.S -o build/asm-macros-text.s", &p)) {
-    PmBytes f;
+  if (cprime_spawn("build/cprime.exe -S tests/asm/macros.S -o build/asm-macros-text.s", &p)) {
+    CprimeBytes f;
     f.data = 0;
-    if (p.exit == 0 && pm_read_file("build/asm-macros-text.s", &f)) {
-      pp_text = pm_contains(f.data, f.len, "movl $42, %eax")
-                && !pm_contains(f.data, f.len, "ASM_ANSWER")
-                && !pm_contains(f.data, f.len, "#if");
-      VirtualFree(f.data, 0, PM_MEM_RELEASE);
+    if (p.exit == 0 && cprime_read_file("build/asm-macros-text.s", &f)) {
+      pp_text = cprime_contains(f.data, f.len, "movl $42, %eax")
+                && !cprime_contains(f.data, f.len, "ASM_ANSWER")
+                && !cprime_contains(f.data, f.len, "#if");
+      VirtualFree(f.data, 0, CPRIME_MEM_RELEASE);
     }
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pp_text && pm_spawn("build/cprime.exe -c build/asm-macros-text.s -o build/asm-macros-text.obj", &p)) {
+  if (pp_text && cprime_spawn("build/cprime.exe -c build/asm-macros-text.s -o build/asm-macros-text.obj", &p)) {
     pp_text = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pp_text && pm_spawn("build/cprime.exe tests/asm/macros_main.cpp build/asm-macros-text.obj -o build/asm-macros-text.exe", &p)) {
+  if (pp_text && cprime_spawn("build/cprime.exe tests/asm/macros_main.cpp build/asm-macros-text.obj -o build/asm-macros-text.exe", &p)) {
     pp_text = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pp_text && pm_spawn("build/asm-macros-text.exe", &p)) {
+  if (pp_text && cprime_spawn("build/asm-macros-text.exe", &p)) {
     pp_text = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, pp_text ? "-S .S preprocessed text reassembles and runs: yes"
                         : "-S .S preprocessed text reassembles and runs: FAIL");
 
   int pp_bytes = 0;
-  if (pm_spawn("build/cprime.exe -c tests/asm/macros.S -o build/asm-macros-direct.obj", &p)) {
+  if (cprime_spawn("build/cprime.exe -c tests/asm/macros.S -o build/asm-macros-direct.obj", &p)) {
     pp_bytes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pp_bytes && pm_spawn("build/cprime.exe -Sbytes tests/asm/macros.S -o build/asm-macros-bytes.s", &p)) {
+  if (pp_bytes && cprime_spawn("build/cprime.exe -Sbytes tests/asm/macros.S -o build/asm-macros-bytes.s", &p)) {
     pp_bytes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pp_bytes && pm_spawn("build/cprime.exe -c build/asm-macros-bytes.s -o build/asm-macros-bytes.obj", &p)) {
+  if (pp_bytes && cprime_spawn("build/cprime.exe -c build/asm-macros-bytes.s -o build/asm-macros-bytes.obj", &p)) {
     pp_bytes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   pp_bytes = pp_bytes
              && coff_sections_equal("build/asm-macros-direct.obj",
                                     "build/asm-macros-bytes.obj");
-  if (pp_bytes && pm_spawn("build/cprime.exe tests/asm/macros_main.cpp build/asm-macros-bytes.obj -o build/asm-macros-bytes.exe", &p)) {
+  if (pp_bytes && cprime_spawn("build/cprime.exe tests/asm/macros_main.cpp build/asm-macros-bytes.obj -o build/asm-macros-bytes.exe", &p)) {
     pp_bytes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pp_bytes && pm_spawn("build/asm-macros-bytes.exe", &p)) {
+  if (pp_bytes && cprime_spawn("build/asm-macros-bytes.exe", &p)) {
     pp_bytes = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, pp_bytes ? "-Sbytes .S matches direct object and runs: yes"
                          : "-Sbytes .S matches direct object and runs: FAIL");
 
   int typed = 0, forced_c = 0, forced_bin = 0;
-  if (pm_spawn("build/cprime.exe -x a tests/asm/typed_add.src -x n tests/asm/mixed_main.cpp -o build/asm-typed.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe -x a tests/asm/typed_add.src -x n tests/asm/mixed_main.cpp -o build/asm-typed.exe", &p)) {
     typed = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (typed && pm_spawn("build/asm-typed.exe", &p)) {
+  if (typed && cprime_spawn("build/asm-typed.exe", &p)) {
     typed = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, typed ? "-x a preprocesses arbitrary input; -x n restores auto: yes"
                       : "-x a preprocesses arbitrary input; -x n restores auto: FAIL");
 
-  if (pm_spawn("build/cprime.exe -x c tests/asm/c_forced.txt -o build/asm-c-forced.exe", &p)) {
+  if (cprime_spawn("build/cprime.exe -x c tests/asm/c_forced.txt -o build/asm-c-forced.exe", &p)) {
     forced_c = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (forced_c && pm_spawn("build/asm-c-forced.exe", &p)) {
+  if (forced_c && cprime_spawn("build/asm-c-forced.exe", &p)) {
     forced_c = p.exit == 42;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, forced_c ? "-x c compiles a non-C extension: yes"
                          : "-x c compiles a non-C extension: FAIL");
 
-  if (pm_spawn("build/cprime.exe -c tests/asm/hello.s -o build/asm-blink.obj", &p)) {
+  if (cprime_spawn("build/cprime.exe -c tests/asm/hello.s -o build/asm-blink.obj", &p)) {
     forced_bin = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (forced_bin && pm_spawn("build/cprime.exe -x b build/asm-blink.obj -o build/asm-blink.exe", &p)) {
+  if (forced_bin && cprime_spawn("build/cprime.exe -x b build/asm-blink.obj -o build/asm-blink.exe", &p)) {
     forced_bin = p.exit == 0;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (forced_bin && pm_spawn("build/asm-blink.exe", &p)) {
+  if (forced_bin && cprime_spawn("build/asm-blink.exe", &p)) {
     forced_bin = p.exit == 42;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, forced_bin ? "-x b links an explicitly typed binary input: yes"
                            : "-x b links an explicitly typed binary input: FAIL");
 
   int stdin_asm = 0, stdin_c = 0, stdin_pipe = 0;
-  if (pm_spawn("cmd /d /c \"build/cprime.exe -x a - -o build/asm-stdin-a.exe < tests/asm/hello.s\"", &p)) {
-    stdin_asm = p.exit == 0 && pm_file_exists("build/asm-stdin-a.exe");
-    pm_proc_free(&p);
+  if (cprime_spawn("cmd /d /c \"build/cprime.exe -x a - -o build/asm-stdin-a.exe < tests/asm/hello.s\"", &p)) {
+    stdin_asm = p.exit == 0 && cprime_file_exists("build/asm-stdin-a.exe");
+    cprime_proc_free(&p);
   }
-  if (stdin_asm && pm_spawn("build/asm-stdin-a.exe", &p)) {
+  if (stdin_asm && cprime_spawn("build/asm-stdin-a.exe", &p)) {
     stdin_asm = p.exit == 42;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("cmd /d /c \"build/cprime.exe -x c - -o build/asm-stdin-c.exe < tests/asm/c_forced.txt\"", &p)) {
-    stdin_c = p.exit == 0 && pm_file_exists("build/asm-stdin-c.exe");
-    pm_proc_free(&p);
+  if (cprime_spawn("cmd /d /c \"build/cprime.exe -x c - -o build/asm-stdin-c.exe < tests/asm/c_forced.txt\"", &p)) {
+    stdin_c = p.exit == 0 && cprime_file_exists("build/asm-stdin-c.exe");
+    cprime_proc_free(&p);
   }
-  if (stdin_c && pm_spawn("build/asm-stdin-c.exe", &p)) {
+  if (stdin_c && cprime_spawn("build/asm-stdin-c.exe", &p)) {
     stdin_c = p.exit == 42;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
-  if (pm_spawn("cmd /d /c \"type tests/asm/hello.s | build/cprime.exe -x a - -o build/asm-pipe-a.exe\"", &p)) {
-    stdin_pipe = p.exit == 0 && pm_file_exists("build/asm-pipe-a.exe");
-    pm_proc_free(&p);
+  if (cprime_spawn("cmd /d /c \"type tests/asm/hello.s | build/cprime.exe -x a - -o build/asm-pipe-a.exe\"", &p)) {
+    stdin_pipe = p.exit == 0 && cprime_file_exists("build/asm-pipe-a.exe");
+    cprime_proc_free(&p);
   }
-  if (stdin_pipe && pm_spawn("build/asm-pipe-a.exe", &p)) {
+  if (stdin_pipe && cprime_spawn("build/asm-pipe-a.exe", &p)) {
     stdin_pipe = p.exit == 42;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   text_line(&t, stdin_asm && stdin_c && stdin_pipe
                     ? "stdin assembly/C from file and pipe compile and run: yes"
                     : "stdin assembly/C from file and pipe compile and run: FAIL");
 
   int multi_s_rejected = 0;
-  if (pm_spawn("build/cprime.exe -S tests/asm/roundtrip.cpp tests/asm/roundtrip_shapes.cpp -o build/asm-multi.s", &p)) {
+  if (cprime_spawn("build/cprime.exe -S tests/asm/roundtrip.cpp tests/asm/roundtrip_shapes.cpp -o build/asm-multi.s", &p)) {
     multi_s_rejected = p.exit != 0
-                       && pm_contains(p.out, p.out_len, "PM0001")
-                       && !pm_file_exists("build/asm-multi.s");
-    pm_proc_free(&p);
+                       && cprime_contains(p.out, p.out_len, "CPRIME0001")
+                       && !cprime_file_exists("build/asm-multi.s");
+    cprime_proc_free(&p);
   }
   text_line(&t, multi_s_rejected ? "multiple -S inputs reject instead of dropping one: yes"
                                  : "multiple -S inputs reject instead of dropping one: FAIL");
@@ -1370,9 +1370,9 @@ static int gate_asm(void) {
              && forced_c && forced_bin && stdin_asm && stdin_c && stdin_pipe
              && line_macros && named_variadic && multi_s_rejected;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g2-asm.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g2-asm.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -1383,19 +1383,19 @@ static int gate_asm(void) {
 // freestanding with Clang, emits byte-identical objects, runs a round-tripped
 // program, and is faster on the compiler's own source.
 static int gate_clang(void) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G2.6 standard C99 Clang host build");
-  pm_mkdir("build");
+  cprime_mkdir("build");
   DeleteFileA("build/cprime-clang.exe");
-  PmProc p;
+  CprimeProc p;
   int built = 0;
-  if (pm_spawn("powershell -ExecutionPolicy Bypass -File tools/build-clang.ps1 -Out build/cprime-clang.exe", &p)) {
-    built = p.exit == 0 && pm_file_exists("build/cprime-clang.exe");
-    pm_proc_free(&p);
+  if (cprime_spawn("powershell -ExecutionPolicy Bypass -File tools/build-clang.ps1 -Out build/cprime-clang.exe", &p)) {
+    built = p.exit == 0 && cprime_file_exists("build/cprime-clang.exe");
+    cprime_proc_free(&p);
   }
   text_line(&t, built ? "Clang host build: yes" : "Clang host build: FAIL");
 
@@ -1404,49 +1404,49 @@ static int gate_clang(void) {
   u64 s1 = 0, s2 = 0, sb = 0, d1 = 0, d2 = 0, db = 0;
   if (built) {
     int ok1 = 0, ok2 = 0;
-    if (pm_spawn("build/cprime.exe -c -o build/clang-cpc.obj src/pm.c", &p)) {
+    if (cprime_spawn("build/cprime.exe -c -o build/clang-cpc.obj src/cprime.c", &p)) {
       ok1 = p.exit == 0;
-      pm_proc_free(&p);
+      cprime_proc_free(&p);
     }
-    if (pm_spawn("build/cprime-clang.exe -c -o build/clang-clang.obj src/pm.c", &p)) {
+    if (cprime_spawn("build/cprime-clang.exe -c -o build/clang-clang.obj src/cprime.c", &p)) {
       ok2 = p.exit == 0;
-      pm_proc_free(&p);
+      cprime_proc_free(&p);
     }
     identity = ok1 && ok2
-               && pm_digest_file("build/clang-cpc.obj", &s1, &d1)
-               && pm_digest_file("build/clang-clang.obj", &s2, &d2)
+               && cprime_digest_file("build/clang-cpc.obj", &s1, &d1)
+               && cprime_digest_file("build/clang-clang.obj", &s2, &d2)
                && s1 == s2 && d1 == d2;
 
     int made = 0;
-    if (pm_spawn("build/cprime-clang.exe -o build/clang-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
-      made = p.exit == 0 && pm_file_exists("build/clang-roundtrip.exe");
-      pm_proc_free(&p);
+    if (cprime_spawn("build/cprime-clang.exe -o build/clang-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
+      made = p.exit == 0 && cprime_file_exists("build/clang-roundtrip.exe");
+      cprime_proc_free(&p);
     }
-    if (made && pm_spawn("build/clang-roundtrip.exe", &p)) {
-      behaved = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
-      pm_proc_free(&p);
+    if (made && cprime_spawn("build/clang-roundtrip.exe", &p)) {
+      behaved = p.exit == 0 && cprime_contains(p.out, p.out_len, "asm 37");
+      cprime_proc_free(&p);
     }
   }
-  if (pm_file_exists("cpc.exe") && pm_spawn("cpc.exe -h", &p)) {
+  if (cprime_file_exists("cpc.exe") && cprime_spawn("cpc.exe -h", &p)) {
     bundled_marked = p.exit == 0
-                     && pm_contains(p.out, p.out_len, "host build: Clang/lld");
-    pm_proc_free(&p);
+                     && cprime_contains(p.out, p.out_len, "host build: Clang/lld");
+    cprime_proc_free(&p);
   }
-  if (pm_file_exists("cpc.exe")) {
+  if (cprime_file_exists("cpc.exe")) {
     int made = 0;
-    if (pm_spawn("cpc.exe -o build/clang-bundled-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
-      made = p.exit == 0 && pm_file_exists("build/clang-bundled-roundtrip.exe");
-      pm_proc_free(&p);
+    if (cprime_spawn("cpc.exe -o build/clang-bundled-roundtrip.exe tests/asm/roundtrip.cpp", &p)) {
+      made = p.exit == 0 && cprime_file_exists("build/clang-bundled-roundtrip.exe");
+      cprime_proc_free(&p);
     }
-    if (made && pm_spawn("build/clang-bundled-roundtrip.exe", &p)) {
-      bundled_behaved = p.exit == 0 && pm_contains(p.out, p.out_len, "asm 37");
-      pm_proc_free(&p);
+    if (made && cprime_spawn("build/clang-bundled-roundtrip.exe", &p)) {
+      bundled_behaved = p.exit == 0 && cprime_contains(p.out, p.out_len, "asm 37");
+      cprime_proc_free(&p);
     }
-    if (pm_spawn("cpc.exe -c -o build/clang-bundled.obj src/pm.c", &p)) {
+    if (cprime_spawn("cpc.exe -c -o build/clang-bundled.obj src/cprime.c", &p)) {
       bundled_identity = built && p.exit == 0
-                         && pm_digest_file("build/clang-bundled.obj", &sb, &db)
+                         && cprime_digest_file("build/clang-bundled.obj", &sb, &db)
                          && s2 == sb && d2 == db;
-      pm_proc_free(&p);
+      cprime_proc_free(&p);
     }
   }
   text_line(&t, identity ? "cpc- and Clang-built cprime emit identical objects: yes"
@@ -1469,17 +1469,17 @@ static int gate_clang(void) {
   int faster = 0;
   int bundled_faster = 0;
   if (built) {
-    base = pm_time_command(
-      "build/cprime.exe -c -o build/clang-time-cpc.obj src/pm.c", 3);
-    fast = pm_time_command(
-      "build/cprime-clang.exe -c -o build/clang-time-clang.obj src/pm.c", 3);
+    base = cprime_time_command(
+      "build/cprime.exe -c -o build/clang-time-cpc.obj src/cprime.c", 3);
+    fast = cprime_time_command(
+      "build/cprime-clang.exe -c -o build/clang-time-clang.obj src/cprime.c", 3);
     faster = base.exit == 0 && fast.exit == 0
              && base.median_us > 0 && fast.median_us > 0
              && fast.median_us < base.median_us;
   }
-  if (pm_file_exists("cpc.exe")) {
-    bundled = pm_time_command(
-      "cpc.exe -c -o build/clang-time-bundled.obj src/pm.c", 3);
+  if (cprime_file_exists("cpc.exe")) {
+    bundled = cprime_time_command(
+      "cpc.exe -c -o build/clang-time-bundled.obj src/cprime.c", 3);
     bundled_faster = base.exit == 0 && bundled.exit == 0
                      && base.median_us > 0 && bundled.median_us > 0
                      && bundled.median_us < base.median_us;
@@ -1499,9 +1499,9 @@ static int gate_clang(void) {
              && bundled_marked && bundled_identity && bundled_behaved
              && bundled_faster;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g2-clang.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g2-clang.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -1520,7 +1520,7 @@ static int gate_2phase(int record) {
 // --- G3.2: the decision rows are the evidence ------------------------------
 
 // --- G8.1: the self-host fixpoint ------------------------------------------
-static void pm_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap);
+static void cprime_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap);
 
 // --- G1.3: preprocess speed and allocation ---------------------------------
 //
@@ -1529,19 +1529,19 @@ static void pm_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap);
 // for the same thing - the preprocessed text - with the output thrown away
 // (`NUL`) so the number is the compiler's work and not a pipe's.
 static int pp_ensure_unit(void) {
-  if (pm_file_exists("build/pp-1m.cpp")) return 1;
+  if (cprime_file_exists("build/pp-1m.cpp")) return 1;
   const u64 lines = 1000000;
   u64 bytes = lines * 2 + 64;
-  u8* buf = (u8*)VirtualAlloc(0, bytes, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* buf = (u8*)VirtualAlloc(0, bytes, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   if (!buf) return 0;
   u64 n = 0;
   for (u64 i = 0; i < lines; i++) {
     buf[n++] = 'a';
     buf[n++] = '\n';
   }
-  int ok = pm_write_file("build/pp-1m.cpp", buf, n);
-  VirtualFree(buf, 0, PM_MEM_RELEASE);
+  int ok = cprime_write_file("build/pp-1m.cpp", buf, n);
+  VirtualFree(buf, 0, CPRIME_MEM_RELEASE);
   return ok;
 }
 
@@ -1550,11 +1550,11 @@ static int pp_ensure_unit(void) {
 // Written to build/ the same way the million-line unit is, and only if it is not
 // already there.
 static int bigflat_ensure_unit(void) {
-  if (pm_file_exists("build/big-flat.cpp")) return 1;
+  if (cprime_file_exists("build/big-flat.cpp")) return 1;
   const u32 lines = 8000;
   u64 cap = (u64)lines * 64 + 256;
-  u8* buf = (u8*)VirtualAlloc(0, cap, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* buf = (u8*)VirtualAlloc(0, cap, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   if (!buf) return 0;
   u64 n = 0;
   cstr head = "int main() {\r\n    int x = 0;\r\n    int y = 1;\r\n";
@@ -1571,16 +1571,16 @@ static int bigflat_ensure_unit(void) {
   }
   cstr tail = "    return x % 5;\r\n}\r\n";
   for (u64 i = 0; tail[i]; i++) buf[n++] = (u8)tail[i];
-  int ok = pm_write_file("build/big-flat.cpp", buf, n);
-  VirtualFree(buf, 0, PM_MEM_RELEASE);
+  int ok = cprime_write_file("build/big-flat.cpp", buf, n);
+  VirtualFree(buf, 0, CPRIME_MEM_RELEASE);
   return ok;
 }
 
 // The number after `key` in a byte buffer, or -1.
 static i64 pp_num_after(const u8* p, u64 n, cstr key) {
-  u64 kl = pm_len(key);
+  u64 kl = cprime_len(key);
   for (u64 i = 0; i + kl < n; i++) {
-    if (!pm_eq_n((cstr)(p + i), key, kl)) continue;
+    if (!cprime_eq_n((cstr)(p + i), key, kl)) continue;
     u64 j = i + kl;
     i64 v = 0;
     int any = 0;
@@ -1595,31 +1595,31 @@ static i64 pp_num_after(const u8* p, u64 n, cstr key) {
 }
 
 static int gate_alloc(void) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 16);
   text_line(&t, "gate: G1.3 no allocation per token (the arena grows in chunks)");
-  pm_mkdir("build");
+  cprime_mkdir("build");
   if (!pp_ensure_unit()) {
     text_line(&t, "  the million-line unit could not be written");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g1-alloc.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g1-alloc.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
-  PmProc p;
+  CprimeProc p;
   static char cmd[1024];
-  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -stats build/pp-1m.cpp");
-  if (!pm_spawn(cmd, &p) || p.exit != 0) {
+  cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -stats build/pp-1m.cpp");
+  if (!cprime_spawn(cmd, &p) || p.exit != 0) {
     text_line(&t, "  cprime could not preprocess the unit");
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g1-alloc.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g1-alloc.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
   i64 toks = pp_num_after(p.out, p.out_len, "tokens ");
@@ -1639,14 +1639,14 @@ static int gate_alloc(void) {
   // a million tokens cost tens of chunks, not a million.  The pass condition is
   // one growth per thousand tokens at worst; the bytes-per-token line is the
   // token-buffer cost G7.4 asks to name (227 bytes, which is the PpTok node, the
-  // PmTok, and the interned spelling).
+  // CprimeTok, and the interned spelling).
   text_line(&t, "pass condition: at most one arena growth per thousand tokens");
   int pass = (toks >= 1000000) && (chunks >= 0) && (chunks * 1000 <= toks);
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_proc_free(&p);
-  pm_write_file("build/g1-alloc.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_proc_free(&p);
+  cprime_write_file("build/g1-alloc.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -1661,9 +1661,9 @@ static int gate_alloc(void) {
 // so a machine without it reports the named subset and says the census was not
 // run rather than failing.
 static int str_has(cstr s, cstr sub) {
-  u64 sl = pm_len(sub);
+  u64 sl = cprime_len(sub);
   for (u64 i = 0; s[i]; i++) {
-    if (pm_eq_n(s + i, sub, sl)) return 1;
+    if (cprime_eq_n(s + i, sub, sl)) return 1;
   }
   return 0;
 }
@@ -1671,20 +1671,20 @@ static int str_has(cstr s, cstr sub) {
 static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
   static char cmd[2048];
   char dir[1024];
-  pm_copy(dir, sizeof(dir), path);
-  u64 n = pm_len(dir);
+  cprime_copy(dir, sizeof(dir), path);
+  u64 n = cprime_len(dir);
   while (n && dir[n - 1] != '\\' && dir[n - 1] != '/') n--;
   dir[n] = 0;
-  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -c -I");
-  pm_append(cmd, sizeof(cmd), dir);
-  pm_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
-  pm_append(cmd, sizeof(cmd), path);
-  PmProc p;
-  if (!pm_spawn(cmd, &p)) return -1;
+  cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -c -I");
+  cprime_append(cmd, sizeof(cmd), dir);
+  cprime_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
+  cprime_append(cmd, sizeof(cmd), path);
+  CprimeProc p;
+  if (!cprime_spawn(cmd, &p)) return -1;
   u32 e = p.exit;
   if (diag_out && e != 0) {
     u64 k = 0;
-    // The first line, with the `cprime: error PMnnnn: ` prefix trimmed away.
+    // The first line, with the `cprime: error CPRIMEnnnn: ` prefix trimmed away.
     u64 i = 0;
     while (i < p.out_len && p.out[i] != '\r' && p.out[i] != '\n') i++;
     u64 at = 0;
@@ -1694,7 +1694,7 @@ static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
     for (u64 q = at; q < i && k + 1 < diag_cap; q++) diag_out[k++] = (char)p.out[q];
     diag_out[k] = 0;
   }
-  pm_proc_free(&p);
+  cprime_proc_free(&p);
   return (int)e;
 }
 
@@ -1702,22 +1702,22 @@ static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
 // is the same test: a normal rejection is a small code, a normal run is the
 // program's own, and anything with the top bit set is the loader reporting a
 // fault.
-static int pm_exit_is_crash(u32 exit);
+static int cprime_exit_is_crash(u32 exit);
 
 static int gate_explore(void) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G8.2 the CPrime exploration (named subset + census)");
-  PmBytes man;
-  if (!pm_read_file("baseline/explore.txt", &man)) {
+  CprimeBytes man;
+  if (!cprime_read_file("baseline/explore.txt", &man)) {
     text_line(&t, "  baseline/explore.txt is missing");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g8-explore.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g8-explore.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
   u32 npass = 0, bad_pass = 0, nwip = 0, wip_ok = 0, no_clause = 0;
@@ -1744,7 +1744,7 @@ static int gate_explore(void) {
     while (p < end && man.data[p] == ' ') p++;
     u64 clause_len = end > p ? end - p : 0;
     if (!pk) continue;
-    if (!pm_file_exists(path)) {
+    if (!cprime_file_exists(path)) {
       text_str(&t, "  missing: "); text_line(&t, path);
       bad_pass++;
       continue;
@@ -1752,14 +1752,14 @@ static int gate_explore(void) {
     char diag[256];
     diag[0] = 0;
     int e = explore_one(path, diag, sizeof(diag));
-    if (pm_eq(verd, "pass")) {
+    if (cprime_eq(verd, "pass")) {
       npass++;
       if (e != 0) {
         text_str(&t, "  pass-file diverged: "); text_line(&t, path);
         text_str(&t, "    "); text_line(&t, diag);
         bad_pass++;
       }
-    } else if (pm_eq(verd, "wip")) {
+    } else if (cprime_eq(verd, "wip")) {
       nwip++;
       if (e == 0) {
         text_str(&t, "  now compiles (promote it): "); text_line(&t, path);
@@ -1770,7 +1770,7 @@ static int gate_explore(void) {
       }
     }
   }
-  VirtualFree(man.data, 0, PM_MEM_RELEASE);
+  VirtualFree(man.data, 0, CPRIME_MEM_RELEASE);
   text_str(&t, "named subset: "); text_u64(&t, npass);
   text_str(&t, " must-compile, "); text_u64(&t, bad_pass);
   text_str(&t, " diverged; "); text_u64(&t, nwip);
@@ -1795,12 +1795,12 @@ static int gate_explore(void) {
   static u8 rowsbuf[1 << 20];
   Text rows;
   text_init(&rows, rowsbuf, sizeof(rowsbuf));
-  enum { PM_LINK_FLOOR = 944 };   // the pre-`-c` compile+link number
+  enum { CPRIME_LINK_FLOOR = 944 };   // the pre-`-c` compile+link number
   int have_tree = 0;
   {
-    PmFindData fd;
+    CprimeFindData fd;
     handle find = FindFirstFileA("../cprime_old/tasks/C++17Compatibility/tests/features/*", &fd);
-    if ((u64)find != PM_INVALID_HANDLE) {
+    if ((u64)find != CPRIME_INVALID_HANDLE) {
       have_tree = 1;
       FindClose(find);
     }
@@ -1808,7 +1808,7 @@ static int gate_explore(void) {
   if (have_tree) {
     static CCase cases[8192];
     u32 nc = 0;
-    pm_walk_inputs("../cprime_old/tasks/C++17Compatibility/tests/features", cases, &nc, 8192);
+    cprime_walk_inputs("../cprime_old/tasks/C++17Compatibility/tests/features", cases, &nc, 8192);
     // The gate computes its own census and writes the per-file rows beside the
     // report so a failing coverage change can be inspected directly.
     text_line(&t, "rows: build/explore-rows.tsv");
@@ -1823,21 +1823,21 @@ static int gate_explore(void) {
         // census that never finishes.  The deadline is baseline/rig.txt's.
         static char cmd[2048];
         char dir[1024];
-        pm_copy(dir, sizeof(dir), cases[k].path);
-        u64 dn = pm_len(dir);
+        cprime_copy(dir, sizeof(dir), cases[k].path);
+        u64 dn = cprime_len(dir);
         while (dn && dir[dn - 1] != '\\' && dir[dn - 1] != '/') dn--;
         dir[dn] = 0;
-        pm_copy(cmd, sizeof(cmd), "build/cprime.exe -c -I");
-        pm_append(cmd, sizeof(cmd), dir);
-        pm_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
-        pm_append(cmd, sizeof(cmd), cases[k].path);
-        PmProc q;
-        if (!pm_spawn_silent(cmd, &q, 5000)) continue;
+        cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -c -I");
+        cprime_append(cmd, sizeof(cmd), dir);
+        cprime_append(cmd, sizeof(cmd), " -o build/explore.tmp.obj ");
+        cprime_append(cmd, sizeof(cmd), cases[k].path);
+        CprimeProc q;
+        if (!cprime_spawn_silent(cmd, &q, 5000)) continue;
         if (q.exit == 0) compiled++;
-        else if (q.exit == PM_SPAWN_TIMEOUT) {
+        else if (q.exit == CPRIME_SPAWN_TIMEOUT) {
           text_str(&t, "  timeout (5 s): "); text_line(&t, cases[k].path);
           timeouts++;
-        } else if (pm_exit_is_crash(q.exit)) {
+        } else if (cprime_exit_is_crash(q.exit)) {
           // A crash used to be counted as "did not compile", which is the one
           // answer it must never be: the census is the only place this tree
           // feeds two thousand real units to cprime, so a crash here is silent
@@ -1854,15 +1854,15 @@ static int gate_explore(void) {
         // is a set of sources, and the `*_other.cpp` companion TU itself.
         {
           int skip = 0;
-          PmBytes src;
-          if (pm_read_file(cases[k].path, &src)) {
-            if (pm_contains(src.data, src.len, "EXPECT_COMPILE_ONLY")
-                || pm_contains(src.data, src.len, "EXPECT_SOURCES")) skip = 1;
-            VirtualFree(src.data, 0, PM_MEM_RELEASE);
+          CprimeBytes src;
+          if (cprime_read_file(cases[k].path, &src)) {
+            if (cprime_contains(src.data, src.len, "EXPECT_COMPILE_ONLY")
+                || cprime_contains(src.data, src.len, "EXPECT_SOURCES")) skip = 1;
+            VirtualFree(src.data, 0, CPRIME_MEM_RELEASE);
           }
           cstr base = cases[k].name;
-          u64 bl = pm_len(base);
-          if (bl > 6 && pm_eq(base + bl - 6, "_other")) skip = 1;
+          u64 bl = cprime_len(base);
+          if (bl > 6 && cprime_eq(base + bl - 6, "_other")) skip = 1;
           // The link run happens for every file, excluded or not, because the
           // per-file row the gate writes records both exits - that is what lets
           // this gate's numbers be diffed against `build/census.ps1`'s in one
@@ -1870,17 +1870,17 @@ static int gate_explore(void) {
           u32 link_exit = 0;
           {
             static char lcmd[2048];
-            pm_copy(lcmd, sizeof(lcmd), "build/cprime.exe -I");
-            pm_append(lcmd, sizeof(lcmd), dir);
-            pm_append(lcmd, sizeof(lcmd), " -o build/explore.tmp.exe ");
-            pm_append(lcmd, sizeof(lcmd), cases[k].path);
-            PmProc l;
-            if (pm_spawn_silent(lcmd, &l, 5000)) link_exit = l.exit;
+            cprime_copy(lcmd, sizeof(lcmd), "build/cprime.exe -I");
+            cprime_append(lcmd, sizeof(lcmd), dir);
+            cprime_append(lcmd, sizeof(lcmd), " -o build/explore.tmp.exe ");
+            cprime_append(lcmd, sizeof(lcmd), cases[k].path);
+            CprimeProc l;
+            if (cprime_spawn_silent(lcmd, &l, 5000)) link_exit = l.exit;
           }
           if (skip) {
             entryless++;
             if (nexcluded < sizeof(excluded) / sizeof(excluded[0])) {
-              pm_copy(excluded[nexcluded], sizeof(excluded[0]), cases[k].path);
+              cprime_copy(excluded[nexcluded], sizeof(excluded[0]), cases[k].path);
               nexcluded++;
             }
           } else if (link_exit == 0) {
@@ -1922,7 +1922,7 @@ static int gate_explore(void) {
     text_u64(&t, attempted);
     text_line(&t, " pass-tests - the coverage column");
     text_str(&t, "link floor: ");
-    text_u64(&t, (u32)PM_LINK_FLOOR);
+    text_u64(&t, (u32)CPRIME_LINK_FLOOR);
     text_str(&t, ", entry-less files excluded by name: ");
     text_u64(&t, entryless);
     text_line(&t, "");
@@ -1933,7 +1933,7 @@ static int gate_explore(void) {
     text_str(&t, " timeouts past the 5 s deadline: ");
     text_u64(&t, timeouts);
     text_line(&t, "");
-    pm_write_file("build/explore-rows.tsv", rows.p, rows.n);
+    cprime_write_file("build/explore-rows.tsv", rows.p, rows.n);
     text_str(&t, "crashes: "); text_u64(&t, crashes);
     text_line(&t, "");
   } else {
@@ -1944,11 +1944,11 @@ static int gate_explore(void) {
   // The link column is the one that may not fall below the floor: a `-c`
   // measurement must never be read as coverage.
   int pass = (npass > 0) && (bad_pass == 0) && (no_clause == 0) && (crashes == 0)
-             && (!have_tree || (linked >= (u32)PM_LINK_FLOOR && compiled >= linked));
+             && (!have_tree || (linked >= (u32)CPRIME_LINK_FLOOR && compiled >= linked));
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g8-explore.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g8-explore.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -1959,15 +1959,15 @@ static int gate_explore(void) {
 // same goldens the cpp gate uses.  The report names which half failed, because
 // "it self-hosts" and "the self-hosted compiler is right" are two claims.
 static int sh_run(cstr cmd, u32* exit_out) {
-  PmProc p;
-  if (!pm_spawn(cmd, &p)) return -1;
+  CprimeProc p;
+  if (!cprime_spawn(cmd, &p)) return -1;
   u32 e = p.exit;
-  pm_proc_free(&p);
+  cprime_proc_free(&p);
   if (exit_out) *exit_out = e;
   return (int)e;
 }
 
-// A byte-for-byte compare of two files.  `pm_eq_n` is a *string* compare - it
+// A byte-for-byte compare of two files.  `cprime_eq_n` is a *string* compare - it
 // stops at the first NUL - and a PE image is full of NULs, so this is its own
 // loop.
 static int bytes_eq(const u8* a, const u8* b, u64 n) {
@@ -1976,47 +1976,47 @@ static int bytes_eq(const u8* a, const u8* b, u64 n) {
 }
 
 static int gate_selfhost(void) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G8.1 the self-host fixpoint, and the compiler it produces");
-  pm_mkdir("build");
+  cprime_mkdir("build");
 
   u32 e0 = 0, e1 = 0, e2 = 0;
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "cpc.exe -o build/sh-p1.exe src/pm.c");
+  cprime_copy(cmd, sizeof(cmd), "cpc.exe -o build/sh-p1.exe src/cprime.c");
   u32 s0 = (u32)sh_run(cmd, &e0);
   text_str(&t, "  checked-in cpc builds cprime1: ");
   text_line(&t, e0 == 0 ? "ok" : "FAILED");
   if (e0 != 0) {
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g8-selfhost.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g8-selfhost.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
 
-  pm_copy(cmd, sizeof(cmd), "build/sh-p1.exe -o build/sh-p2.exe src/pm.c");
+  cprime_copy(cmd, sizeof(cmd), "build/sh-p1.exe -o build/sh-p2.exe src/cprime.c");
   u32 s1 = (u32)sh_run(cmd, &e1);
   text_str(&t, "  cprime1 builds cprime2: ");
   text_line(&t, e1 == 0 ? "ok" : "FAILED");
   if (e1 != 0) {
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g8-selfhost.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g8-selfhost.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
-  pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o build/sh-p3.exe src/pm.c");
+  cprime_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o build/sh-p3.exe src/cprime.c");
   u32 s2 = (u32)sh_run(cmd, &e2);
   text_str(&t, "  cprime2 builds cprime3: ");
   text_line(&t, e2 == 0 ? "ok" : "FAILED");
 
-  PmBytes a, b;
-  int have_a = pm_read_file("build/sh-p2.exe", &a);
-  int have_b = pm_read_file("build/sh-p3.exe", &b);
+  CprimeBytes a, b;
+  int have_a = cprime_read_file("build/sh-p2.exe", &a);
+  int have_b = cprime_read_file("build/sh-p3.exe", &b);
   int fixpoint = have_a && have_b && a.len == b.len
                  && bytes_eq(a.data, b.data, a.len);
   text_str(&t, "  cprime2 == cprime3: ");
@@ -2024,25 +2024,25 @@ static int gate_selfhost(void) {
   text_str(&t, "  sizes: "); text_u64(&t, have_a ? a.len : 0);
   text_str(&t, " / "); text_u64(&t, have_b ? b.len : 0);
   text_line(&t, "");
-  if (have_a) VirtualFree(a.data, 0, PM_MEM_RELEASE);
-  if (have_b) VirtualFree(b.data, 0, PM_MEM_RELEASE);
+  if (have_a) VirtualFree(a.data, 0, CPRIME_MEM_RELEASE);
+  if (have_b) VirtualFree(b.data, 0, CPRIME_MEM_RELEASE);
   (void)s0; (void)s1; (void)s2;
 
   // The corpus, compiled by the self-hosted compiler.
   static CCase cases[512];
   u32 nc = 0;
-  pm_walk_inputs("tests/c", cases, &nc, 512);
-  pm_walk_inputs("tests/cpp", cases, &nc, 512);
+  cprime_walk_inputs("tests/c", cases, &nc, 512);
+  cprime_walk_inputs("tests/cpp", cases, &nc, 512);
   u32 okc = 0, badc = 0;
   for (u32 i = 0; i < nc; i++) {
     char exe[512];
-    pm_copy(exe, sizeof(exe), "build/sh-");
-    pm_append(exe, sizeof(exe), cases[i].name);
-    pm_append(exe, sizeof(exe), ".exe");
-    pm_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o ");
-    pm_append(cmd, sizeof(cmd), exe);
-    pm_append(cmd, sizeof(cmd), " ");
-    pm_append(cmd, sizeof(cmd), cases[i].path);
+    cprime_copy(exe, sizeof(exe), "build/sh-");
+    cprime_append(exe, sizeof(exe), cases[i].name);
+    cprime_append(exe, sizeof(exe), ".exe");
+    cprime_copy(cmd, sizeof(cmd), "build/sh-p2.exe -o ");
+    cprime_append(cmd, sizeof(cmd), exe);
+    cprime_append(cmd, sizeof(cmd), " ");
+    cprime_append(cmd, sizeof(cmd), cases[i].path);
     u32 be = 0;
     sh_run(cmd, &be);
     if (be != 0) {
@@ -2051,31 +2051,31 @@ static int gate_selfhost(void) {
       badc++;
       continue;
     }
-    PmProc r;
-    if (!pm_spawn(exe, &r)) { badc++; continue; }
-    u8* gm = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                               PM_PAGE_READWRITE);
+    CprimeProc r;
+    if (!cprime_spawn(exe, &r)) { badc++; continue; }
+    u8* gm = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                               CPRIME_PAGE_READWRITE);
     Text g;
     text_init(&g, gm, 1 << 18);
     c_golden_text(r.exit, r.out, r.out_len, &g);
-    pm_proc_free(&r);
+    cprime_proc_free(&r);
     char gpath[1024];
-    if (pm_contains((const u8*)cases[i].path, pm_len(cases[i].path), "tests/c/")) {
-      pm_copy(gpath, sizeof(gpath), "tests/golden/c/");
-      pm_append(gpath, sizeof(gpath), cases[i].name);
-      pm_append(gpath, sizeof(gpath), ".txt");
+    if (cprime_contains((const u8*)cases[i].path, cprime_len(cases[i].path), "tests/c/")) {
+      cprime_copy(gpath, sizeof(gpath), "tests/golden/c/");
+      cprime_append(gpath, sizeof(gpath), cases[i].name);
+      cprime_append(gpath, sizeof(gpath), ".txt");
     } else {
-      pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-      pm_append(gpath, sizeof(gpath), cases[i].name);
-      pm_append(gpath, sizeof(gpath), ".txt");
+      cprime_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+      cprime_append(gpath, sizeof(gpath), cases[i].name);
+      cprime_append(gpath, sizeof(gpath), ".txt");
     }
-    PmBytes mine;
+    CprimeBytes mine;
     int ok = 0;
-    if (pm_read_file(gpath, &mine)) {
+    if (cprime_read_file(gpath, &mine)) {
       ok = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
-      VirtualFree(mine.data, 0, PM_MEM_RELEASE);
+      VirtualFree(mine.data, 0, CPRIME_MEM_RELEASE);
     }
-    VirtualFree(gm, 0, PM_MEM_RELEASE);
+    VirtualFree(gm, 0, CPRIME_MEM_RELEASE);
     if (ok) okc++;
     else {
       text_str(&t, "  "); text_str(&t, cases[i].name);
@@ -2096,26 +2096,26 @@ static int gate_selfhost(void) {
   text_line(&t, " differing");
   int pass = (e1 == 0) && (e2 == 0) && fixpoint && badc == 0;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g8-selfhost.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g8-selfhost.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
 // `cprime -why-expr` over tests/why/**, compared byte for byte against
 // tests/golden/why/**.  The compiler prints one row per resolved call.
 static int gate_why(int record) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  pm_mkdir("build");
-  pm_mkdir("tests");
-  pm_mkdir("tests/golden");
-  pm_mkdir("tests/golden/why");
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_mkdir("build");
+  cprime_mkdir("tests");
+  cprime_mkdir("tests/golden");
+  cprime_mkdir("tests/golden/why");
   g_c_ncases = 0;
   c_walk("tests/why");
 
   u32 passed = 0, failed = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G3.2 overload decision rows (-why-expr)");
@@ -2124,25 +2124,25 @@ static int gate_why(int record) {
   for (u32 i = 0; i < g_c_ncases; i++) {
     CCase* c = &g_c_cases[i];
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -why-expr ");
-    pm_append(cmd, sizeof(cmd), c->path);
-    PmProc p;
-    if (!pm_spawn(cmd, &p)) { failed++; continue; }
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -why-expr ");
+    cprime_append(cmd, sizeof(cmd), c->path);
+    CprimeProc p;
+    if (!cprime_spawn(cmd, &p)) { failed++; continue; }
     char golden[1024];
-    pm_copy(golden, sizeof(golden), "tests/golden/why/");
-    pm_append(golden, sizeof(golden), c->name);
-    pm_append(golden, sizeof(golden), ".txt");
+    cprime_copy(golden, sizeof(golden), "tests/golden/why/");
+    cprime_append(golden, sizeof(golden), c->name);
+    cprime_append(golden, sizeof(golden), ".txt");
     int ok = 0;
     if (record) {
-      pm_write_file(golden, p.out, p.out_len);
+      cprime_write_file(golden, p.out, p.out_len);
       ok = 1;
     } else {
-      PmBytes g;
-      if (!pm_read_file(golden, &g)) {
+      CprimeBytes g;
+      if (!cprime_read_file(golden, &g)) {
         text_str(&t, "  "); text_str(&t, c->name);
         text_line(&t, ": no golden (run -Gate why -Record first)");
       } else {
-        ok = (g.len == p.out_len) && pm_eq_n((cstr)g.data, (cstr)p.out, g.len);
+        ok = (g.len == p.out_len) && cprime_eq_n((cstr)g.data, (cstr)p.out, g.len);
         if (!ok) {
           text_str(&t, "  "); text_str(&t, c->name);
           text_line(&t, ": decision rows differ from golden");
@@ -2150,7 +2150,7 @@ static int gate_why(int record) {
       }
     }
     if (ok) passed++; else failed++;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
 
   text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
@@ -2158,9 +2158,9 @@ static int gate_why(int record) {
   text_str(&t, ", fail: "); text_u64(&t, failed);
   text_str(&t, "\r\n");
   text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g3-why.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g3-why.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return failed == 0 ? 0 : 1;
 }
 
@@ -2169,14 +2169,14 @@ static int gate_why(int record) {
 // A construct cprime does not accept must exit non-zero with one coded,
 // located diagnostic.  Never a crash, never a silent acceptance.
 static int gate_negative() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  pm_mkdir("build");
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_mkdir("build");
   g_c_ncases = 0;
   c_walk("tests/negative");
 
   u32 passed = 0, failed = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G3.3 rejected constructs are located diagnostics");
@@ -2184,18 +2184,18 @@ static int gate_negative() {
   for (u32 i = 0; i < g_c_ncases; i++) {
     CCase* c = &g_c_cases[i];
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
-    pm_append(cmd, sizeof(cmd), c->path);
-    PmProc p;
-    if (!pm_spawn(cmd, &p)) { failed++; continue; }
-    int ok = p.exit != 0 && pm_contains(p.out, p.out_len, "cprime: error PM");
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
+    cprime_append(cmd, sizeof(cmd), c->path);
+    CprimeProc p;
+    if (!cprime_spawn(cmd, &p)) { failed++; continue; }
+    int ok = p.exit != 0 && cprime_contains(p.out, p.out_len, "cprime: error CPRIME");
     if (!ok) {
       text_str(&t, "  "); text_str(&t, c->name);
       text_str(&t, ": exit "); text_u64(&t, p.exit);
       text_line(&t, " - expected a coded diagnostic");
     }
     if (ok) passed++; else failed++;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
 
   text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
@@ -2203,9 +2203,9 @@ static int gate_negative() {
   text_str(&t, ", fail: "); text_u64(&t, failed);
   text_str(&t, "\r\n");
   text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g3-negative.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g3-negative.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return failed == 0 ? 0 : 1;
 }
 
@@ -2221,27 +2221,27 @@ static u32     g_pp_ncases;
 
 static void pp_walk(cstr dir, cstr rel) {
   char pattern[512];
-  pm_copy(pattern, sizeof(pattern), dir);
-  pm_append(pattern, sizeof(pattern), "/*");
+  cprime_copy(pattern, sizeof(pattern), dir);
+  cprime_append(pattern, sizeof(pattern), "/*");
 
-  PmFindData fd;
+  CprimeFindData fd;
   handle find = FindFirstFileA(pattern, &fd);
-  if ((u64)find == PM_INVALID_HANDLE) return;
+  if ((u64)find == CPRIME_INVALID_HANDLE) return;
   for (;;) {
     char path[512];
     char sub[512];
-    pm_copy(path, sizeof(path), dir);
-    pm_append(path, sizeof(path), "/");
-    pm_append(path, sizeof(path), fd.name);
-    pm_copy(sub, sizeof(sub), rel);
-    pm_append(sub, sizeof(sub), "/");
-    pm_append(sub, sizeof(sub), fd.name);
+    cprime_copy(path, sizeof(path), dir);
+    cprime_append(path, sizeof(path), "/");
+    cprime_append(path, sizeof(path), fd.name);
+    cprime_copy(sub, sizeof(sub), rel);
+    cprime_append(sub, sizeof(sub), "/");
+    cprime_append(sub, sizeof(sub), fd.name);
 
-    if (fd.attrs & PM_ATTR_DIRECTORY) {
-      if (!pm_eq(fd.name, ".") && !pm_eq(fd.name, "..")) pp_walk(path, sub);
-    } else if (pm_path_has_ext(fd.name, ".cpp") && g_pp_ncases < 512) {
-      pm_copy(g_pp_cases[g_pp_ncases].path, 512, path);
-      pm_copy(g_pp_cases[g_pp_ncases].rel, 512, sub);
+    if (fd.attrs & CPRIME_ATTR_DIRECTORY) {
+      if (!cprime_eq(fd.name, ".") && !cprime_eq(fd.name, "..")) pp_walk(path, sub);
+    } else if (cprime_path_has_ext(fd.name, ".cpp") && g_pp_ncases < 512) {
+      cprime_copy(g_pp_cases[g_pp_ncases].path, 512, path);
+      cprime_copy(g_pp_cases[g_pp_ncases].rel, 512, sub);
       g_pp_ncases++;
     }
     if (!FindNextFileA(find, &fd)) break;
@@ -2254,19 +2254,19 @@ static void pp_walk(cstr dir, cstr rel) {
 // comparing, which is how a golden is made; the gate itself never writes one.
 // G1.1 is `-E` (the preprocessed text) and G1.2 is `-E -tokens` (the token
 // stream behind it): the same code, two flags.
-static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
+static int cprime_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
                            int record) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  pm_mkdir("build");
-  pm_mkdir("tests");
-  pm_mkdir("tests/golden");
-  pm_mkdir(golden_dir);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_mkdir("build");
+  cprime_mkdir("tests");
+  cprime_mkdir("tests/golden");
+  cprime_mkdir(golden_dir);
   g_pp_ncases = 0;
   pp_walk("tests/pp", "");
 
   u32 passed = 0, failed = 0, recorded = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, title);
@@ -2275,12 +2275,12 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
   for (u32 i = 0; i < g_pp_ncases; i++) {
     PpCase* c = &g_pp_cases[i];
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe ");
-    pm_append(cmd, sizeof(cmd), flags);
-    pm_append(cmd, sizeof(cmd), " -Itests/pp ");
-    pm_append(cmd, sizeof(cmd), c->path);
-    PmProc p;
-    if (!pm_spawn(cmd, &p)) {
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe ");
+    cprime_append(cmd, sizeof(cmd), flags);
+    cprime_append(cmd, sizeof(cmd), " -Itests/pp ");
+    cprime_append(cmd, sizeof(cmd), c->path);
+    CprimeProc p;
+    if (!cprime_spawn(cmd, &p)) {
       text_str(&t, "  ");
       text_str(&t, c->rel);
       text_line(&t, ": could not run cprime");
@@ -2288,10 +2288,10 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
       continue;
     }
 
-    int negative = pm_eq_n(c->rel, "/negative/", 10);
+    int negative = cprime_eq_n(c->rel, "/negative/", 10);
     int ok = 0;
     if (negative) {
-      ok = p.exit != 0 && pm_contains(p.out, p.out_len, "cprime: error");
+      ok = p.exit != 0 && cprime_contains(p.out, p.out_len, "cprime: error");
       if (!ok) {
         text_str(&t, "  ");
         text_str(&t, c->rel);
@@ -2299,22 +2299,22 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
       }
     } else {
       char golden[1024];
-      pm_copy(golden, sizeof(golden), golden_dir);
-      pm_append(golden, sizeof(golden), c->rel);
-      pm_append(golden, sizeof(golden), ".txt");
+      cprime_copy(golden, sizeof(golden), golden_dir);
+      cprime_append(golden, sizeof(golden), c->rel);
+      cprime_append(golden, sizeof(golden), ".txt");
       if (record) {
-        pm_write_file(golden, p.out, p.out_len);
+        cprime_write_file(golden, p.out, p.out_len);
         recorded++;
         ok = 1;
       } else {
-        PmBytes g;
-        if (!pm_read_file(golden, &g)) {
+        CprimeBytes g;
+        if (!cprime_read_file(golden, &g)) {
           text_str(&t, "  ");
           text_str(&t, c->rel);
           text_line(&t, ": no golden (run this gate with -Record first)");
         } else {
           ok = (g.len == p.out_len)
-               && pm_eq_n((cstr)g.data, (cstr)p.out, g.len);
+               && cprime_eq_n((cstr)g.data, (cstr)p.out, g.len);
           if (!ok) {
             text_str(&t, "  ");
             text_str(&t, c->rel);
@@ -2324,7 +2324,7 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
       }
     }
     if (ok) passed++; else failed++;
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
 
   text_str(&t, "cases: ");
@@ -2336,19 +2336,19 @@ static int pm_pp_like_gate(cstr flags, cstr golden_dir, cstr report, cstr title,
   if (record) { text_str(&t, ", recorded: "); text_u64(&t, recorded); }
   text_str(&t, "\r\n");
   text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file(report, t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file(report, t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return failed == 0 ? 0 : 1;
 }
 
 static int gate_pp(int record) {
-  return pm_pp_like_gate("-E", "tests/golden/pp", "build/g1-pp.txt",
+  return cprime_pp_like_gate("-E", "tests/golden/pp", "build/g1-pp.txt",
                          "gate: G1.1 preprocess goldens", record);
 }
 
 static int gate_tokens(int record) {
-  return pm_pp_like_gate("-E -tokens", "tests/golden/tokens", "build/g1-tokens.txt",
+  return cprime_pp_like_gate("-E -tokens", "tests/golden/tokens", "build/g1-tokens.txt",
                          "gate: G1.2 the token stream behind -E", record);
 }
 
@@ -2363,9 +2363,9 @@ struct Counts {
 // A line counts unless it is blank or lies inside a bulk comment.  That is the
 // number gates.md means by "lines of src/**, excluding blank lines and
 // comments-in-bulk".
-static void pm_count_file(cstr path, Counts* c) {
-  PmBytes b;
-  if (!pm_read_file(path, &b)) return;
+static void cprime_count_file(cstr path, Counts* c) {
+  CprimeBytes b;
+  if (!cprime_read_file(path, &b)) return;
 
   int in_block = 0;
   u64 i = 0;
@@ -2419,27 +2419,27 @@ static void pm_count_file(cstr path, Counts* c) {
   }
 }
 
-static void pm_count_dir(cstr dir, Counts* c) {
+static void cprime_count_dir(cstr dir, Counts* c) {
   char pattern[512];
-  pm_copy(pattern, sizeof(pattern), dir);
-  pm_append(pattern, sizeof(pattern), "/*");
+  cprime_copy(pattern, sizeof(pattern), dir);
+  cprime_append(pattern, sizeof(pattern), "/*");
 
-  PmFindData fd;
+  CprimeFindData fd;
   handle find = FindFirstFileA(pattern, &fd);
-  if ((u64)find == PM_INVALID_HANDLE) return;
+  if ((u64)find == CPRIME_INVALID_HANDLE) return;
   for (;;) {
-    if (!(fd.attrs & PM_ATTR_DIRECTORY)) {
+    if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)) {
       char path[512];
-      pm_copy(path, sizeof(path), dir);
-      pm_append(path, sizeof(path), "/");
-      pm_append(path, sizeof(path), fd.name);
-      pm_count_file(path, c);
-    } else if (!pm_eq(fd.name, ".") && !pm_eq(fd.name, "..")) {
+      cprime_copy(path, sizeof(path), dir);
+      cprime_append(path, sizeof(path), "/");
+      cprime_append(path, sizeof(path), fd.name);
+      cprime_count_file(path, c);
+    } else if (!cprime_eq(fd.name, ".") && !cprime_eq(fd.name, "..")) {
       char sub[512];
-      pm_copy(sub, sizeof(sub), dir);
-      pm_append(sub, sizeof(sub), "/");
-      pm_append(sub, sizeof(sub), fd.name);
-      pm_count_dir(sub, c);
+      cprime_copy(sub, sizeof(sub), dir);
+      cprime_append(sub, sizeof(sub), "/");
+      cprime_append(sub, sizeof(sub), fd.name);
+      cprime_count_dir(sub, c);
     }
     if (!FindNextFileA(find, &fd)) break;
   }
@@ -2447,22 +2447,22 @@ static void pm_count_dir(cstr dir, Counts* c) {
 }
 
 static int do_count_lines() {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   Counts c;
-  pm_zero(&c, sizeof(c));
-  pm_count_dir("src", &c);
+  cprime_zero(&c, sizeof(c));
+  cprime_count_dir("src", &c);
 
-  pm_ws(o, "src lines: ");
-  pm_write_u64(o, c.lines);
-  pm_ws(o, " (files ");
-  pm_write_u64(o, c.files);
-  pm_ws(o, ", blank ");
-  pm_write_u64(o, c.blank);
-  pm_ws(o, ", bulk-comment ");
-  pm_write_u64(o, c.comment);
-  pm_ws(o, ", raw bytes ");
-  pm_write_u64(o, c.bytes);
-  pm_ws(o, ")\r\n");
+  cprime_ws(o, "src lines: ");
+  cprime_write_u64(o, c.lines);
+  cprime_ws(o, " (files ");
+  cprime_write_u64(o, c.files);
+  cprime_ws(o, ", blank ");
+  cprime_write_u64(o, c.blank);
+  cprime_ws(o, ", bulk-comment ");
+  cprime_write_u64(o, c.comment);
+  cprime_ws(o, ", raw bytes ");
+  cprime_write_u64(o, c.bytes);
+  cprime_ws(o, ")\r\n");
   return 0;
 }
 
@@ -2475,30 +2475,30 @@ static int do_count_lines() {
 // Every corpus input under `dir`, one level of subdirectories deep, so a gate
 // sees the whole tree.  `golden` is skipped: it holds expected output, not
 // inputs.
-static void pm_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap) {
+static void cprime_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap) {
   char pattern[512];
-  pm_copy(pattern, sizeof(pattern), dir);
-  pm_append(pattern, sizeof(pattern), "/*");
-  PmFindData fd;
+  cprime_copy(pattern, sizeof(pattern), dir);
+  cprime_append(pattern, sizeof(pattern), "/*");
+  CprimeFindData fd;
   handle find = FindFirstFileA(pattern, &fd);
-  if ((u64)find == PM_INVALID_HANDLE) return;
+  if ((u64)find == CPRIME_INVALID_HANDLE) return;
   for (;;) {
-    if (fd.attrs & PM_ATTR_DIRECTORY) {
-      if (!pm_eq(fd.name, ".") && !pm_eq(fd.name, "..") && !pm_eq(fd.name, "golden")) {
+    if (fd.attrs & CPRIME_ATTR_DIRECTORY) {
+      if (!cprime_eq(fd.name, ".") && !cprime_eq(fd.name, "..") && !cprime_eq(fd.name, "golden")) {
         char sub[512];
-        pm_copy(sub, sizeof(sub), dir);
-        pm_append(sub, sizeof(sub), "/");
-        pm_append(sub, sizeof(sub), fd.name);
-        pm_walk_inputs(sub, out, n, cap);
+        cprime_copy(sub, sizeof(sub), dir);
+        cprime_append(sub, sizeof(sub), "/");
+        cprime_append(sub, sizeof(sub), fd.name);
+        cprime_walk_inputs(sub, out, n, cap);
       }
-    } else if ((pm_path_has_ext(fd.name, ".c") || pm_path_has_ext(fd.name, ".cpp"))
+    } else if ((cprime_path_has_ext(fd.name, ".c") || cprime_path_has_ext(fd.name, ".cpp"))
                && *n < cap) {
       char path[512];
-      pm_copy(path, sizeof(path), dir);
-      pm_append(path, sizeof(path), "/");
-      pm_append(path, sizeof(path), fd.name);
-      pm_copy(out[*n].path, 512, path);
-      pm_copy(out[*n].name, 256, fd.name);
+      cprime_copy(path, sizeof(path), dir);
+      cprime_append(path, sizeof(path), "/");
+      cprime_append(path, sizeof(path), fd.name);
+      cprime_copy(out[*n].path, 512, path);
+      cprime_copy(out[*n].name, 256, fd.name);
       (*n)++;
     }
     if (!FindNextFileA(find, &fd)) break;
@@ -2509,12 +2509,12 @@ static void pm_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap) {
 // The host reports an exception exit with the top bit set (`0xC0000005` and
 // friends).  A normal rejection is a small code and a normal run is the
 // program's own, so this is the whole crash test.
-static int pm_exit_is_crash(u32 exit) { return (exit & 0x80000000u) != 0; }
+static int cprime_exit_is_crash(u32 exit) { return (exit & 0x80000000u) != 0; }
 
-static u64 pm_file_size(cstr path) {
-  PmFindData fd;
+static u64 cprime_file_size(cstr path) {
+  CprimeFindData fd;
   handle f = FindFirstFileA(path, &fd);
-  if ((u64)f == PM_INVALID_HANDLE) return 0;
+  if ((u64)f == CPRIME_INVALID_HANDLE) return 0;
   u64 n = ((u64)fd.size_hi << 32) | (u64)fd.size_lo;
   FindClose(f);
   return n;
@@ -2523,13 +2523,13 @@ static u64 pm_file_size(cstr path) {
 // --- G7.3: size ------------------------------------------------------------
 
 static int gate_size() {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   Counts c;
-  pm_zero(&c, sizeof(c));
-  pm_count_dir("src", &c);
-  u64 bin = pm_file_size("build/cprime.exe");
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  cprime_zero(&c, sizeof(c));
+  cprime_count_dir("src", &c);
+  u64 bin = cprime_file_size("build/cprime.exe");
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 16, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 16);
   // Size is reported, never capped: the target is the whole of C++17, and no
@@ -2543,24 +2543,24 @@ static int gate_size() {
   text_line(&t, "");
   int pass = (c.lines > 0) && (bin > 0);
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g7-size.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g7-size.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
 // --- the diagnostic shape --------------------------------------------------
 //
-// Every rejection is `cprime: error PM####: <path>:<line>:<col>: <message>`, and
-// every fence in this tree is written that way.  `pm_diag_shaped` is the whole
+// Every rejection is `cprime: error CPRIME####: <path>:<line>:<col>: <message>`, and
+// every fence in this tree is written that way.  `cprime_diag_shaped` is the whole
 // test: a code of four digits, a location with all three parts, and a message
 // that is present.  It returns the byte offset past the diagnostic, or 0.
-static u64 pm_diag_shaped(const u8* out, u64 n, u64 from) {
-  cstr needle = "error PM";
-  u64 nl = pm_len(needle);
+static u64 cprime_diag_shaped(const u8* out, u64 n, u64 from) {
+  cstr needle = "error CPRIME";
+  u64 nl = cprime_len(needle);
   u64 i = from;
   while (i + nl < n) {
-    if (pm_eq_n((cstr)out + i, needle, nl)) break;
+    if (cprime_eq_n((cstr)out + i, needle, nl)) break;
     i++;
   }
   if (i + nl >= n) return 0;
@@ -2596,31 +2596,31 @@ static u64 pm_diag_shaped(const u8* out, u64 n, u64 from) {
 // --- G5.4: everything still owed is rejected cleanly ------------------------
 
 static int gate_reject() {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   static CCase cases[256];
   u32 nc = 0;
-  pm_walk_inputs("tests/negative", cases, &nc, 256);
+  cprime_walk_inputs("tests/negative", cases, &nc, 256);
   u32 passed = 0, failed = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G5.4 what is still owed is rejected cleanly (work list)");
   for (u32 i = 0; i < nc; i++) {
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
-    pm_append(cmd, sizeof(cmd), cases[i].path);
-    PmProc p;
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
+    cprime_append(cmd, sizeof(cmd), cases[i].path);
+    CprimeProc p;
     u32 hung = 0;
     int ok = 0;
-    if (pm_spawn_to(cmd, &p, PM_FUZZ_TIMEOUT_MS, &hung)) {
-      ok = (!hung) && p.exit != 0 && pm_contains(p.out, p.out_len, "error PM");
+    if (cprime_spawn_to(cmd, &p, CPRIME_FUZZ_TIMEOUT_MS, &hung)) {
+      ok = (!hung) && p.exit != 0 && cprime_contains(p.out, p.out_len, "error CPRIME");
       if (!ok) {
         text_str(&t, "  "); text_str(&t, cases[i].name);
         text_str(&t, ": exit "); text_u64(&t, p.exit);
         text_line(&t, hung ? " - it hung" : " - expected a coded diagnostic");
       }
-      pm_proc_free(&p);
+      cprime_proc_free(&p);
     }
     if (ok) passed++; else failed++;
   }
@@ -2629,38 +2629,38 @@ static int gate_reject() {
   text_str(&t, ", accepted: "); text_u64(&t, failed);
   text_line(&t, "");
   text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g5-reject.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g5-reject.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return failed == 0 ? 0 : 1;
 }
 
 // --- G6.2: every diagnostic is shaped --------------------------------------
 
 static int gate_diagnostics() {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   static CCase cases[256];
   u32 nc = 0;
-  pm_walk_inputs("tests/negative", cases, &nc, 256);
+  cprime_walk_inputs("tests/negative", cases, &nc, 256);
   u32 shaped = 0, bad = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G6.2 every diagnostic is shaped (code, location, message)");
   for (u32 i = 0; i < nc; i++) {
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
-    pm_append(cmd, sizeof(cmd), cases[i].path);
-    PmProc p;
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
+    cprime_append(cmd, sizeof(cmd), cases[i].path);
+    CprimeProc p;
     u32 hung = 0;
     int ok = 0;
-    if (pm_spawn_to(cmd, &p, PM_FUZZ_TIMEOUT_MS, &hung)) {
+    if (cprime_spawn_to(cmd, &p, CPRIME_FUZZ_TIMEOUT_MS, &hung)) {
       if (!hung && p.exit != 0) {
-        u64 at = pm_diag_shaped(p.out, p.out_len, 0);
+        u64 at = cprime_diag_shaped(p.out, p.out_len, 0);
         if (at) {
           // A second diagnostic, if there is one, must be shaped too.
-          u64 at2 = pm_diag_shaped(p.out, p.out_len, at);
+          u64 at2 = cprime_diag_shaped(p.out, p.out_len, at);
           (void)at2;
           ok = 1;
         }
@@ -2668,7 +2668,7 @@ static int gate_diagnostics() {
       if (!ok) {
         text_str(&t, "  unshaped: "); text_line(&t, cases[i].name);
       }
-      pm_proc_free(&p);
+      cprime_proc_free(&p);
     }
     if (ok) shaped++; else bad++;
   }
@@ -2677,42 +2677,42 @@ static int gate_diagnostics() {
   text_str(&t, ", unshaped: "); text_u64(&t, bad);
   text_line(&t, "");
   text_line(&t, bad == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g6-diagnostics.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g6-diagnostics.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return bad == 0 ? 0 : 1;
 }
 
 // --- G4.4: runaway instantiation is a diagnostic ---------------------------
 
 static int gate_runaway() {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   cstr cases[4];
   u32 nc = 0;
   cases[nc++] = "tests/negative/runaway.cpp";
   cases[nc++] = "tests/negative/runaway_pack.cpp";
   cases[nc++] = "tests/negative/runaway_chain.cpp";
   u32 passed = 0, failed = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G4.4 runaway instantiation stops with a diagnostic");
   for (u32 i = 0; i < nc; i++) {
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
-    pm_append(cmd, sizeof(cmd), cases[i]);
-    PmProc p;
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/neg-tmp.exe ");
+    cprime_append(cmd, sizeof(cmd), cases[i]);
+    CprimeProc p;
     u32 hung = 0;
     int ok = 0;
-    if (pm_spawn_to(cmd, &p, PM_FUZZ_TIMEOUT_MS, &hung)) {
-      ok = (!hung) && !pm_exit_is_crash(p.exit) && p.exit != 0
-           && pm_contains(p.out, p.out_len, "error PM");
+    if (cprime_spawn_to(cmd, &p, CPRIME_FUZZ_TIMEOUT_MS, &hung)) {
+      ok = (!hung) && !cprime_exit_is_crash(p.exit) && p.exit != 0
+           && cprime_contains(p.out, p.out_len, "error CPRIME");
       text_str(&t, "  "); text_str(&t, cases[i]);
       text_str(&t, ": exit "); text_u64(&t, p.exit);
       text_str(&t, hung ? " (hang)" : "");
       text_line(&t, ok ? " - diagnostic" : " - NOT a diagnostic");
-      pm_proc_free(&p);
+      cprime_proc_free(&p);
     }
     if (ok) passed++; else failed++;
   }
@@ -2720,102 +2720,102 @@ static int gate_runaway() {
   text_str(&t, ", stopped with a diagnostic: "); text_u64(&t, passed);
   text_line(&t, "");
   text_line(&t, failed == 0 ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g4-runaway.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g4-runaway.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return failed == 0 ? 0 : 1;
 }
 
 // --- shared scanning -------------------------------------------------------
 
 // The offset of `needle` in `hay`, or 0 when it is not there.
-static u64 pm_find_text(const u8* hay, u64 n, cstr needle) {
-  u64 nl = pm_len(needle);
+static u64 cprime_find_text(const u8* hay, u64 n, cstr needle) {
+  u64 nl = cprime_len(needle);
   for (u64 i = 0; i + nl <= n; i++) {
-    if (pm_eq_n((cstr)hay + i, needle, nl)) return i;
+    if (cprime_eq_n((cstr)hay + i, needle, nl)) return i;
   }
   return 0;
 }
 
 // A corpus case's output equals the golden the cpp gate recorded for it.
-static int pm_case_golden_ok(cstr path, cstr name, u32* exit_out) {
+static int cprime_case_golden_ok(cstr path, cstr name, u32* exit_out) {
   char exe[512];
-  pm_copy(exe, sizeof(exe), "build/lib-");
-  pm_append(exe, sizeof(exe), name);
-  pm_append(exe, sizeof(exe), ".exe");
+  cprime_copy(exe, sizeof(exe), "build/lib-");
+  cprime_append(exe, sizeof(exe), name);
+  cprime_append(exe, sizeof(exe), ".exe");
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o ");
-  pm_append(cmd, sizeof(cmd), exe);
-  pm_append(cmd, sizeof(cmd), " ");
-  pm_append(cmd, sizeof(cmd), path);
-  PmProc b;
-  if (!pm_spawn(cmd, &b)) return 0;
+  cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o ");
+  cprime_append(cmd, sizeof(cmd), exe);
+  cprime_append(cmd, sizeof(cmd), " ");
+  cprime_append(cmd, sizeof(cmd), path);
+  CprimeProc b;
+  if (!cprime_spawn(cmd, &b)) return 0;
   u32 bexit = b.exit;
-  pm_proc_free(&b);
+  cprime_proc_free(&b);
   if (bexit != 0) { if (exit_out) *exit_out = bexit; return 0; }
-  PmProc r;
-  if (!pm_spawn(exe, &r)) return 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  CprimeProc r;
+  if (!cprime_spawn(exe, &r)) return 0;
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text g;
   text_init(&g, mem, 1 << 18);
   c_golden_text(r.exit, r.out, r.out_len, &g);
   if (exit_out) *exit_out = r.exit;
-  pm_proc_free(&r);
+  cprime_proc_free(&r);
   char gpath[1024];
-  pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-  pm_append(gpath, sizeof(gpath), name);
-  pm_append(gpath, sizeof(gpath), ".cpp.txt");   // the cpp gate keys on the file name
-  PmBytes mine;
+  cprime_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+  cprime_append(gpath, sizeof(gpath), name);
+  cprime_append(gpath, sizeof(gpath), ".cpp.txt");   // the cpp gate keys on the file name
+  CprimeBytes mine;
   int ok = 0;
-  if (pm_read_file(gpath, &mine)) {
+  if (cprime_read_file(gpath, &mine)) {
     ok = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
-    VirtualFree(mine.data, 0, PM_MEM_RELEASE);
+    VirtualFree(mine.data, 0, CPRIME_MEM_RELEASE);
   }
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return ok;
 }
 
 // The same comparison, but against the **host**.  A behaviour golden is cpc's
 // answer, never this compiler's.  This check keeps a candidate-recorded wrong
 // answer from becoming the oracle for `-Gate cpp`.
-static int pm_golden_matches_cpc(cstr path, cstr name, cstr* why) {
+static int cprime_golden_matches_cpc(cstr path, cstr name, cstr* why) {
   char exe[512];
-  pm_copy(exe, sizeof(exe), "build/gold/");
-  pm_append(exe, sizeof(exe), name);
-  pm_append(exe, sizeof(exe), ".exe");
+  cprime_copy(exe, sizeof(exe), "build/gold/");
+  cprime_append(exe, sizeof(exe), name);
+  cprime_append(exe, sizeof(exe), ".exe");
   DeleteFileA(exe);
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "../cprime_old/cpc.exe -o ");
-  pm_append(cmd, sizeof(cmd), exe);
-  pm_append(cmd, sizeof(cmd), " ");
-  pm_append(cmd, sizeof(cmd), path);
-  PmProc b;
-  if (!pm_spawn(cmd, &b)) { *why = "cpc could not be started"; return 0; }
+  cprime_copy(cmd, sizeof(cmd), "../cprime_old/cpc.exe -o ");
+  cprime_append(cmd, sizeof(cmd), exe);
+  cprime_append(cmd, sizeof(cmd), " ");
+  cprime_append(cmd, sizeof(cmd), path);
+  CprimeProc b;
+  if (!cprime_spawn(cmd, &b)) { *why = "cpc could not be started"; return 0; }
   u32 bexit = b.exit;
-  pm_proc_free(&b);
-  if (bexit != 0 || !pm_file_exists(exe)) { *why = "cpc cannot build it"; return 0; }
-  PmProc r;
-  if (!pm_spawn(exe, &r)) { *why = "the host program could not be started"; return 0; }
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  cprime_proc_free(&b);
+  if (bexit != 0 || !cprime_file_exists(exe)) { *why = "cpc cannot build it"; return 0; }
+  CprimeProc r;
+  if (!cprime_spawn(exe, &r)) { *why = "the host program could not be started"; return 0; }
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text g;
   text_init(&g, mem, 1 << 18);
   c_golden_text(r.exit, r.out, r.out_len, &g);
-  pm_proc_free(&r);
+  cprime_proc_free(&r);
   char gpath[1024];
-  pm_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-  pm_append(gpath, sizeof(gpath), name);
-  pm_append(gpath, sizeof(gpath), ".cpp.txt");
-  PmBytes mine;
+  cprime_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+  cprime_append(gpath, sizeof(gpath), name);
+  cprime_append(gpath, sizeof(gpath), ".cpp.txt");
+  CprimeBytes mine;
   int same = 0;
-  if (pm_read_file(gpath, &mine)) {
+  if (cprime_read_file(gpath, &mine)) {
     same = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
-    VirtualFree(mine.data, 0, PM_MEM_RELEASE);
+    VirtualFree(mine.data, 0, CPRIME_MEM_RELEASE);
   } else {
     *why = "no golden";
   }
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   if (!same && *why == 0) *why = "the host's answer differs from the golden";
   return same;
 }
@@ -2828,50 +2828,50 @@ static int pm_golden_matches_cpc(cstr path, cstr name, cstr* why) {
 // saying so is the point - they are not verified, and the gate should not
 // pretend otherwise.
 static int gate_goldens() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G3.5 every behaviour golden is the host's answer");
-  pm_mkdir("build");
-  pm_mkdir("build/gold");
-  if (!pm_file_exists("../cprime_old/cpc.exe")) {
+  cprime_mkdir("build");
+  cprime_mkdir("build/gold");
+  if (!cprime_file_exists("../cprime_old/cpc.exe")) {
     text_line(&t, "  ../cprime_old/cpc.exe is not present: the sweep did not run");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g3-goldens.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g3-goldens.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
-  PmFindData fd;
+  CprimeFindData fd;
   handle find = FindFirstFileA("tests/cpp/*.cpp", &fd);
-  if ((u64)find == PM_INVALID_HANDLE) {
+  if ((u64)find == CPRIME_INVALID_HANDLE) {
     text_line(&t, "  tests/cpp could not be listed");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g3-goldens.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g3-goldens.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
   u32 checked = 0, same = 0, differed = 0, skipped = 0;
   for (;;) {
-    if (!(fd.attrs & PM_ATTR_DIRECTORY)) {
+    if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)) {
       char name[512];
       u32 k = 0;
       for (u64 i = 0; fd.name[i] && k + 1 < sizeof(name); i++) name[k++] = fd.name[i];
       name[k] = 0;
-      u64 nl = pm_len(name);
-      if (nl > 4 && pm_eq_n(name + nl - 4, ".cpp", 4)) {
+      u64 nl = cprime_len(name);
+      if (nl > 4 && cprime_eq_n(name + nl - 4, ".cpp", 4)) {
         name[nl - 4] = 0;                 // the case name, without `.cpp`
         char path[1024];
-        pm_copy(path, sizeof(path), "tests/cpp/");
-        pm_append(path, sizeof(path), name);
-        pm_append(path, sizeof(path), ".cpp");
+        cprime_copy(path, sizeof(path), "tests/cpp/");
+        cprime_append(path, sizeof(path), name);
+        cprime_append(path, sizeof(path), ".cpp");
         cstr why = 0;
         checked++;
-        if (pm_golden_matches_cpc(path, name, &why)) same++;
-        else if (why && pm_eq(why, "cpc cannot build it")) {
+        if (cprime_golden_matches_cpc(path, name, &why)) same++;
+        else if (why && cprime_eq(why, "cpc cannot build it")) {
           skipped++;
           text_str(&t, "  not verified (cpc cannot build it): "); text_line(&t, name);
         } else {
@@ -2891,9 +2891,9 @@ static int gate_goldens() {
   text_str(&t, ", not verifiable: "); text_u64(&t, skipped); text_line(&t, "");
   int pass = (differed == 0 && same > 0);
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g3-goldens.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g3-goldens.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -2904,9 +2904,9 @@ static int gate_goldens() {
 // its own, and `include/` must hold nothing else.  The shipped-header *cases*
 // must also run and match the golden the cpp gate recorded.
 static int gate_lib() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G5.3 shipped library subset");
@@ -2914,19 +2914,19 @@ static int gate_lib() {
   // `compatibility.md` has room for the whole C++17 surface.
   static char listed[256][64];
   u32 nlist = 0;
-  PmBytes md;
-  if (!pm_read_file("compatibility.md", &md)) {
+  CprimeBytes md;
+  if (!cprime_read_file("compatibility.md", &md)) {
     text_line(&t, "compatibility.md is missing");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g5-lib.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g5-lib.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
-  u64 at = pm_find_text(md.data, md.len, "## The shipped library subset");
+  u64 at = cprime_find_text(md.data, md.len, "## The shipped library subset");
   u64 stop = md.len;
   if (at) {
-    u64 rel = pm_find_text(md.data + at, md.len - at, "\n## ");
+    u64 rel = cprime_find_text(md.data + at, md.len - at, "\n## ");
     if (rel) stop = at + rel;
   }
   for (u64 i = at; i + 1 < stop && nlist < 256; i++) {
@@ -2949,14 +2949,14 @@ static int gate_lib() {
       nlist++;
     }
   }
-  VirtualFree(md.data, 0, PM_MEM_RELEASE);
+  VirtualFree(md.data, 0, CPRIME_MEM_RELEASE);
   text_str(&t, "listed in compatibility.md: "); text_u64(&t, nlist); text_line(&t, "");
   u32 missing = 0, not_compiled = 0, extra = 0;
   for (u32 i = 0; i < nlist; i++) {
     char hpath[256];
-    pm_copy(hpath, sizeof(hpath), "include/");
-    pm_append(hpath, sizeof(hpath), listed[i]);
-    if (!pm_file_exists(hpath)) {
+    cprime_copy(hpath, sizeof(hpath), "include/");
+    cprime_append(hpath, sizeof(hpath), listed[i]);
+    if (!cprime_file_exists(hpath)) {
       text_str(&t, "  missing: "); text_line(&t, listed[i]);
       missing++;
       continue;
@@ -2964,14 +2964,14 @@ static int gate_lib() {
     // Compiles on its own: one translation unit that includes it and nothing
     // else.
     char src[512];
-    pm_copy(src, sizeof(src), "#include <");
-    pm_append(src, sizeof(src), listed[i]);
-    pm_append(src, sizeof(src), ">\r\nint main() { return 0; }\r\n");
-    if (!pm_write_file("build/lib_hdr.cpp", src, pm_len(src))) { not_compiled++; continue; }
+    cprime_copy(src, sizeof(src), "#include <");
+    cprime_append(src, sizeof(src), listed[i]);
+    cprime_append(src, sizeof(src), ">\r\nint main() { return 0; }\r\n");
+    if (!cprime_write_file("build/lib_hdr.cpp", src, cprime_len(src))) { not_compiled++; continue; }
     static char cmd[2048];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/lib_hdr.exe build/lib_hdr.cpp");
-    PmProc p;
-    if (!pm_spawn(cmd, &p)) {
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -o build/lib_hdr.exe build/lib_hdr.cpp");
+    CprimeProc p;
+    if (!cprime_spawn(cmd, &p)) {
       text_line(&t, "  could not start the compiler for the header");
       not_compiled++;
       continue;
@@ -2992,17 +2992,17 @@ static int gate_lib() {
       if (t.n + 1 < t.cap) t.p[t.n++] = '\n';
       not_compiled++;
     }
-    pm_proc_free(&p);
+    cprime_proc_free(&p);
   }
   // Nothing in `include/` beyond the list.
   {
-    PmFindData fd;
+    CprimeFindData fd;
     handle f = FindFirstFileA("include/*", &fd);
-    if ((u64)f != PM_INVALID_HANDLE) {
+    if ((u64)f != CPRIME_INVALID_HANDLE) {
       for (;;) {
-        if (!(fd.attrs & PM_ATTR_DIRECTORY)) {
+        if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)) {
           int found = 0;
-          for (u32 i = 0; i < nlist; i++) if (pm_eq(fd.name, listed[i])) found = 1;
+          for (u32 i = 0; i < nlist; i++) if (cprime_eq(fd.name, listed[i])) found = 1;
           if (!found) {
             text_str(&t, "  unlisted header: "); text_line(&t, fd.name);
             extra++;
@@ -3043,12 +3043,12 @@ static int gate_lib() {
   u32 bad_case = 0;
   for (u32 i = 0; i < ncase; i++) {
     char path[512];
-    pm_copy(path, sizeof(path), "tests/cpp/");
-    pm_append(path, sizeof(path), cases[i]);
-    pm_append(path, sizeof(path), ".cpp");
-    if (!pm_file_exists(path)) continue;
+    cprime_copy(path, sizeof(path), "tests/cpp/");
+    cprime_append(path, sizeof(path), cases[i]);
+    cprime_append(path, sizeof(path), ".cpp");
+    if (!cprime_file_exists(path)) continue;
     u32 ex = 0;
-    if (!pm_case_golden_ok(path, cases[i], &ex)) {
+    if (!cprime_case_golden_ok(path, cases[i], &ex)) {
       text_str(&t, "  case differs: "); text_line(&t, cases[i]);
       bad_case++;
     }
@@ -3058,19 +3058,19 @@ static int gate_lib() {
   // same section in compatibility.md, so an unfenced header stays explicit.
   u32 nfenced = 0, ndeclared = 0, nundeclared = 0;
   {
-    PmBytes cm;
+    CprimeBytes cm;
     static char declared[256][64];
     u32 ndecl = 0;
-    if (pm_read_file("compatibility.md", &cm)) {
-      u64 at2 = pm_find_text(cm.data, cm.len, "## The shipped library subset");
+    if (cprime_read_file("compatibility.md", &cm)) {
+      u64 at2 = cprime_find_text(cm.data, cm.len, "## The shipped library subset");
       u64 stop2 = cm.len;
       if (at2) {
-        u64 rel = pm_find_text(cm.data + at2, cm.len - at2, "\n## ");
+        u64 rel = cprime_find_text(cm.data + at2, cm.len - at2, "\n## ");
         if (rel) stop2 = at2 + rel;
       }
       for (u64 i = at2; i + 1 < stop2; i++) {
         if (cm.data[i] != 'u') continue;
-        if (!pm_eq_n((cstr)(cm.data + i), "unfenced:", 9)) continue;
+        if (!cprime_eq_n((cstr)(cm.data + i), "unfenced:", 9)) continue;
         u64 j = i + 9;
         for (; j < stop2 && ndecl < 256; ) {
           while (j < stop2 && (cm.data[j] == ' ' || cm.data[j] == '\t'
@@ -3093,16 +3093,16 @@ static int gate_lib() {
         }
         i = j;
       }
-      VirtualFree(cm.data, 0, PM_MEM_RELEASE);
+      VirtualFree(cm.data, 0, CPRIME_MEM_RELEASE);
     }
     for (u32 i = 0; i < nlist; i++) {
       char cpath[256];
-      pm_copy(cpath, sizeof(cpath), "tests/cpp/");
-      pm_append(cpath, sizeof(cpath), listed[i]);
-      pm_append(cpath, sizeof(cpath), ".cpp");
-      if (pm_file_exists(cpath)) { nfenced++; continue; }
+      cprime_copy(cpath, sizeof(cpath), "tests/cpp/");
+      cprime_append(cpath, sizeof(cpath), listed[i]);
+      cprime_append(cpath, sizeof(cpath), ".cpp");
+      if (cprime_file_exists(cpath)) { nfenced++; continue; }
       int decl = 0;
-      for (u32 k = 0; k < ndecl; k++) if (pm_eq(declared[k], listed[i])) decl = 1;
+      for (u32 k = 0; k < ndecl; k++) if (cprime_eq(declared[k], listed[i])) decl = 1;
       if (decl) ndeclared++;
       else {
         text_str(&t, "  unfenced header, not recorded: "); text_line(&t, listed[i]);
@@ -3123,9 +3123,9 @@ static int gate_lib() {
   int pass = (missing == 0) && (not_compiled == 0) && (extra == 0) && (bad_case == 0)
              && (nundeclared == 0);
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g5-lib.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g5-lib.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -3135,19 +3135,19 @@ static int gate_lib() {
 // cpp gate runs, grouped so the template work is visible as a corpus).  Each
 // case must run and match the golden the cpp gate recorded for it.
 static int gate_templates() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G4.1 template corpus behavior, one case per clause area");
-  PmBytes man;
-  if (!pm_read_file("tests/templates/areas.txt", &man)) {
+  CprimeBytes man;
+  if (!cprime_read_file("tests/templates/areas.txt", &man)) {
     text_line(&t, "tests/templates/areas.txt is missing");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g4-templates.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g4-templates.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
   u32 checked = 0, bad = 0;
@@ -3171,31 +3171,31 @@ static int gate_templates() {
     for (u64 q = fs; q < sp && k + 1 < sizeof(name); q++) name[k++] = (char)man.data[q];
     name[k] = 0;
     // A manifest line may name the file with its extension.
-    if (k > 4 && pm_eq(name + k - 4, ".cpp")) name[k - 4] = 0;
+    if (k > 4 && cprime_eq(name + k - 4, ".cpp")) name[k - 4] = 0;
     char path[512];
-    pm_copy(path, sizeof(path), "tests/cpp/");
-    pm_append(path, sizeof(path), name);
-    pm_append(path, sizeof(path), ".cpp");
+    cprime_copy(path, sizeof(path), "tests/cpp/");
+    cprime_append(path, sizeof(path), name);
+    cprime_append(path, sizeof(path), ".cpp");
     checked++;
-    if (!pm_file_exists(path)) {
+    if (!cprime_file_exists(path)) {
       text_str(&t, "  missing case: "); text_line(&t, name);
       bad++;
       continue;
     }
     u32 ex = 0;
-    if (!pm_case_golden_ok(path, name, &ex)) {
+    if (!cprime_case_golden_ok(path, name, &ex)) {
       text_str(&t, "  differs: "); text_line(&t, name);
       bad++;
     }
   }
-  VirtualFree(man.data, 0, PM_MEM_RELEASE);
+  VirtualFree(man.data, 0, CPRIME_MEM_RELEASE);
   text_str(&t, "areas: "); text_u64(&t, checked);
   text_str(&t, ", differing: "); text_u64(&t, bad);
   text_line(&t, "");
   text_line(&t, (bad == 0 && checked > 0) ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g4-templates.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g4-templates.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return (bad == 0 && checked > 0) ? 0 : 1;
 }
 
@@ -3221,7 +3221,7 @@ static int gate_abi(int record) {
 // (structured bindings, attributes, `alignas`, the `noexcept(expr)` operator).
 
 // Does `<name>` name a corpus case anywhere a case lives?
-static int pm_test_exists(cstr name) {
+static int cprime_test_exists(cstr name) {
   static cstr dirs[6];
   dirs[0] = "tests/cpp/";
   dirs[1] = "tests/c/";
@@ -3231,21 +3231,21 @@ static int pm_test_exists(cstr name) {
   dirs[5] = "tests/negative/cxx17_gap/";
   for (u32 i = 0; i < 6; i++) {
     char p[512];
-    pm_copy(p, sizeof(p), dirs[i]);
-    pm_append(p, sizeof(p), name);
-    pm_append(p, sizeof(p), ".cpp");
-    if (pm_file_exists(p)) return 1;
-    pm_copy(p, sizeof(p), dirs[i]);
-    pm_append(p, sizeof(p), name);
-    pm_append(p, sizeof(p), ".c");
-    if (pm_file_exists(p)) return 1;
+    cprime_copy(p, sizeof(p), dirs[i]);
+    cprime_append(p, sizeof(p), name);
+    cprime_append(p, sizeof(p), ".cpp");
+    if (cprime_file_exists(p)) return 1;
+    cprime_copy(p, sizeof(p), dirs[i]);
+    cprime_append(p, sizeof(p), name);
+    cprime_append(p, sizeof(p), ".c");
+    if (cprime_file_exists(p)) return 1;
   }
   return 0;
 }
 
 // One ledger line: `area<2+ spaces>test test ...`.  Returns the area in `area`
 // and the offset of the first test in `*tests_at` (0 when there is none).
-static int pm_ledger_line(const u8* p, u64 start, u64 end, char* area, u64 cap,
+static int cprime_ledger_line(const u8* p, u64 start, u64 end, char* area, u64 cap,
                           u64* tests_at) {
   u64 k = 0;
   u64 i = start;
@@ -3261,17 +3261,17 @@ static int pm_ledger_line(const u8* p, u64 start, u64 end, char* area, u64 cap,
 }
 
 static int gate_ledger() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G5.1 the clause ledger is closed both ways");
 
   static char areas[64][64];
   u32 narea = 0;
-  PmBytes md;
-  if (pm_read_file("compatibility.md", &md)) {
+  CprimeBytes md;
+  if (cprime_read_file("compatibility.md", &md)) {
     u64 i = 0;
     while (i < md.len && narea < 64) {
       u64 line = i;
@@ -3291,11 +3291,11 @@ static int gate_ledger() {
       while (k > 0 && areas[narea][k - 1] == ' ') k--;
       areas[narea][k] = 0;
       if (k == 0) continue;
-      if (pm_eq(areas[narea], "area")) { k = 0; continue; }
+      if (cprime_eq(areas[narea], "area")) { k = 0; continue; }
       if (areas[narea][0] == '-') continue;          // the header separator
       narea++;
     }
-    VirtualFree(md.data, 0, PM_MEM_RELEASE);
+    VirtualFree(md.data, 0, CPRIME_MEM_RELEASE);
   }
   text_str(&t, "accepted areas in compatibility.md: "); text_u64(&t, narea); text_line(&t, "");
 
@@ -3304,13 +3304,13 @@ static int gate_ledger() {
   static char lareas[64][64];
   u32 nlareas = 0;
   u32 rows = 0, rows_bad = 0, tests_missing = 0, areas_unknown = 0;
-  PmBytes led;
-  if (!pm_read_file("tests/ledger.txt", &led)) {
+  CprimeBytes led;
+  if (!cprime_read_file("tests/ledger.txt", &led)) {
     text_line(&t, "tests/ledger.txt is missing");
     text_line(&t, "result: FAIL");
-    pm_write_file("build/g5-ledger.txt", t.p, t.n);
-    pm_write(o, t.p, t.n);
-    VirtualFree(mem, 0, PM_MEM_RELEASE);
+    cprime_write_file("build/g5-ledger.txt", t.p, t.n);
+    cprime_write(o, t.p, t.n);
+    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
   u64 i = 0;
@@ -3323,17 +3323,17 @@ static int gate_ledger() {
     if (end <= line || led.data[line] == '#') continue;
     char area[64];
     u64 tests_at = 0;
-    if (!pm_ledger_line(led.data, line, end, area, sizeof(area), &tests_at)) continue;
+    if (!cprime_ledger_line(led.data, line, end, area, sizeof(area), &tests_at)) continue;
     rows++;
     // The area must be one the table names.
     int known = 0;
-    for (u32 q = 0; q < narea; q++) if (pm_eq(areas[q], area)) known = 1;
-    if (pm_eq(area, "shipped library")) known = 1;   // compatibility.md's own section
+    for (u32 q = 0; q < narea; q++) if (cprime_eq(areas[q], area)) known = 1;
+    if (cprime_eq(area, "shipped library")) known = 1;   // compatibility.md's own section
     if (!known) {
       text_str(&t, "  not an accepted area: "); text_line(&t, area);
       areas_unknown++;
     }
-    if (nlareas < 64) { pm_copy(lareas[nlareas], 64, area); nlareas++; }
+    if (nlareas < 64) { cprime_copy(lareas[nlareas], 64, area); nlareas++; }
     // Every test must exist; every test is remembered for the other direction.
     u64 j = tests_at;
     while (j && j < end) {
@@ -3343,24 +3343,24 @@ static int gate_ledger() {
       nm[k] = 0;
       while (j < end && led.data[j] == ' ') j++;
       if (!k) continue;
-      if (!pm_test_exists(nm)) {
+      if (!cprime_test_exists(nm)) {
         text_str(&t, "  no such test: "); text_line(&t, nm);
         tests_missing++;
         rows_bad++;
         continue;
       }
       int dup = 0;
-      for (u32 q = 0; q < nseen; q++) if (pm_eq(seen[q], nm)) dup = 1;
-      if (!dup && nseen < 512) { pm_copy(seen[nseen], 64, nm); nseen++; }
+      for (u32 q = 0; q < nseen; q++) if (cprime_eq(seen[q], nm)) dup = 1;
+      if (!dup && nseen < 512) { cprime_copy(seen[nseen], 64, nm); nseen++; }
     }
   }
-  VirtualFree(led.data, 0, PM_MEM_RELEASE);
+  VirtualFree(led.data, 0, CPRIME_MEM_RELEASE);
 
   // Both directions.
   u32 areas_unledgered = 0;
   for (u32 q = 0; q < narea; q++) {
     int have = 0;
-    for (u32 r = 0; r < nlareas; r++) if (pm_eq(lareas[r], areas[q])) have = 1;
+    for (u32 r = 0; r < nlareas; r++) if (cprime_eq(lareas[r], areas[q])) have = 1;
     if (!have) {
       text_str(&t, "  area with no ledger row: "); text_line(&t, areas[q]);
       areas_unledgered++;
@@ -3368,17 +3368,17 @@ static int gate_ledger() {
   }
   static CCase cases[256];
   u32 nc = 0;
-  pm_walk_inputs("tests/cpp", cases, &nc, 256);
-  pm_walk_inputs("tests/c", cases, &nc, 256);
+  cprime_walk_inputs("tests/cpp", cases, &nc, 256);
+  cprime_walk_inputs("tests/c", cases, &nc, 256);
   u32 tests_unledgered = 0;
   for (u32 c2 = 0; c2 < nc; c2++) {
     char base[128];
-    pm_copy(base, sizeof(base), cases[c2].name);
-    u64 bl = pm_len(base);
-    if (bl > 4 && pm_eq(base + bl - 4, ".cpp")) base[bl - 4] = 0;
-    else if (bl > 2 && pm_eq(base + bl - 2, ".c")) base[bl - 2] = 0;
+    cprime_copy(base, sizeof(base), cases[c2].name);
+    u64 bl = cprime_len(base);
+    if (bl > 4 && cprime_eq(base + bl - 4, ".cpp")) base[bl - 4] = 0;
+    else if (bl > 2 && cprime_eq(base + bl - 2, ".c")) base[bl - 2] = 0;
     int have = 0;
-    for (u32 q = 0; q < nseen; q++) if (pm_eq(seen[q], base)) have = 1;
+    for (u32 q = 0; q < nseen; q++) if (cprime_eq(seen[q], base)) have = 1;
     if (!have) {
       text_str(&t, "  test with no clause: "); text_line(&t, cases[c2].name);
       tests_unledgered++;
@@ -3397,9 +3397,9 @@ static int gate_ledger() {
              && (areas_unknown == 0) && (tests_missing == 0)
              && (tests_unledgered == 0);
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g5-ledger.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g5-ledger.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -3408,66 +3408,66 @@ static int gate_ledger() {
 // The same source, compiled twice, must give byte-identical objects - and so
 // must a second *build* of the compiler, which is what says that no address, no
 // timestamp and no run-dependent counter leaks into the image.
-static u64 pm_fnv1a(const u8* p, u64 n) {
+static u64 cprime_fnv1a(const u8* p, u64 n) {
   u64 h = 1469598103934665603ull;
   for (u64 i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
   return h;
 }
 
-static int pm_obj_hash(cstr compiler, cstr path, u64* out) {
+static int cprime_obj_hash(cstr compiler, cstr path, u64* out) {
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), compiler);
-  pm_append(cmd, sizeof(cmd), " -c -o build/obj-gate.obj ");
-  pm_append(cmd, sizeof(cmd), path);
-  PmProc p;
-  if (!pm_spawn(cmd, &p)) return 0;
+  cprime_copy(cmd, sizeof(cmd), compiler);
+  cprime_append(cmd, sizeof(cmd), " -c -o build/obj-gate.obj ");
+  cprime_append(cmd, sizeof(cmd), path);
+  CprimeProc p;
+  if (!cprime_spawn(cmd, &p)) return 0;
   u32 ex = p.exit;
-  pm_proc_free(&p);
+  cprime_proc_free(&p);
   if (ex != 0) return 0;
-  PmBytes b;
-  if (!pm_read_file("build/obj-gate.obj", &b)) return 0;
-  *out = pm_fnv1a(b.data, b.len);
-  VirtualFree(b.data, 0, PM_MEM_RELEASE);
+  CprimeBytes b;
+  if (!cprime_read_file("build/obj-gate.obj", &b)) return 0;
+  *out = cprime_fnv1a(b.data, b.len);
+  VirtualFree(b.data, 0, CPRIME_MEM_RELEASE);
   return 1;
 }
 
 static int gate_obj() {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   static CCase cases[512];
   u32 nc = 0;
-  pm_walk_inputs("tests/c", cases, &nc, 512);
-  pm_walk_inputs("tests/cpp", cases, &nc, 512);
+  cprime_walk_inputs("tests/c", cases, &nc, 512);
+  cprime_walk_inputs("tests/cpp", cases, &nc, 512);
   // A second build of the compiler, so "identical across a rebuild" is tested
   // rather than assumed (G0.1 already proves the binary itself is identical).
-  PmProc b;
+  CprimeProc b;
   int built = 0;
   {
     static char build2[1024];
-    pm_copy(build2, sizeof(build2),
-            "cpc.exe -o build/cprime_b.exe src/pm.c");
-    if (pm_spawn(build2, &b)) { built = (b.exit == 0); }
-    pm_proc_free(&b);
+    cprime_copy(build2, sizeof(build2),
+            "cpc.exe -o build/cprime_b.exe src/cprime.c");
+    if (cprime_spawn(build2, &b)) { built = (b.exit == 0); }
+    cprime_proc_free(&b);
   }
   u32 checked = 0, twice = 0, rebuild = 0, failed = 0;
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
   text_line(&t, "gate: G2.4 object writer identity");
   text_str(&t, "second compiler built: "); text_line(&t, built ? "yes" : "no");
   for (u32 i = 0; i < nc; i++) {
     u64 h1 = 0, h2 = 0, h3 = 0;
-    if (!pm_obj_hash("build/cprime.exe", cases[i].path, &h1)) continue;
+    if (!cprime_obj_hash("build/cprime.exe", cases[i].path, &h1)) continue;
     checked++;
     int ok = 1;
-    if (!pm_obj_hash("build/cprime.exe", cases[i].path, &h2) || h1 != h2) {
+    if (!cprime_obj_hash("build/cprime.exe", cases[i].path, &h2) || h1 != h2) {
       text_str(&t, "  two runs differ: "); text_line(&t, cases[i].name);
       ok = 0;
     } else {
       twice++;
     }
     if (built) {
-      if (!pm_obj_hash("build/cprime_b.exe", cases[i].path, &h3) || h1 != h3) {
+      if (!cprime_obj_hash("build/cprime_b.exe", cases[i].path, &h3) || h1 != h3) {
         text_str(&t, "  a rebuild differs: "); text_line(&t, cases[i].name);
         ok = 0;
       } else {
@@ -3492,27 +3492,27 @@ static int gate_obj() {
       "\"-c\" \"tests/c/io.c\" \"-o\" \"build/obj-batch.obj\"\r\n"
       "\"-c\" \"tests/c/io.c\" \"-o\" \"build/obj-batch-2.obj\"\r\n";
   int batch_ok = 0;
-  pm_write_file("build/obj-batch.rsp", batch_args, pm_len(batch_args));
+  cprime_write_file("build/obj-batch.rsp", batch_args, cprime_len(batch_args));
   DeleteFileA("build/obj-batch.obj");
   DeleteFileA("build/obj-batch-2.obj");
   u64 batch_direct = 0, batch_hash = 0;
   u64 batch_hash2 = 0;
-  if (pm_obj_hash("build/cprime.exe", "tests/c/io.c", &batch_direct)) {
-    PmProc bp;
-    pm_zero(&bp, sizeof(bp));
-    if (pm_spawn("build/cprime.exe @build/obj-batch.rsp", &bp) && bp.exit == 0) {
-      PmBytes bb;
-      if (pm_read_file("build/obj-batch.obj", &bb)) {
-        batch_hash = pm_fnv1a(bb.data, bb.len);
-        VirtualFree(bb.data, 0, PM_MEM_RELEASE);
+  if (cprime_obj_hash("build/cprime.exe", "tests/c/io.c", &batch_direct)) {
+    CprimeProc bp;
+    cprime_zero(&bp, sizeof(bp));
+    if (cprime_spawn("build/cprime.exe @build/obj-batch.rsp", &bp) && bp.exit == 0) {
+      CprimeBytes bb;
+      if (cprime_read_file("build/obj-batch.obj", &bb)) {
+        batch_hash = cprime_fnv1a(bb.data, bb.len);
+        VirtualFree(bb.data, 0, CPRIME_MEM_RELEASE);
       }
-      if (pm_read_file("build/obj-batch-2.obj", &bb)) {
-        batch_hash2 = pm_fnv1a(bb.data, bb.len);
-        VirtualFree(bb.data, 0, PM_MEM_RELEASE);
+      if (cprime_read_file("build/obj-batch-2.obj", &bb)) {
+        batch_hash2 = cprime_fnv1a(bb.data, bb.len);
+        VirtualFree(bb.data, 0, CPRIME_MEM_RELEASE);
       }
       batch_ok = batch_hash == batch_direct && batch_hash2 == batch_direct;
     }
-    pm_proc_free(&bp);
+    cprime_proc_free(&bp);
   }
   text_line(&t, batch_ok ? "two-job batch @file matches direct objects: PASS"
                          : "two-job batch @file matches direct objects: FAIL");
@@ -3527,28 +3527,28 @@ static int gate_obj() {
     suffix[0] = (char)('0' + i);
     suffix[1] = 0;
     char out[128];
-    pm_copy(out, sizeof(out), "build/obj-order-");
-    pm_append(out, sizeof(out), suffix);
-    pm_append(out, sizeof(out), ".obj");
+    cprime_copy(out, sizeof(out), "build/obj-order-");
+    cprime_append(out, sizeof(out), suffix);
+    cprime_append(out, sizeof(out), ".obj");
     char cmd[512];
-    pm_copy(cmd, sizeof(cmd), "build/cprime.exe -c tests/obj/out_of_line_instance_order.cpp -o ");
-    pm_append(cmd, sizeof(cmd), out);
-    PmProc op;
-    pm_zero(&op, sizeof(op));
-    int ran = pm_spawn(cmd, &op);
+    cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -c tests/obj/out_of_line_instance_order.cpp -o ");
+    cprime_append(cmd, sizeof(cmd), out);
+    CprimeProc op;
+    cprime_zero(&op, sizeof(op));
+    int ran = cprime_spawn(cmd, &op);
     u32 exit = op.exit;
-    if (ran) pm_proc_free(&op);
+    if (ran) cprime_proc_free(&op);
     if (!ran || exit != 0) {
       order_ok = 0;
       break;
     }
-    PmBytes ob;
-    if (!pm_read_file(out, &ob)) {
+    CprimeBytes ob;
+    if (!cprime_read_file(out, &ob)) {
       order_ok = 0;
       break;
     }
-    u64 h = pm_fnv1a(ob.data, ob.len);
-    VirtualFree(ob.data, 0, PM_MEM_RELEASE);
+    u64 h = cprime_fnv1a(ob.data, ob.len);
+    VirtualFree(ob.data, 0, CPRIME_MEM_RELEASE);
     if (!i) order_hash = h;
     else if (h != order_hash) order_ok = 0;
   }
@@ -3569,16 +3569,16 @@ static int gate_obj() {
     "build/obj-init.exe"
   };
   for (u32 i = 0; i < sizeof(sep_cmds) / sizeof(sep_cmds[0]); i++) {
-    PmProc sep;
-    pm_zero(&sep, sizeof(sep));
-    int ran = pm_spawn(sep_cmds[i], &sep);
+    CprimeProc sep;
+    cprime_zero(&sep, sizeof(sep));
+    int ran = cprime_spawn(sep_cmds[i], &sep);
     if (!ran || sep.exit != 0) {
       text_str(&t, "  separate object/archive init failed at step ");
       text_u64(&t, i + 1);
       text_line(&t, "");
       separate_init_ok = 0;
     }
-    pm_proc_free(&sep);
+    cprime_proc_free(&sep);
     if (!separate_init_ok) break;
   }
   text_str(&t, "separate object/archive initialization: ");
@@ -3597,16 +3597,16 @@ static int gate_obj() {
     "build/separate-names.exe"
   };
   for (u32 i = 0; i < sizeof(name_cmds) / sizeof(name_cmds[0]); i++) {
-    PmProc sep;
-    pm_zero(&sep, sizeof(sep));
-    int ran = pm_spawn(name_cmds[i], &sep);
+    CprimeProc sep;
+    cprime_zero(&sep, sizeof(sep));
+    int ran = cprime_spawn(name_cmds[i], &sep);
     if (!ran || sep.exit != 0) {
       text_str(&t, "  separate names failed at step ");
       text_u64(&t, i + 1);
       text_line(&t, "");
       separate_names_ok = 0;
     }
-    pm_proc_free(&sep);
+    cprime_proc_free(&sep);
     if (!separate_names_ok) break;
   }
   text_str(&t, "separate names and dead-function pruning: ");
@@ -3623,16 +3623,16 @@ static int gate_obj() {
     "build/link-directive.exe"
   };
   for (u32 i = 0; i < sizeof(directive_cmds) / sizeof(directive_cmds[0]); i++) {
-    PmProc sep;
-    pm_zero(&sep, sizeof(sep));
-    int ran = pm_spawn(directive_cmds[i], &sep);
+    CprimeProc sep;
+    cprime_zero(&sep, sizeof(sep));
+    int ran = cprime_spawn(directive_cmds[i], &sep);
     if (!ran || sep.exit != 0) {
       text_str(&t, "  link directive failed at step ");
       text_u64(&t, i + 1);
       text_line(&t, "");
       link_directive_ok = 0;
     }
-    pm_proc_free(&sep);
+    cprime_proc_free(&sep);
     if (!link_directive_ok) break;
   }
   text_str(&t, "compiler link directive resolution: ");
@@ -3641,9 +3641,9 @@ static int gate_obj() {
              && order_ok && (!built || rebuild == checked) && separate_init_ok
              && separate_names_ok && link_directive_ok;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g2-obj.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g2-obj.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -3666,13 +3666,13 @@ static int gate_obj() {
 
 // Delete a directory tree the gate owns.  Only paths under `build/` are ever
 // passed here - the same walk the corpus gates already do.
-static void pm_rmtree(cstr dir) {
+static void cprime_rmtree(cstr dir) {
   char pattern[1024];
-  pm_copy(pattern, sizeof(pattern), dir);
-  pm_append(pattern, sizeof(pattern), "/*");
-  PmFindData fd;
+  cprime_copy(pattern, sizeof(pattern), dir);
+  cprime_append(pattern, sizeof(pattern), "/*");
+  CprimeFindData fd;
   handle find = FindFirstFileA(pattern, &fd);
-  if ((u64)find != PM_INVALID_HANDLE) {
+  if ((u64)find != CPRIME_INVALID_HANDLE) {
     for (;;) {
       // Only `.` and `..`: the installer's `.ready` marker lives in this tree
       // too, and a walk that skipped it would leave the install looking ready
@@ -3680,10 +3680,10 @@ static void pm_rmtree(cstr dir) {
       int dot = (fd.name[0] == '.' && (fd.name[1] == 0 || (fd.name[1] == '.' && fd.name[2] == 0)));
       if (!dot) {
         char path[1024];
-        pm_copy(path, sizeof(path), dir);
-        pm_append(path, sizeof(path), "/");
-        pm_append(path, sizeof(path), fd.name);
-        if (fd.attrs & PM_ATTR_DIRECTORY) pm_rmtree(path);
+        cprime_copy(path, sizeof(path), dir);
+        cprime_append(path, sizeof(path), "/");
+        cprime_append(path, sizeof(path), fd.name);
+        if (fd.attrs & CPRIME_ATTR_DIRECTORY) cprime_rmtree(path);
         else DeleteFileA(path);
       }
       if (!FindNextFileA(find, &fd)) break;
@@ -3694,28 +3694,28 @@ static void pm_rmtree(cstr dir) {
 }
 
 // Every file under `dir`, recursively, counted the way the payload's own walk
-// counts them (`src/pm_pack.h`): directories are descended, `.` and `..` are
+// counts them (`src/cprime_pack.h`): directories are descended, `.` and `..` are
 // the walk's own two lines, and a file whose name really starts with a dot is a
 // file.  The two walks must agree or the gate reports a mismatch that is its
 // own arithmetic rather than the compiler's.
-static u32 pm_count_files(cstr dir) {
+static u32 cprime_count_files(cstr dir) {
   u32 n = 0;
   char pattern[1024];
-  pm_copy(pattern, sizeof(pattern), dir);
-  pm_append(pattern, sizeof(pattern), "/*");
-  PmFindData fd;
+  cprime_copy(pattern, sizeof(pattern), dir);
+  cprime_append(pattern, sizeof(pattern), "/*");
+  CprimeFindData fd;
   handle find = FindFirstFileA(pattern, &fd);
-  if ((u64)find == PM_INVALID_HANDLE) return 0;
+  if ((u64)find == CPRIME_INVALID_HANDLE) return 0;
   for (;;) {
     int dot = (fd.name[0] == '.' && (fd.name[1] == 0
                                      || (fd.name[1] == '.' && fd.name[2] == 0)));
     if (!dot) {
-      if (fd.attrs & PM_ATTR_DIRECTORY) {
+      if (fd.attrs & CPRIME_ATTR_DIRECTORY) {
         char sub[1024];
-        pm_copy(sub, sizeof(sub), dir);
-        pm_append(sub, sizeof(sub), "/");
-        pm_append(sub, sizeof(sub), fd.name);
-        n += pm_count_files(sub);
+        cprime_copy(sub, sizeof(sub), dir);
+        cprime_append(sub, sizeof(sub), "/");
+        cprime_append(sub, sizeof(sub), fd.name);
+        n += cprime_count_files(sub);
       } else {
         n++;
       }
@@ -3729,70 +3729,70 @@ static u32 pm_count_files(cstr dir) {
 // An absolute path for `rel`, built from the runner's own directory: a child
 // that runs in a directory of its own still has to be *found*, and CreateProcess
 // searches the parent's directory, not the child's.
-static void pm_abs(cstr rel, char* out, u64 cap) {
+static void cprime_abs(cstr rel, char* out, u64 cap) {
   char cwd[1024];
   if (!GetCurrentDirectoryA(sizeof(cwd), cwd)) cwd[0] = 0;
-  pm_copy(out, cap, cwd);
-  if (out[0] && out[pm_len(out) - 1] != '/' && out[pm_len(out) - 1] != '\\') {
-    pm_append(out, cap, "/");
+  cprime_copy(out, cap, cwd);
+  if (out[0] && out[cprime_len(out) - 1] != '/' && out[cprime_len(out) - 1] != '\\') {
+    cprime_append(out, cap, "/");
   }
-  pm_append(out, cap, rel);
+  cprime_append(out, cap, rel);
 }
 
 static int gate_pack() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G9.1 the payload (a packed image carries and unpacks its own headers)");
 
-  pm_mkdir("build");
-  pm_mkdir("build/pack");
+  cprime_mkdir("build");
+  cprime_mkdir("build/pack");
   // First use is the claim, so the install and the run directory start absent.
-  pm_rmtree("build/pack/home");
-  pm_rmtree("build/pack/home-bad");
-  pm_rmtree("build/pack/run");
-  pm_rmtree("build/pack/bad");
-  pm_mkdir("build/pack/run");
-  pm_mkdir("build/pack/bad");
+  cprime_rmtree("build/pack/home");
+  cprime_rmtree("build/pack/home-bad");
+  cprime_rmtree("build/pack/run");
+  cprime_rmtree("build/pack/bad");
+  cprime_mkdir("build/pack/run");
+  cprime_mkdir("build/pack/bad");
 
   // Static, not automatic: these buffers are past a page, and the bootstrap
-  // link set carries no stack probe (the same reason pm_main.h's paths are).
+  // link set carries no stack probe (the same reason cprime_main.h's paths are).
   static char packed_abs[1024], run_abs[1024], bad_abs[1024];
   static char home_abs[1024], home_bad_abs[1024];
-  pm_abs("build/pack/packed.exe", packed_abs, sizeof(packed_abs));
-  pm_abs("build/pack/run", run_abs, sizeof(run_abs));
-  pm_abs("build/pack/bad", bad_abs, sizeof(bad_abs));
-  pm_abs("build/pack/home", home_abs, sizeof(home_abs));
-  pm_abs("build/pack/home-bad", home_bad_abs, sizeof(home_bad_abs));
+  cprime_abs("build/pack/packed.exe", packed_abs, sizeof(packed_abs));
+  cprime_abs("build/pack/run", run_abs, sizeof(run_abs));
+  cprime_abs("build/pack/bad", bad_abs, sizeof(bad_abs));
+  cprime_abs("build/pack/home", home_abs, sizeof(home_abs));
+  cprime_abs("build/pack/home-bad", home_bad_abs, sizeof(home_bad_abs));
 
   // 1. pack the tree into a copy of the image.
   static char cmd[2048];
-  pm_copy(cmd, sizeof(cmd), "build/cprime.exe -pack include -o build/pack/packed.exe");
-  PmProc pk;
+  cprime_copy(cmd, sizeof(cmd), "build/cprime.exe -pack include -o build/pack/packed.exe");
+  CprimeProc pk;
   u32 pack_exit = 0;
-  int packed = pm_spawn(cmd, &pk) && pk.exit == 0 && pm_file_exists("build/pack/packed.exe");
+  int packed = cprime_spawn(cmd, &pk) && pk.exit == 0 && cprime_file_exists("build/pack/packed.exe");
   pack_exit = pk.exit;
-  pm_proc_free(&pk);
+  cprime_proc_free(&pk);
 
   u32 nfiles = 0, paylen = 0;
   {
-    PmBytes b;
-    if (pm_read_file("build/pack/packed.exe", &b)) {
+    CprimeBytes b;
+    if (cprime_read_file("build/pack/packed.exe", &b)) {
       if (b.len > 48) {
         const u8* f = b.data + b.len - 48;
-        if (f[0] == 'P' && f[1] == 'M' && f[2] == 'N' && f[3] == 'I') {
+        if (f[0] == 'C' && f[1] == 'P' && f[2] == 'R' && f[3] == 'I') {
           nfiles = (u32)f[12] | ((u32)f[13] << 8) | ((u32)f[14] << 16) | ((u32)f[15] << 24);
           paylen = (u32)f[32] | ((u32)f[33] << 8) | ((u32)f[34] << 16) | ((u32)f[35] << 24);
         }
       }
-      VirtualFree(b.data, 0, PM_MEM_RELEASE);
+      VirtualFree(b.data, 0, CPRIME_MEM_RELEASE);
     }
   }
   // The expected file count is measured from include/ rather than frozen, and
   // the walk is recursive because the packer carries subdirectory headers.
-  u32 nexpect = pm_count_files("include");
+  u32 nexpect = cprime_count_files("include");
   text_str(&t, "packed: "); text_u64(&t, nexpect);
   text_str(&t, " headers expected, "); text_u64(&t, nfiles);
   text_str(&t, " files, "); text_u64(&t, paylen); text_line(&t, " payload bytes");
@@ -3804,16 +3804,16 @@ static int gate_pack() {
     "#include <type_traits>\r\n"
     "#include <memory>\r\n"
     "int main() { printf(\"hello from the payload\\n\"); return 0; }\r\n";
-  pm_write_file("build/pack/run/hello.cpp", src, pm_len(src));
+  cprime_write_file("build/pack/run/hello.cpp", src, cprime_len(src));
   CopyFileA("build/pack/run/hello.cpp", "build/pack/bad/hello.cpp", 0);
 
   SetEnvironmentVariableA("CPRIME_HOME", home_abs);
-  pm_copy(cmd, sizeof(cmd), run_abs);
-  pm_append(cmd, sizeof(cmd), "/cprime.exe -o hello.exe hello.cpp");
-  PmProc c1;
-  int started = pm_spawn_in(cmd, run_abs, &c1);
+  cprime_copy(cmd, sizeof(cmd), run_abs);
+  cprime_append(cmd, sizeof(cmd), "/cprime.exe -o hello.exe hello.cpp");
+  CprimeProc c1;
+  int started = cprime_spawn_in(cmd, run_abs, &c1);
   u32 compile_exit = c1.exit;
-  int compiled = started && c1.exit == 0 && pm_file_exists("build/pack/run/hello.exe");
+  int compiled = started && c1.exit == 0 && cprime_file_exists("build/pack/run/hello.exe");
   // The compiler's own words when it refuses: a gate that says "exit 5" and not
   // why is a gate nobody can act on.
   if (!compiled) {
@@ -3828,17 +3828,17 @@ static int gate_pack() {
     }
     if (t.n + 1 < t.cap) t.p[t.n++] = '\n';
   }
-  pm_proc_free(&c1);
+  cprime_proc_free(&c1);
 
   int ran = 0;
   if (compiled) {
-    pm_copy(cmd, sizeof(cmd), run_abs);
-    pm_append(cmd, sizeof(cmd), "/hello.exe");
-    PmProc r1;
-    if (pm_spawn_in(cmd, run_abs, &r1)) {
-      ran = r1.exit == 0 && pm_contains(r1.out, r1.out_len, "hello from the payload");
+    cprime_copy(cmd, sizeof(cmd), run_abs);
+    cprime_append(cmd, sizeof(cmd), "/hello.exe");
+    CprimeProc r1;
+    if (cprime_spawn_in(cmd, run_abs, &r1)) {
+      ran = r1.exit == 0 && cprime_contains(r1.out, r1.out_len, "hello from the payload");
     }
-    pm_proc_free(&r1);
+    cprime_proc_free(&r1);
   }
   text_str(&t, "isolated compile: exit "); text_u64(&t, compile_exit);
   text_line(&t, compiled ? " - ok" : " - FAILED");
@@ -3847,38 +3847,38 @@ static int gate_pack() {
 
   // The unpack really happened, and it happened where the layout says.
   static char probe[1024];
-  pm_copy(probe, sizeof(probe), home_abs);
-  pm_append(probe, sizeof(probe), "/include/cstdio");
-  int installed = pm_file_exists(probe);
-  pm_copy(probe, sizeof(probe), home_abs);
-  pm_append(probe, sizeof(probe), "/.ready");
-  int readied = pm_file_exists(probe);
+  cprime_copy(probe, sizeof(probe), home_abs);
+  cprime_append(probe, sizeof(probe), "/include/cstdio");
+  int installed = cprime_file_exists(probe);
+  cprime_copy(probe, sizeof(probe), home_abs);
+  cprime_append(probe, sizeof(probe), "/.ready");
+  int readied = cprime_file_exists(probe);
   text_str(&t, "install under %CPRIME_HOME%: ");
   text_line(&t, installed && readied ? "include/cstdio and .ready present" : "MISSING");
 
   // 3. the same image with one payload byte changed must be a diagnostic.
   int tampered = 0, rejected = 0, poisoned_ready = 0;
   {
-    PmBytes b;
-    if (pm_read_file("build/pack/packed.exe", &b) && b.len > 48 + paylen) {
+    CprimeBytes b;
+    if (cprime_read_file("build/pack/packed.exe", &b) && b.len > 48 + paylen) {
       u64 payload_at = b.len - 48 - paylen;
       b.data[payload_at + 3] = (u8)(b.data[payload_at + 3] ^ 0x5A);
-      tampered = pm_write_file("build/pack/bad/cprime.exe", b.data, b.len);
-      VirtualFree(b.data, 0, PM_MEM_RELEASE);
+      tampered = cprime_write_file("build/pack/bad/cprime.exe", b.data, b.len);
+      VirtualFree(b.data, 0, CPRIME_MEM_RELEASE);
     }
   }
   if (tampered) {
     SetEnvironmentVariableA("CPRIME_HOME", home_bad_abs);
-    pm_copy(cmd, sizeof(cmd), bad_abs);
-    pm_append(cmd, sizeof(cmd), "/cprime.exe -o hello.exe hello.cpp");
-    PmProc c2;
-    if (pm_spawn_in(cmd, bad_abs, &c2)) {
-      rejected = c2.exit != 0 && pm_contains(c2.out, c2.out_len, "payload");
+    cprime_copy(cmd, sizeof(cmd), bad_abs);
+    cprime_append(cmd, sizeof(cmd), "/cprime.exe -o hello.exe hello.cpp");
+    CprimeProc c2;
+    if (cprime_spawn_in(cmd, bad_abs, &c2)) {
+      rejected = c2.exit != 0 && cprime_contains(c2.out, c2.out_len, "payload");
     }
-    pm_proc_free(&c2);
-    pm_copy(probe, sizeof(probe), home_bad_abs);
-    pm_append(probe, sizeof(probe), "/.ready");
-    poisoned_ready = pm_file_exists(probe);
+    cprime_proc_free(&c2);
+    cprime_copy(probe, sizeof(probe), home_bad_abs);
+    cprime_append(probe, sizeof(probe), "/.ready");
+    poisoned_ready = cprime_file_exists(probe);
   }
   SetEnvironmentVariableA("CPRIME_HOME", 0);
 
@@ -3892,9 +3892,9 @@ static int gate_pack() {
              && compiled && ran && installed && readied
              && tampered && rejected && !poisoned_ready;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g9-pack.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g9-pack.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
@@ -3913,32 +3913,32 @@ static int gate_pack() {
 // `lib-host-command`), so the library is built the one way this tree builds
 // things, and the export list is cross-checked against the header a host sees.
 static int gate_libapi() {
-  handle o = GetStdHandle(PM_STD_OUT);
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, PM_MEM_COMMIT | PM_MEM_RESERVE,
-                              PM_PAGE_READWRITE);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
+                              CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G9.2 the runtime-code-generation library");
 
   static char lib_cmd[1024], host_cmd[1024];
-  int have_lib = pm_field("lib-command", lib_cmd, sizeof(lib_cmd));
-  int have_host = pm_field("lib-host-command", host_cmd, sizeof(host_cmd));
+  int have_lib = cprime_field("lib-command", lib_cmd, sizeof(lib_cmd));
+  int have_host = cprime_field("lib-host-command", host_cmd, sizeof(host_cmd));
   text_str(&t, "lib-command: ");
   text_line(&t, have_lib ? lib_cmd : "(missing from baseline/bootstrap.txt)");
 
   int built = 0, hosted = 0;
   if (have_lib) {
     DeleteFileA("build/libcprime.dll");
-    PmProc b;
-    if (pm_spawn(lib_cmd, &b)) built = b.exit == 0 && pm_file_exists("build/libcprime.dll");
-    pm_proc_free(&b);
+    CprimeProc b;
+    if (cprime_spawn(lib_cmd, &b)) built = b.exit == 0 && cprime_file_exists("build/libcprime.dll");
+    cprime_proc_free(&b);
   }
   if (have_host) {
-    PmProc b;
-    if (pm_spawn(host_cmd, &b)) hosted = b.exit == 0 && pm_file_exists("build/cprimerun.exe");
-    pm_proc_free(&b);
+    CprimeProc b;
+    if (cprime_spawn(host_cmd, &b)) hosted = b.exit == 0 && cprime_file_exists("build/cprimerun.exe");
+    cprime_proc_free(&b);
   }
-  u64 dll_size = pm_file_size("build/libcprime.dll");
+  u64 dll_size = cprime_file_size("build/libcprime.dll");
   text_str(&t, "libcprime.dll: ");
   text_u64(&t, dll_size);
   text_line(&t, built ? " bytes (built)" : " bytes (NOT BUILT)");
@@ -3946,14 +3946,14 @@ static int gate_libapi() {
   // 1 and 2: the in-process compile, the call, and the call back into the host.
   int inproc = 0, callback = 0;
   if (hosted) {
-    PmProc h;
-    if (pm_spawn("build/cprimerun.exe", &h)) {
-      inproc = h.exit == 0 && pm_contains(h.out, h.out_len, "multiply(6, 7) = 142");
+    CprimeProc h;
+    if (cprime_spawn("build/cprimerun.exe", &h)) {
+      inproc = h.exit == 0 && cprime_contains(h.out, h.out_len, "multiply(6, 7) = 142");
       // 142 is 6*7 from the compiled loop plus 100 from the host's own
       // function, reached through the symbol the host handed the compiler.
-      callback = pm_contains(h.out, h.out_len, "multiply");
+      callback = cprime_contains(h.out, h.out_len, "multiply");
     }
-    pm_proc_free(&h);
+    cprime_proc_free(&h);
   }
   text_line(&t, inproc ? "in-process compile and call: multiply(6, 7) = 142"
                        : "in-process compile and call: FAILED");
@@ -3966,19 +3966,19 @@ static int gate_libapi() {
     const char* src =
       "#include <cstdio>\r\n"
       "int main() { printf(\"from a library-built exe\\n\"); return 0; }\r\n";
-    pm_mkdir("build/libapi");
-    pm_write_file("build/libapi/main.cpp", src, pm_len(src));
-    PmProc w;
-    if (pm_spawn("build/cprimerun.exe -out build/libapi/prog.exe build/libapi/main.cpp", &w)) {
-      written = w.exit == 0 && pm_file_exists("build/libapi/prog.exe");
+    cprime_mkdir("build/libapi");
+    cprime_write_file("build/libapi/main.cpp", src, cprime_len(src));
+    CprimeProc w;
+    if (cprime_spawn("build/cprimerun.exe -out build/libapi/prog.exe build/libapi/main.cpp", &w)) {
+      written = w.exit == 0 && cprime_file_exists("build/libapi/prog.exe");
     }
-    pm_proc_free(&w);
+    cprime_proc_free(&w);
     if (written) {
-      PmProc r;
-      if (pm_spawn("build/libapi/prog.exe", &r)) {
-        ran_exe = r.exit == 0 && pm_contains(r.out, r.out_len, "from a library-built exe");
+      CprimeProc r;
+      if (cprime_spawn("build/libapi/prog.exe", &r)) {
+        ran_exe = r.exit == 0 && cprime_contains(r.out, r.out_len, "from a library-built exe");
       }
-      pm_proc_free(&r);
+      cprime_proc_free(&r);
     }
   }
   text_line(&t, written ? "cprime_output_file wrote a program: yes" : "cprime_output_file: FAILED");
@@ -3988,9 +3988,9 @@ static int gate_libapi() {
   // functions the header declares (and the header has to declare them all).
   u32 in_def = 0, in_hdr = 0;
   {
-    PmBytes def, hdr;
-    int have_def = pm_read_file("sdk/libcprime.def", &def);
-    int have_hdr = pm_read_file("sdk/cprime.h", &hdr);
+    CprimeBytes def, hdr;
+    int have_def = cprime_read_file("sdk/libcprime.def", &def);
+    int have_hdr = cprime_read_file("sdk/cprime.h", &hdr);
     if (have_def && have_hdr) {
       u64 i = 0;
       while (i < def.len) {
@@ -4000,7 +4000,7 @@ static int gate_libapi() {
         if (i < def.len) i++;
         while (line < end && (def.data[line] == ' ' || def.data[line] == '\t')) line++;
         if (end - line < 8) continue;
-        if (!pm_eq_n((cstr)def.data + line, "cprime_", 7)) continue;
+        if (!cprime_eq_n((cstr)def.data + line, "cprime_", 7)) continue;
         u64 nl = end - line;
         while (nl > 0 && (def.data[line + nl - 1] == '\r' || def.data[line + nl - 1] == ' ')) nl--;
         char name[64];
@@ -4010,11 +4010,11 @@ static int gate_libapi() {
         in_def++;
         // Every export must be declared in the header: a name a host can link
         // against but cannot see is a name nobody can call correctly.
-        if (pm_find_text(hdr.data, hdr.len, name)) in_hdr++;
+        if (cprime_find_text(hdr.data, hdr.len, name)) in_hdr++;
       }
     }
-    if (have_def) VirtualFree(def.data, 0, PM_MEM_RELEASE);
-    if (have_hdr) VirtualFree(hdr.data, 0, PM_MEM_RELEASE);
+    if (have_def) VirtualFree(def.data, 0, CPRIME_MEM_RELEASE);
+    if (have_hdr) VirtualFree(hdr.data, 0, CPRIME_MEM_RELEASE);
   }
   text_str(&t, "exports in sdk/libcprime.def: "); text_u64(&t, in_def);
   text_str(&t, ", declared in sdk/cprime.h: "); text_u64(&t, in_hdr);
@@ -4023,126 +4023,126 @@ static int gate_libapi() {
   int pass = built && hosted && dll_size > 0 && inproc && callback && written && ran_exe
              && in_def >= 13 && in_hdr == in_def;
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
-  pm_write_file("build/g9-libapi.txt", t.p, t.n);
-  pm_write(o, t.p, t.n);
-  VirtualFree(mem, 0, PM_MEM_RELEASE);
+  cprime_write_file("build/g9-libapi.txt", t.p, t.n);
+  cprime_write(o, t.p, t.n);
+  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
   return pass ? 0 : 1;
 }
 
 // `-Gate core` runs the behaviour guards: the corpus gates, which the census
 // cannot see, plus the cheap identity and size gates.
 static int gate_core(void) {
-  handle o = GetStdHandle(PM_STD_OUT);
+  handle o = GetStdHandle(CPRIME_STD_OUT);
   int bad = 0;
   int r = 0;
-  r = gate_build();          pm_ws(o, "core: build ");          pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_pp(0);            pm_ws(o, "core: pp ");             pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_tokens(0);        pm_ws(o, "core: tokens ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_c(0);             pm_ws(o, "core: c ");              pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_cpp(0);           pm_ws(o, "core: cpp ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_asm();            pm_ws(o, "core: asm ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_abi(0);           pm_ws(o, "core: abi ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_2phase(0);        pm_ws(o, "core: 2phase ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_obj();            pm_ws(o, "core: obj ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_ledger();         pm_ws(o, "core: ledger ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_why(0);           pm_ws(o, "core: why ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_reject();         pm_ws(o, "core: reject ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_negative();       pm_ws(o, "core: negative ");       pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_goldens();        pm_ws(o, "core: goldens ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_diagnostics();    pm_ws(o, "core: diagnostics ");    pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_lib();            pm_ws(o, "core: lib ");            pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_size();           pm_ws(o, "core: size ");           pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_alloc();          pm_ws(o, "core: alloc ");          pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_templates();      pm_ws(o, "core: templates ");      pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_runaway();        pm_ws(o, "core: runaway ");        pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_pack();           pm_ws(o, "core: pack ");           pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_libapi();         pm_ws(o, "core: libapi ");         pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_selfhost();       pm_ws(o, "core: selfhost ");       pm_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  pm_ws(o, bad ? "core: FAIL\r\n" : "core: PASS\r\n");
+  r = gate_build();          cprime_ws(o, "core: build ");          cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_pp(0);            cprime_ws(o, "core: pp ");             cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_tokens(0);        cprime_ws(o, "core: tokens ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_c(0);             cprime_ws(o, "core: c ");              cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_cpp(0);           cprime_ws(o, "core: cpp ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_asm();            cprime_ws(o, "core: asm ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_abi(0);           cprime_ws(o, "core: abi ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_2phase(0);        cprime_ws(o, "core: 2phase ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_obj();            cprime_ws(o, "core: obj ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_ledger();         cprime_ws(o, "core: ledger ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_why(0);           cprime_ws(o, "core: why ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_reject();         cprime_ws(o, "core: reject ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_negative();       cprime_ws(o, "core: negative ");       cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_goldens();        cprime_ws(o, "core: goldens ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_diagnostics();    cprime_ws(o, "core: diagnostics ");    cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_lib();            cprime_ws(o, "core: lib ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_size();           cprime_ws(o, "core: size ");           cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_alloc();          cprime_ws(o, "core: alloc ");          cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_templates();      cprime_ws(o, "core: templates ");      cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_runaway();        cprime_ws(o, "core: runaway ");        cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_pack();           cprime_ws(o, "core: pack ");           cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_libapi();         cprime_ws(o, "core: libapi ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_selfhost();       cprime_ws(o, "core: selfhost ");       cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  cprime_ws(o, bad ? "core: FAIL\r\n" : "core: PASS\r\n");
   return bad ? 1 : 0;
 }
 
-static int pm_tool_main(cstr* argv, u32 argc) {
-  handle o = GetStdHandle(PM_STD_OUT);
-  handle e = GetStdHandle(PM_STD_ERR);
+static int cprime_tool_main(cstr* argv, u32 argc) {
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  handle e = GetStdHandle(CPRIME_STD_ERR);
   cstr cmd = argc > 0 ? argv[0] : "";
 
-  if (pm_eq(cmd, "-Gate")) {
-    if (argc < 2) { pm_ws(e, "run: -Gate needs a name\r\n"); return 1; }
+  if (cprime_eq(cmd, "-Gate")) {
+    if (argc < 2) { cprime_ws(e, "run: -Gate needs a name\r\n"); return 1; }
     cstr name = argv[1];
-    if (pm_eq(name, "build")) return gate_build();
-    if (pm_eq(name, "core")) return gate_core();
-    if (pm_eq(name, "pp")) {
-      return gate_pp(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "build")) return gate_build();
+    if (cprime_eq(name, "core")) return gate_core();
+    if (cprime_eq(name, "pp")) {
+      return gate_pp(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "tokens")) {
-      return gate_tokens(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "tokens")) {
+      return gate_tokens(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "c")) {
-      return gate_c(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "c")) {
+      return gate_c(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "cpp")) {
-      return gate_cpp(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "cpp")) {
+      return gate_cpp(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "asm")) return gate_asm();
-    if (pm_eq(name, "clang")) return gate_clang();
-    if (pm_eq(name, "why")) {
-      return gate_why(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "asm")) return gate_asm();
+    if (cprime_eq(name, "clang")) return gate_clang();
+    if (cprime_eq(name, "why")) {
+      return gate_why(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "negative")) return gate_negative();
-    if (pm_eq(name, "goldens")) return gate_goldens();
-    if (pm_eq(name, "size")) return gate_size();
-    if (pm_eq(name, "reject")) return gate_reject();
-    if (pm_eq(name, "diagnostics")) return gate_diagnostics();
-    if (pm_eq(name, "runaway")) return gate_runaway();
-    if (pm_eq(name, "lib")) return gate_lib();
-    if (pm_eq(name, "templates")) return gate_templates();
-    if (pm_eq(name, "obj")) return gate_obj();
-    if (pm_eq(name, "ledger")) return gate_ledger();
-    if (pm_eq(name, "abi")) {
-      return gate_abi(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "negative")) return gate_negative();
+    if (cprime_eq(name, "goldens")) return gate_goldens();
+    if (cprime_eq(name, "size")) return gate_size();
+    if (cprime_eq(name, "reject")) return gate_reject();
+    if (cprime_eq(name, "diagnostics")) return gate_diagnostics();
+    if (cprime_eq(name, "runaway")) return gate_runaway();
+    if (cprime_eq(name, "lib")) return gate_lib();
+    if (cprime_eq(name, "templates")) return gate_templates();
+    if (cprime_eq(name, "obj")) return gate_obj();
+    if (cprime_eq(name, "ledger")) return gate_ledger();
+    if (cprime_eq(name, "abi")) {
+      return gate_abi(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "2phase")) {
-      return gate_2phase(argc > 2 && pm_eq(argv[2], "-Record"));
+    if (cprime_eq(name, "2phase")) {
+      return gate_2phase(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (pm_eq(name, "selfhost")) return gate_selfhost();
-    if (pm_eq(name, "alloc")) return gate_alloc();
-    if (pm_eq(name, "explore")) return gate_explore();
-    if (pm_eq(name, "pack")) return gate_pack();
-    if (pm_eq(name, "libapi")) return gate_libapi();
-    if (pm_eq(name, "list")) {
-      pm_ws(o, "built:    build\r\n");
-      pm_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
-      pm_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
-      pm_ws(o, "          goldens (G3.5: every golden is the host's answer)\r\n");
-      pm_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
-      pm_ws(o, "          clang (standard C99 host build)\r\n");
-      pm_ws(o, "          selfhost\r\n");
-      pm_ws(o, "          alloc (G1.3)\r\n");
-      pm_ws(o, "          explore (G8.2)\r\n");
-      pm_ws(o, "          pack (G9.1: the payload)\r\n");
-      pm_ws(o, "          libapi (G9.2: the runtime-code-generation library)\r\n");
-      pm_ws(o, "also:     -Calibrate, -CountLines\r\n");
-      pm_ws(o, "in gates.md, not built yet: nothing - every command runs\r\n");
+    if (cprime_eq(name, "selfhost")) return gate_selfhost();
+    if (cprime_eq(name, "alloc")) return gate_alloc();
+    if (cprime_eq(name, "explore")) return gate_explore();
+    if (cprime_eq(name, "pack")) return gate_pack();
+    if (cprime_eq(name, "libapi")) return gate_libapi();
+    if (cprime_eq(name, "list")) {
+      cprime_ws(o, "built:    build\r\n");
+      cprime_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
+      cprime_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
+      cprime_ws(o, "          goldens (G3.5: every golden is the host's answer)\r\n");
+      cprime_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
+      cprime_ws(o, "          clang (standard C99 host build)\r\n");
+      cprime_ws(o, "          selfhost\r\n");
+      cprime_ws(o, "          alloc (G1.3)\r\n");
+      cprime_ws(o, "          explore (G8.2)\r\n");
+      cprime_ws(o, "          pack (G9.1: the payload)\r\n");
+      cprime_ws(o, "          libapi (G9.2: the runtime-code-generation library)\r\n");
+      cprime_ws(o, "also:     -Calibrate, -CountLines\r\n");
+      cprime_ws(o, "in gates.md, not built yet: nothing - every command runs\r\n");
       return 0;
     }
-    pm_ws(e, "run: error PM9001: gate '");
-    pm_ws(e, name);
-    pm_ws(e, "' is not built yet\r\n");
+    cprime_ws(e, "run: error CPRIME9001: gate '");
+    cprime_ws(e, name);
+    cprime_ws(e, "' is not built yet\r\n");
     return 1;
   }
-  if (pm_eq(cmd, "-Calibrate")) return gate_calibrate();
-  if (pm_eq(cmd, "-CountLines")) return do_count_lines();
+  if (cprime_eq(cmd, "-Calibrate")) return gate_calibrate();
+  if (cprime_eq(cmd, "-CountLines")) return do_count_lines();
 
-  if (cmd[0] == 0 || pm_eq(cmd, "-h")) {
-    pm_ws(o, "cprime gate runner\r\n");
-    pm_ws(o, "usage: run.exe -Gate build | -Calibrate | -CountLines | -Gate list\r\n");
+  if (cmd[0] == 0 || cprime_eq(cmd, "-h")) {
+    cprime_ws(o, "cprime gate runner\r\n");
+    cprime_ws(o, "usage: run.exe -Gate build | -Calibrate | -CountLines | -Gate list\r\n");
     return cmd[0] ? 0 : 1;
   }
 
-  pm_ws(e, "run: error PM9002: unrecognised argument '");
-  pm_ws(e, cmd);
-  pm_ws(e, "'\r\n");
+  cprime_ws(e, "run: error CPRIME9002: unrecognised argument '");
+  cprime_ws(e, cmd);
+  cprime_ws(e, "'\r\n");
   return 1;
 }
 
@@ -4182,5 +4182,5 @@ extern "C" void _start() {
     }
   }
 
-  ExitProcess((u32)pm_tool_main(argv, argc));
+  ExitProcess((u32)cprime_tool_main(argv, argc));
 }

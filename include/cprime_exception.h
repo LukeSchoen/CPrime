@@ -17,13 +17,13 @@ static inline void* __cpc_eh_current_exception() {
   return value.raw_;
 }
 
-void _pm_eh_retain_exception(void*);
-void _pm_eh_release_exception(void*);
+void _cprime_eh_retain_exception(void*);
+void _cprime_eh_release_exception(void*);
 static inline void __cpc_eh_retain_exception(void* handle) {
-  _pm_eh_retain_exception(handle);
+  _cprime_eh_retain_exception(handle);
 }
 static inline void __cpc_eh_release_exception(void* handle) {
-  _pm_eh_release_exception(handle);
+  _cprime_eh_release_exception(handle);
 }
 
 static inline void __cpc_eh_rethrow_exception(void* handle) {

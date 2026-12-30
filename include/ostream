@@ -8,15 +8,15 @@
 #include <streambuf>
 #include <string>
 
-#ifndef PM_OSTREAM
-#define PM_OSTREAM
+#ifndef CPRIME_OSTREAM
+#define CPRIME_OSTREAM
 
 namespace std {
 
 // `std::endl` and `std::flush` are *values* here, for the same reason the flag
 // manipulators are: the consumer writes them as an argument to `<<`.
-struct _pm_endl_t { int dummy; };
-struct _pm_flush_t { int dummy; };
+struct _cprime_endl_t { int dummy; };
+struct _cprime_flush_t { int dummy; };
 
 template <class charT, class traits = char_traits<charT> >
 class basic_ostream : public basic_ios<charT, traits> {
@@ -60,7 +60,7 @@ class basic_ostream : public basic_ios<charT, traits> {
   explicit basic_ostream(void* handle) : basic_ios<charT, traits>() {
     this->init_fill();
     owned_ = 0;
-    owned_ = new __pm_stdiobuf<charT, traits>(handle);
+    owned_ = new __cprime_stdiobuf<charT, traits>(handle);
     this->set_buf(owned_);
   }
   ~basic_ostream() {
@@ -110,12 +110,12 @@ class basic_ostream : public basic_ios<charT, traits> {
   }
 
   // --- the flag and value manipulators ---------------------------------------
-  basic_ostream& operator<<(const _pm_flag& m) {
+  basic_ostream& operator<<(const _cprime_flag& m) {
     if (m.field) this->unsetf((ios_base::fmtflags)m.field);
     if (m.on) this->setf((ios_base::fmtflags)m.flag);
     return *this;
   }
-  basic_ostream& operator<<(const _pm_value& m);
+  basic_ostream& operator<<(const _cprime_value& m);
 
   // --- characters and text ---------------------------------------------------
   basic_ostream& operator<<(char_type c) {
@@ -155,7 +155,7 @@ class basic_ostream : public basic_ios<charT, traits> {
   basic_ostream& operator<<(long double v) { return operator<<((double)v); }
 
   // `std::endl`/`std::flush` are values, exactly as the flag manipulators are.
-  basic_ostream& operator<<(const _pm_endl_t&) {
+  basic_ostream& operator<<(const _cprime_endl_t&) {
     if (sizeof(char_type) == 1) {
       write((const char_type*)"\r\n", 2);
     } else {
@@ -163,7 +163,7 @@ class basic_ostream : public basic_ios<charT, traits> {
     }
     return flush();
   }
-  basic_ostream& operator<<(const _pm_flush_t&) { return flush(); }
+  basic_ostream& operator<<(const _cprime_flush_t&) { return flush(); }
 
  private:
   void pad_before(streamsize n) {
@@ -320,8 +320,8 @@ class basic_ostream : public basic_ios<charT, traits> {
   streambuf_type* owned_;
 };
 
-static const _pm_endl_t endl = { 0 };
-static const _pm_flush_t flush = { 0 };
+static const _cprime_endl_t endl = { 0 };
+static const _cprime_flush_t flush = { 0 };
 
 // `operator<<(double)`: `fixed` prints `precision()` digits after the point,
 // and the general form prints `precision()` significant digits, switching to
@@ -367,7 +367,7 @@ basic_ostream<charT, traits>& basic_ostream<charT, traits>::operator<<(double v)
 
 template <class charT, class traits = char_traits<charT> >
 basic_ostream<charT, traits>& basic_ostream<charT, traits>::operator<<(
-    const _pm_value& m) {
+    const _cprime_value& m) {
   if (m.kind == 0) this->width(m.ival);
   else if (m.kind == 1) this->fill((charT)m.cval);
   else if (m.kind == 2) this->precision(m.ival);

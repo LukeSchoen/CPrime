@@ -1,6 +1,6 @@
 // cprime's shipped <limits.h> - the C spelling of <climits>.
-#ifndef PM_LIMITS_H
-#define PM_LIMITS_H
+#ifndef CPRIME_LIMITS_H
+#define CPRIME_LIMITS_H
 
 #include <climits>
 
