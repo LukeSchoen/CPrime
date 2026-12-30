@@ -55,9 +55,8 @@ build\run.exe -Gate lib
 | Measure | Current |
 |---|---|
 | Source size | 49,347 lines |
-| cpc-built compiler image | 3.37 MB |
-| Bundled `cpc.exe` | 1.14 MB |
+| Bundled `cpc.exe` | 1.14 MB, ready to use |
+| Self-built `cprime` | 3.37 MB, produced by `cpc.exe` from `src/pm.c` |
 | C++17 census | 1641/2183 compile (75.2%); 1552/2183 link (71.1%) |
-| Self-host | Byte-identical `cprime2 == cprime3` fixpoint |
 
 cprime is licensed under the [MIT License](LICENSE).
