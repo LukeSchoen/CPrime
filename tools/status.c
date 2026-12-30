@@ -10,28 +10,17 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-#define C_PASS                 15u
-#define C_TOTAL                15u
-#define CPP_PASS               232u
-#define CPP_TOTAL              232u
-#define BEHAVIOR_PASS          247u
-#define BEHAVIOR_TOTAL         247u
-#define ORACLE_VERIFIED        220u
-#define ORACLE_NOT_VERIFIABLE  12u
-#define CL_REGRESSIONS_PASS    101u
-#define CL_REGRESSIONS_TOTAL   101u
-#define CORE_GATES_PASS        23u
-#define CORE_GATES_TOTAL       23u
 #define CENSUS_COMPILE         1641u
 #define CENSUS_LINK            1552u
 #define CENSUS_TOTAL           2183u
 #define SELF_CPC_US            2126353u
 #define SELF_CLANG_US          1093132u
-#define CL_DIRECT_PASS         171u
-#define CL_DIRECT_TOTAL        171u
+#define SOURCE_LINES           49347u
+#define COMPILER_BYTES         3371008u
+#define BUNDLED_BYTES          1144320u
 
-#define WIDTH                  1200
-#define HEIGHT                 720
+#define WIDTH                  900
+#define HEIGHT                 632
 
 static void emit(FILE* out, const char* format, ...) {
   char line[2048];
@@ -46,11 +35,27 @@ static unsigned permille(unsigned value, unsigned total) {
   return total ? (value * 1000u + total / 2u) / total : 0u;
 }
 
+static void format_uint(char* out, unsigned value) {
+  if (value >= 1000u) sprintf(out, "%u,%03u", value / 1000u, value % 1000u);
+  else sprintf(out, "%u", value);
+}
+
+static void format_mb(char* out, unsigned bytes) {
+  unsigned hundredths = (bytes + 5000u) / 10000u;
+  sprintf(out, "%u.%02u MB", hundredths / 100u, hundredths % 100u);
+}
+
 static void rect(FILE* out, int x, int y, int w, int h, int radius,
-                 const char* fill, const char* stroke) {
+                 const char* fill) {
   emit(out, "<rect x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" rx=\"%d\" "
-            "fill=\"%s\" stroke=\"%s\" stroke-width=\"1\"/>\n",
-       x, y, w, h, radius, fill, stroke);
+            "fill=\"%s\"/>\n",
+       x, y, w, h, radius, fill);
+}
+
+static void panel(FILE* out, int x, int y, int w, int h) {
+  emit(out, "<rect x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" rx=\"16\" "
+            "fill=\"#1e293b\" stroke=\"#475569\" stroke-width=\"2\"/>\n",
+       x, y, w, h);
 }
 
 static void text(FILE* out, int x, int y, int size, const char* fill,
@@ -60,67 +65,37 @@ static void text(FILE* out, int x, int y, int size, const char* fill,
        x, y, size, fill, weight, anchor, value);
 }
 
-static void panel(FILE* out, int x, int y, int w, int h) {
-  rect(out, x, y, w, h, 14, "#1e293b", "#334155");
+static void goal_row(FILE* out, int y, const char* name, const char* status,
+                     const char* color) {
+  text(out, 52, y, 22, "#f8fafc", "600", "start", name);
+  text(out, 848, y, 20, color, "700", "end", status);
 }
 
-static void progress(FILE* out, int x, int y, int w, int h,
-                     unsigned permille_value, const char* color) {
-  int fill = (int)((w * (permille_value > 1000u ? 1000u : permille_value)) / 1000u);
-  rect(out, x, y, w, h, h / 2, "#334155", "#334155");
-  if (fill > 0) rect(out, x, y, fill, h, h / 2, color, color);
-}
-
-static void pill(FILE* out, int x, int y, int w, const char* value,
-                 const char* fill, const char* color) {
-  rect(out, x, y, w, 25, 12, fill, fill);
-  text(out, x + w / 2, y + 18, 12, color, "700", "middle", value);
-}
-
-static void goal(FILE* out, int y, const char* name, const char* detail,
-                 const char* state, int done) {
-  text(out, 52, y, 16, "#f8fafc", "600", "start", name);
-  text(out, 52, y + 18, 12, "#94a3b8", "400", "start", detail);
-  pill(out, 438, y - 17, 130, state,
-       done ? "#123b2d" : "#4a3512",
-       done ? "#4ade80" : "#fbbf24");
-}
-
-static void rate(FILE* out, int y, const char* name, unsigned pass,
-                 unsigned total) {
-  char score[32];
-  char percent[32];
-  unsigned pm = permille(pass, total);
-  sprintf(score, "%u / %u", pass, total);
-  sprintf(percent, "%u.%u%%", pm / 10u, pm % 10u);
-  text(out, 630, y, 14, "#f8fafc", "600", "start", name);
-  text(out, 1150, y, 14, "#cbd5e1", "600", "end", score);
-  progress(out, 630, y + 10, 520, 8, pm, "#38bdf8");
-  text(out, 1150, y + 34, 11, "#94a3b8", "400", "end", percent);
+static void size_metric(FILE* out, int x, const char* value, const char* label) {
+  text(out, x, 362, 38, "#f8fafc", "700", "start", value);
+  text(out, x, 393, 20, "#cbd5e1", "500", "start", label);
 }
 
 static void speed_row(FILE* out, int y, const char* name, const char* time,
-                      int width) {
-  rect(out, 280, y - 13, 620, 16, 8, "#334155", "#334155");
-  rect(out, 280, y - 13, width, 16, 8, "#2dd4bf", "#2dd4bf");
-  text(out, 50, y, 15, "#f8fafc", "600", "start", name);
-  text(out, 922, y, 15, "#f8fafc", "700", "start", time);
+                      int width, const char* color) {
+  rect(out, 300, y - 18, 420, 20, 10, "#334155");
+  rect(out, 300, y - 18, width, 20, 10, color);
+  text(out, 52, y, 20, "#f8fafc", "600", "start", name);
+  text(out, 848, y + 1, 24, "#f8fafc", "700", "end", time);
 }
 
 int main(void) {
   FILE* out;
-  char compile_rate[32], link_rate[32], behavior_rate[32];
-  char cpc_time[32], clang_time[32], faster[32];
-  char compile_value[32], compile_detail[80], link_detail[80];
-  char behavior_value[32], behavior_detail[48], core_detail[48];
-  char direct_detail[80], oracle_detail[80], speed_detail[160];
+  char compile_rate[32], link_rate[32], faster[32];
+  char cpc_time[32], clang_time[32];
+  char source_lines[32], compiler_size[32], bundled_size[32];
+  char coverage[96], speed_detail[160];
   unsigned compile_pm = permille(CENSUS_COMPILE, CENSUS_TOTAL);
   unsigned link_pm = permille(CENSUS_LINK, CENSUS_TOTAL);
-  unsigned behavior_pm = permille(BEHAVIOR_PASS, BEHAVIOR_TOTAL);
   unsigned faster_pm = permille(SELF_CPC_US - SELF_CLANG_US, SELF_CPC_US);
   unsigned cpc_ms = (SELF_CPC_US + 500u) / 1000u;
   unsigned clang_ms = (SELF_CLANG_US + 500u) / 1000u;
-  int cpc_width = 620;
+  int cpc_width = 420;
   int clang_width = (int)((SELF_CLANG_US * (unsigned)cpc_width) / SELF_CPC_US);
 
   out = fopen("status.svg", "wb");
@@ -128,79 +103,46 @@ int main(void) {
 
   sprintf(compile_rate, "%u.%u%%", compile_pm / 10u, compile_pm % 10u);
   sprintf(link_rate, "%u.%u%%", link_pm / 10u, link_pm % 10u);
-  sprintf(behavior_rate, "%u.%u%%", behavior_pm / 10u, behavior_pm % 10u);
+  sprintf(faster, "%u.%u%% faster", faster_pm / 10u, faster_pm % 10u);
   sprintf(cpc_time, "%u.%03u s", cpc_ms / 1000u, cpc_ms % 1000u);
   sprintf(clang_time, "%u.%03u s", clang_ms / 1000u, clang_ms % 1000u);
-  sprintf(faster, "%u.%u%% faster", faster_pm / 10u, faster_pm % 10u);
-  sprintf(compile_value, "%s compile", compile_rate);
-  sprintf(compile_detail, "%u / %u compile; %u link",
-          CENSUS_COMPILE, CENSUS_TOTAL, CENSUS_LINK);
-  sprintf(link_detail, "%u / %u link (%s)", CENSUS_LINK, CENSUS_TOTAL,
-          link_rate);
-  sprintf(behavior_value, "%u / %u", BEHAVIOR_PASS, BEHAVIOR_TOTAL);
-  sprintf(behavior_detail, "%s pass rate", behavior_rate);
-  sprintf(core_detail, "%u / %u sections", CORE_GATES_PASS, CORE_GATES_TOTAL);
-  sprintf(direct_detail, "%u / %u direct compiles; acceptance open",
-          CL_DIRECT_PASS, CL_DIRECT_TOTAL);
-  sprintf(oracle_detail, "cpc oracle (%u verified, %u N/A)",
-          ORACLE_VERIFIED, ORACLE_NOT_VERIFIABLE);
+  format_uint(source_lines, SOURCE_LINES);
+  format_mb(compiler_size, COMPILER_BYTES);
+  format_mb(bundled_size, BUNDLED_BYTES);
+  sprintf(coverage, "IN PROGRESS  %s compile / %s link", compile_rate, link_rate);
   sprintf(speed_detail,
-          "Clang-built cpc.exe is %s; both emit byte-identical self objects.",
-          faster);
+          "Clang-built cpc.exe is %s. Objects are byte-identical.", faster);
 
   fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", out);
-  fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" "
-        "height=\"720\" viewBox=\"0 0 1200 720\" role=\"img\" "
+  fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" "
+        "height=\"632\" viewBox=\"0 0 900 632\" role=\"img\" "
         "aria-label=\"cprime compiler status\">\n", out);
   fputs("<style>text{font-family:'Segoe UI',Arial,sans-serif}</style>\n", out);
-  rect(out, 0, 0, WIDTH, HEIGHT, 0, "#0f172a", "#0f172a");
+  rect(out, 0, 0, WIDTH, HEIGHT, 0, "#0b1220");
 
-  text(out, 30, 52, 34, "#f8fafc", "700", "start", "cprime");
-  text(out, 165, 50, 17, "#94a3b8", "400", "start",
-       "C, C++17, assembler and linker for 64-bit Windows");
+  text(out, 30, 58, 46, "#f8fafc", "700", "start", "cprime");
+  text(out, 186, 54, 22, "#cbd5e1", "500", "start",
+       "C and C++17 compiler for Windows x64");
 
-  panel(out, 30, 78, 370, 104);
-  text(out, 50, 103, 12, "#94a3b8", "700", "start", "CORE GATES");
-  text(out, 50, 139, 29, "#4ade80", "700", "start", "PASS");
-  text(out, 50, 162, 13, "#cbd5e1", "400", "start", core_detail);
+  panel(out, 30, 82, 840, 192);
+  text(out, 52, 112, 20, "#94a3b8", "700", "start", "GOALS");
+  goal_row(out, 148, "Self-host fixpoint", "DONE", "#4ade80");
+  goal_row(out, 185, "Built-in assembler", "DONE", "#4ade80");
+  goal_row(out, 222, "Bundled cpc.exe", "DONE", "#4ade80");
+  goal_row(out, 259, "C++17 coverage", coverage, "#fbbf24");
 
-  panel(out, 415, 78, 370, 104);
-  text(out, 435, 103, 12, "#94a3b8", "700", "start", "BEHAVIOR TESTS");
-  text(out, 435, 139, 29, "#f8fafc", "700", "start", behavior_value);
-  text(out, 435, 162, 13, "#cbd5e1", "400", "start", behavior_detail);
+  panel(out, 30, 288, 840, 124);
+  text(out, 52, 318, 20, "#94a3b8", "700", "start", "SIZE");
+  size_metric(out, 52, source_lines, "source lines");
+  size_metric(out, 322, compiler_size, "cpc-built image");
+  size_metric(out, 592, bundled_size, "bundled cpc.exe");
 
-  panel(out, 800, 78, 370, 104);
-  text(out, 820, 103, 12, "#94a3b8", "700", "start", "CENSUS COVERAGE");
-  text(out, 820, 139, 26, "#60a5fa", "700", "start", compile_value);
-  text(out, 820, 162, 13, "#cbd5e1", "400", "start", link_detail);
-
-  panel(out, 30, 204, 555, 330);
-  text(out, 52, 236, 13, "#94a3b8", "700", "start", "GOALS");
-  goal(out, 274, "Correctness gates", "core suite and CL regressions pass",
-       "DONE", 1);
-  goal(out, 317, "Self-host fixpoint", "cpc -> cprime1 -> cprime2 == cprime3",
-       "DONE", 1);
-  goal(out, 360, "Bundled cpc.exe", "Clang/lld build in repository",
-       "DONE", 1);
-  goal(out, 403, "Built-in assembler", "GAS text, .s/.S, inline asm",
-       "DONE", 1);
-  goal(out, 446, "C++17 compatibility", compile_detail, "IN PROGRESS", 0);
-  goal(out, 489, "CL replacement", direct_detail, "IN PROGRESS", 0);
-
-  panel(out, 605, 204, 565, 330);
-  text(out, 630, 236, 13, "#94a3b8", "700", "start", "TEST PASS RATES");
-  rate(out, 278, "C behavior corpus", C_PASS, C_TOTAL);
-  rate(out, 340, "C++ behavior corpus", CPP_PASS, CPP_TOTAL);
-  rate(out, 402, oracle_detail, ORACLE_VERIFIED, ORACLE_VERIFIED);
-  rate(out, 464, "CL regressions", CL_REGRESSIONS_PASS,
-       CL_REGRESSIONS_TOTAL);
-
-  panel(out, 30, 554, 1140, 150);
-  text(out, 52, 586, 13, "#94a3b8", "700", "start",
-       "SELF-COMPILE SPEED (MEDIAN, src/pm.c)");
-  speed_row(out, 620, "cpc-built cprime", cpc_time, cpc_width);
-  speed_row(out, 658, "Clang-built cpc.exe", clang_time, clang_width);
-  text(out, 52, 694, 14, "#cbd5e1", "400", "start", speed_detail);
+  panel(out, 30, 426, 840, 184);
+  text(out, 52, 458, 20, "#94a3b8", "700", "start",
+       "SELF-COMPILE SPEED (MEDIAN)");
+  speed_row(out, 505, "cpc-built cprime", cpc_time, cpc_width, "#38bdf8");
+  speed_row(out, 548, "Clang-built cpc.exe", clang_time, clang_width, "#2dd4bf");
+  text(out, 52, 592, 22, "#5eead4", "600", "start", speed_detail);
 
   fputs("</svg>\n", out);
   if (fclose(out) != 0) return 1;
