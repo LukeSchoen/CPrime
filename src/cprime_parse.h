@@ -19981,6 +19981,11 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
         // `A a;` where A has no constructor of its own: the base and the
         // class-typed members are still constructed.
         cprime_construct_object(p, ty, y, 0, 0, 0);
+      } else if (!ctor && !have_init && ty->kind == CPRIME_TY_ARRAY) {
+        // `A a[N];` default-initializes every element.  An array is storage,
+        // not an object whose constructor the declaration lookup can call, so
+        // the element walk has to run here.
+        cprime_construct_object(p, ty, y, 0, 0, 0);
       } else if (have_init && brace_init) {
         // A braced list for a class whose constructor takes an
         // `std::initializer_list<T>`: the elements become a hidden array and the
@@ -32578,6 +32583,32 @@ static void cprime_dmi_this_begin(CprimeP* p, CprimeType* ty, CprimeSym* y, u32 
 static void cprime_construct_object_ex(CprimeP* p, CprimeType* ty, CprimeSym* y, u32 off,
                                    u32 ifrom, u32 ito, int most_derived) {
   ty = cprime_strip_cv(ty);
+  if (ty && ty->kind == CPRIME_TY_ARRAY && ty->base) {
+    CprimeType* et = cprime_strip_cv(ty->base);
+    u64 esz = et && et->size ? et->size : 1;
+    for (u64 e = 0; e < ty->count; e++) {
+      u32 eoff = off + (u32)(e * esz);
+      if (et->kind == CPRIME_TY_RECORD) {
+        CprimeSym* c = cprime_find_ctor(et, 0);
+        if (c) {
+          int saved_most = p->constructing_most_derived;
+          p->constructing_most_derived = 1;
+          u32 slot = cprime_temp_push(p);
+          cprime_obj_addr(p, y, eoff);
+          x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, slot), X_AX);
+          gen_subctor(p, et, c, (int)slot, 0);
+          cprime_temp_pop(p);
+          p->constructing_most_derived = saved_most;
+        } else {
+          cprime_construct_object_ex(p, et, y, eoff, 0, 0, 1);
+        }
+      } else if (et->kind == CPRIME_TY_ARRAY) {
+        cprime_construct_object_ex(p, et, y, eoff, 0, 0, 1);
+      }
+      if (p->failed) return;
+    }
+    return;
+  }
   if (!ty || ty->kind != CPRIME_TY_RECORD) return;
   if (ty->flags & CPRIME_TF_UNION) return;    // a union has no members of its own to run
   CprimeSym* this_sym = cprime_find_name(p, "this");
