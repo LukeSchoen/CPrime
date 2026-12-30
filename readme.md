@@ -54,7 +54,7 @@ build\run.exe -Gate lib
 
 | Measure | Current |
 |---|---|
-| Source size | 49,347 lines |
+| Source size | 49,353 lines |
 | Bundled `cpc.exe` | 1.14 MB, ready to use |
 | Self-built `cprime` | 3.37 MB, produced by `cpc.exe` from `src/cprime.c` |
 | C++17 census | 1641/2183 compile (75.2%); 1552/2183 link (71.1%) |

@@ -13,9 +13,9 @@
 #define CENSUS_COMPILE         1641u
 #define CENSUS_LINK            1552u
 #define CENSUS_TOTAL           2183u
-#define SELF_CPC_US            2458435u
-#define SELF_CLANG_US          1138509u
-#define SOURCE_LINES           49347u
+#define SELF_CPC_US            2141845u
+#define SELF_CLANG_US          1103027u
+#define SOURCE_LINES           49353u
 #define SELF_BUILT_BYTES       3371008u
 #define BUNDLED_BYTES          1144832u
 

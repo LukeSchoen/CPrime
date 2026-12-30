@@ -2932,37 +2932,45 @@ static void gen_cast(CprimeP* p, CprimeVal* v, CprimeType* to) {
   }
   gen_materialize(p, v);
   if (p->failed) return;
-  // A non-class value becoming a class is a *converting constructor*
-  // ([expr.cast], [dcl.init]/17.6.3): `(Text)9LL` builds a Text object, it does
-  // not relabel the integer as one.  The object is a statement temporary, so its
-  // destructor runs at the end of the full-expression.  Without this branch the
-  // value was merely relabelled and the next copy read from a garbage address.
-  if (to && fromt && cprime_strip_cv(to)->kind == CPRIME_TY_RECORD
-      && cprime_strip_cv(fromt)->kind != CPRIME_TY_RECORD) {
-      CprimeType* cls = cprime_strip_cv(to);
- CprimeSym* cc = cprime_find_conv_ctor(p, cls, cprime_strip_cv(fromt), 0);
+  // A value becoming a class through a converting constructor
+  // ([expr.cast], [dcl.init]/17.6.3): `(Text)9LL` builds a Text object, and
+  // `(Vec<int>)Vec<double>` converts each element through its constructor
+  // template.  In both cases the target object is a statement temporary; merely
+  // relabelling the source would reinterpret its representation (an int vector
+  // read the two halves of each double).  Same-class casts and derived-to-base
+  // casts stay on the ordinary representation path.
+  if (to && fromt && cprime_strip_cv(to)->kind == CPRIME_TY_RECORD) {
+    CprimeType* cls = cprime_strip_cv(to);
+    CprimeType* src = cprime_strip_cv(fromt);
+    if (src && (src->kind == CPRIME_TY_LREF || src->kind == CPRIME_TY_RREF))
+      src = cprime_strip_cv(src->base);
+    if (src && !cprime_record_assignable(cls, src)) {
+      CprimeSym* cc = cprime_find_conv_ctor(p, cls, src, 0);
       if (cc) {
         u32 vs = cprime_temp_push(p);
         gen_save_to_temp(p, v, vs);
-      CprimeSym* obj = cprime_local_new(p, "..cvt", cls);
-      if (v->xmm) gen_load_temp(p, vs, 1, 1);
-      else gen_load_temp(p, vs, 0, X_DX);
-      gen_addr_of_sym(p, obj);
-      x_mov_rr(tbuf(p), X_CX, X_AX);
-      x_call_sym(p->obj, cprime_sym_index(p, cc->asm_name));
-      cc->used = 1;
-      cprime_temp_pop(p);
-      gen_addr_of_sym(p, obj);
-      cprime_temp_object(p, obj, cls);
-      v->type = cls;
-      v->xmm = 0;
-      v->lval = 1;
-      v->sym = 0;
-      v->home = 0;
-      return;
+        CprimeSym* obj = cprime_local_new(p, "..cvt", cls);
+        if (v->xmm) gen_load_temp(p, vs, 1, 1);
+        else gen_load_temp(p, vs, 0, X_DX);
+        gen_addr_of_sym(p, obj);
+        x_mov_rr(tbuf(p), X_CX, X_AX);
+        x_call_sym(p->obj, cprime_sym_index(p, cc->asm_name));
+        cc->used = 1;
+        cprime_temp_pop(p);
+        gen_addr_of_sym(p, obj);
+        cprime_temp_object(p, obj, cls);
+        v->type = cls;
+        v->xmm = 0;
+        v->lval = 1;
+        v->sym = 0;
+        v->home = 0;
+        return;
+      }
+      if (src->kind != CPRIME_TY_RECORD) {
+        cprime_perr(p, "no conversion to this class type");
+        return;
+      }
     }
-    cprime_perr(p, "no conversion to this class type");
-    return;
   }
   gen_conv(p, v, to);
 }
