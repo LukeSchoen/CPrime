@@ -96,9 +96,14 @@ The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
 
 ## Current measured coverage
 
-The raw census has 2183 CPrime pass-test rows. The latest recorded raw
-measurement is 1641 compiles and 1552 counted links, with zero timeouts and zero
-crashes. Those raw columns mix several test kinds:
+The compatibility corpus is pending import from an external checkout into
+`tests/compat/features` under the contract in `tests/compat/README.md`. The
+figures below are the latest recorded results from before that move and remain
+historical until `-Gate explore` can run against the in-repository tree.
+
+The raw census has 2183 pass-test rows. The latest recorded raw measurement is
+1641 compiles and 1552 counted links, with zero timeouts and zero crashes. Those
+raw columns mix several test kinds:
 
 - 22 rows carry `-fcoroutines`; 21 do not compile and one passes. They are
   C++20, outside the C++17 target.

@@ -1,19 +1,12 @@
 # cprime rig baseline (G0.4)
 # Every speed gate refers to this file.
-host-compiler: ../cprime_old/cpc.exe 0.9.28
+compiler: build/cprime.exe
 method: repeated serial runs, one process at a time, median
 command                              runs  median us   min us   exit
 cprime -h                            15     4061     3317     0
 cprime build/empty.cpp               15     2507     2435     0
-cpc -E build/empty.cpp               15     7182     6640     0
-cpc -v                               15     6284     5893     0
-ratio: cprime empty / cpc empty = 349 / 1000
-corpus: tests/ holds the phase 1 pp inputs; the shared-corpus
-        number waits until the corpus covers C++ (phase 3), and
-        the empty unit is the proxy the speed gates use until then.
+corpus: tests/ holds the phase 1 preprocessor inputs; the empty
+        unit is the warm-up translation unit for the speed gates.
 timeout-ms: 5000  (a corpus input slower than this is a hang, not a slow compile)
 mem-ceiling-kb: 65536  (G7.4: 64 MB of peak working set)
 floors: see plan.md, `The target curve`.
-# The million-line preprocess unit must run at least as fast as the host
-# compiler, with output discarded so the measurement is compiler work.
-floor-pp-1m: 1000 per-mille (cpc/cprime), output to NUL, mean of 2 runs

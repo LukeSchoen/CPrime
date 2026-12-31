@@ -58,6 +58,9 @@ Current evidence:
 
 Complete these in order:
 
+- [ ] Move the C++17 compatibility corpus into `tests/compat/features` under
+  the migration contract in `tests/compat/README.md`, then restore the full
+  in-repository census baseline.
 - [x] Remove the include-path ceiling and size command-line lists dynamically.
 - [x] Accept the build-project compiler contract and add the COFF merge,
   archive, library, subsystem, and entry primitives needed by CL's linker.
@@ -94,6 +97,8 @@ Complete these in order:
   Keep every raw count and the zero-loss floor protected.
 - [ ] Finish G7.1 by routing compilation through the fused `cprime_stmt` pipeline,
   then make the complete `-Gate pedantic` tier pass.
+- [ ] Add native shared-library emission so `libcprime.dll` is built by CPrime
+  itself, then restore the runtime library API gate to `-Gate core`.
 - [ ] Add a replacement acceptance gate that builds and launches CL's output
   under cprime, compares behavior with the CPrime-built program, and records
   compile time and output runtime. Keep `-Gate selfhost` green and refresh the
@@ -101,9 +106,10 @@ Complete these in order:
 
 ## C++17 coverage closure
 
-The raw CPrime conformance corpus contains 2183 pass-test rows. A literal
-"2183 links" is not the C++17 target: the tree contains compile-only tests,
-multi-source companions, and C++20 coroutine rows. The coverage goal is:
+The compatibility corpus contains 2183 pass-test rows and is pending import at
+`tests/compat/features`. A literal "2183 links" is not the C++17 target: the
+tree contains compile-only tests, multi-source companions, and C++20 coroutine
+rows. The coverage goal is:
 
 - every C++17 translation unit compiles with `-c`;
 - every linkable C++17 test produces a complete program, including
@@ -124,10 +130,11 @@ The current recorded reports show:
   Some of the 60 are provider or entry-less rows whose metadata needs to be
   corrected before they can be called link failures.
 
-The external CPrime tree is not part of this repository. Full `-Gate explore`
-requires it at the expected sibling path; focused sweeps can pass another root
-through `tools/cppcensus.ps1 -CasesRoot`. Do not update the goal image from a
-partial run.
+The compatibility corpus is not imported yet. Its migration target is
+`tests/compat/features`, with provenance and layout requirements recorded in
+`tests/compat/README.md`. Full `-Gate explore` requires that in-repository tree;
+focused sweeps in this repository use the same default through
+`tools/cppcensus.ps1`. Do not update the goal image from a partial run.
 
 ### 0. Make census accounting honest
 
@@ -289,15 +296,15 @@ closed in both directions.
 
 ### Verification loop
 
-Run compiler actions serially. Restore the sibling CPrime tree for full
-`-Gate explore`, or point focused sweeps at its features directory:
+Run compiler actions serially. Import the compatibility corpus as
+`tests/compat/features` before running full `-Gate explore`:
 
 ```powershell
 .\cpc.exe -o build\cprime.exe src\cprime.c
 .\cpc.exe -o build\run.exe tools\run.cpp
 
 powershell -ExecutionPolicy Bypass -File tools\cppcensus.ps1 `
-  -CasesRoot 'C:\path\to\C++17Compatibility\tests\features' `
+  -CasesRoot 'C:\path\to\CPrime\tests\compat\features' `
   -Filter 'test_constexpr*'
 
 build\run.exe -Gate cpp

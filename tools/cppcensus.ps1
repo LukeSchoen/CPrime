@@ -1,5 +1,5 @@
 param(
-  [string]$CasesRoot = (Join-Path $PSScriptRoot '..\..\cprime_old\tasks\C++17Compatibility\tests\features'),
+  [string]$CasesRoot = (Join-Path $PSScriptRoot '..\tests\compat\features'),
   [string]$Cprime = (Join-Path $PSScriptRoot '..\build\cprime.exe'),
   [int]$TimeoutMs = 5000,
   [string]$Filter = '*',
@@ -10,6 +10,9 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $work = Join-Path $root 'build\cppcensus'
 $report = Join-Path $root 'build\cppcensus.tsv'
+if (-not (Test-Path -LiteralPath $CasesRoot)) {
+  throw "Compatibility corpus is missing at '$CasesRoot'. See tests/compat/README.md."
+}
 $resolvedCases = (Resolve-Path $CasesRoot).Path
 $resolvedCprime = (Resolve-Path $Cprime).Path
 

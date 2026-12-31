@@ -11,6 +11,8 @@ compilation and a self-host fixpoint.
 - `gates.md`: exact commands and pass conditions.
 - `architecture.md`: compiler model and invariants.
 - `compatibility.md`: language/library ledger, shipped headers, and owed work.
+- `tests/compat/README.md`: migration contract for the in-repository C++17
+  compatibility corpus.
 - `readme.md`: build, test, and repository overview.
 
 Do not create or depend on `build/log.md`, run histories, review queues, or
@@ -27,6 +29,9 @@ project history.
   rejects or miscompiles, fix the missing language, library, linkage, or runtime
   mechanism in CPrime. Do not alter, weaken, exclude, or shim the consumer to
   evade a compiler gap; add a reduced compiler test that proves the fix.
+- Keep compiler verification self-contained. CPrime gates must use the current
+  compiler, committed goldens, and files in this repository. Do not depend on a
+  second CPrime checkout, historical compiler binary, or external test tree.
 - Land one coherent mechanism at a time and prove it with the affected corpus
   or census work, not by inspection alone.
 - Run compiler and gate commands serially.

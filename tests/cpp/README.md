@@ -52,10 +52,8 @@ The cases in the set today:
 - `base_template_ctor.cpp` - a constructor initializer naming a base template-id
   dispatches the base constructor with its written arguments.
 
-Every case was also compiled with CPrime's `cpc.exe` on the same source and
-agrees on exit code and output.  That comparison is a run, not a committed
-artifact, so it is repeated by hand when a case is added or the compiler
-changes behaviour.
-
-Goldens are written only by an explicit `-Gate cpp -Record` refresh and are
-reviewed before commit.
+Each golden is reviewed before commit when a case is added or the specified
+output changes. `-Gate cpp` compiles, links, and runs every case against that
+golden. Goldens are written only by an explicit `-Gate cpp -Record` refresh;
+recording the current compiler output without review is not an accepted
+correctness check.

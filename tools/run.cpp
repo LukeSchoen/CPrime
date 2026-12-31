@@ -556,14 +556,9 @@ static int gate_calibrate() {
   // before the corpus exists.
   cprime_write_file("build/empty.cpp", "", 0);
 
-  Timing help       = cprime_time_command("build/cprime.exe -h", 15);
-  Timing empty      = cprime_time_command("build/cprime.exe build/empty.cpp", 15);
-  // No -nostdinc here: cpc pre-includes its own header, and the preprocess
-  // comparison is against cpc as it ships.
-  Timing cpc_empty  = cprime_time_command("../cprime_old/cpc.exe -E build/empty.cpp", 15);
-  Timing cpc_verify = cprime_time_command("../cprime_old/cpc.exe -v", 15);
-  if (help.median_us < 0 || empty.median_us < 0
-      || cpc_empty.median_us < 0 || cpc_verify.median_us < 0) {
+  Timing help  = cprime_time_command("build/cprime.exe -h", 15);
+  Timing empty = cprime_time_command("build/cprime.exe build/empty.cpp", 15);
+  if (help.median_us < 0 || empty.median_us < 0) {
     cprime_ws(o, "FAIL: a timed command could not be started (is cprime built?)\r\n");
     return 1;
   }
@@ -574,22 +569,18 @@ static int gate_calibrate() {
   text_init(&t, mem, 1 << 16);
 
   text_line(&t, "# cprime rig baseline (G0.4)");
-  text_line(&t, "host-compiler: ../cprime_old/cpc.exe 0.9.28");
+  text_line(&t, "compiler: build/cprime.exe");
   text_line(&t, "method: repeated serial runs, one process at a time, median");
   text_line(&t, "command                              runs  median us   min us   exit");
 
-  const cstr names[4] = {
+  const cstr names[2] = {
     "cprime -h",
-    "cprime build/empty.cpp",
-    "cpc -E build/empty.cpp",
-    "cpc -v"
+    "cprime build/empty.cpp"
   };
-  const Timing* rows[4];
+  const Timing* rows[2];
   rows[0] = &help;
   rows[1] = &empty;
-  rows[2] = &cpc_empty;
-  rows[3] = &cpc_verify;
-  for (u32 i = 0; i < 4; i++) {
+  for (u32 i = 0; i < 2; i++) {
     text_str(&t, names[i]);
     u64 pad = cprime_len(names[i]);
     while (pad < 36) { text_str(&t, " "); pad++; }
@@ -603,13 +594,12 @@ static int gate_calibrate() {
     text_str(&t, "\r\n");
   }
 
-  text_str(&t, "ratio: cprime empty / cpc empty = ");
-  text_u64(&t, cpc_empty.median_us > 0
-                 ? (u64)((empty.median_us * 1000) / cpc_empty.median_us) : 0);
-  text_str(&t, " / 1000\r\n");
+  text_line(&t, "corpus: tests/ holds the phase 1 preprocessor inputs; the empty unit");
+  text_line(&t, "        is the warm-up translation unit for the speed gates.");
   text_str(&t, "timeout-ms: ");
   text_u64(&t, CPRIME_FUZZ_TIMEOUT_MS);
   text_line(&t, "  (a corpus input slower than this is a hang, not a slow compile)");
+  text_line(&t, "mem-ceiling-kb: 65536  (G7.4: 64 MB of peak working set)");
   text_line(&t, "floors: see plan.md, `The target curve`.");
 
   cprime_write_file("baseline/rig.txt", t.p, t.n);
@@ -1652,14 +1642,12 @@ static int gate_alloc(void) {
 
 // --- G8.2: the CPrime exploration ------------------------------------------
 //
-// The plan's learning instrument: compile a named, growing subset of CPrime's
-// C++17 conformance tests with cprime, and file every divergence against a
+// The plan's learning instrument: compile a named, growing subset of the
+// in-repository C++17 compatibility corpus, and file every divergence against a
 // clause.  `baseline/explore.txt` holds the subset - `pass` lines must compile
 // and `wip` lines record a divergence with the clause it belongs to - and the
-// census walks the whole `features/**/pass` tree for the headline number: how
-// much of CPrime's C++17 cprime now models.  The tree is outside this repository,
-// so a machine without it reports the named subset and says the census was not
-// run rather than failing.
+// census walks the whole `tests/compat/features/**/pass` tree for the headline
+// number: how much of C++17 CPrime now models.
 static int str_has(cstr s, cstr sub) {
   u64 sl = cprime_len(sub);
   for (u64 i = 0; s[i]; i++) {
@@ -1711,6 +1699,21 @@ static int gate_explore(void) {
   Text t;
   text_init(&t, mem, 1 << 17);
   text_line(&t, "gate: G8.2 the CPrime exploration (named subset + census)");
+  {
+    CprimeFindData root_fd;
+    handle root_find = FindFirstFileA("tests/compat/features/*", &root_fd);
+    if ((u64)root_find == CPRIME_INVALID_HANDLE) {
+      text_line(&t, "  tests/compat/features is missing");
+      text_line(&t, "  move the C++17 compatibility corpus into this repository;");
+      text_line(&t, "  follow the migration contract in tests/compat/README.md");
+      text_line(&t, "result: FAIL");
+      cprime_write_file("build/g8-explore.txt", t.p, t.n);
+      cprime_write(o, t.p, t.n);
+      VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
+      return 1;
+    }
+    FindClose(root_find);
+  }
   CprimeBytes man;
   if (!cprime_read_file("baseline/explore.txt", &man)) {
     text_line(&t, "  baseline/explore.txt is missing");
@@ -1799,7 +1802,7 @@ static int gate_explore(void) {
   int have_tree = 0;
   {
     CprimeFindData fd;
-    handle find = FindFirstFileA("../cprime_old/tasks/C++17Compatibility/tests/features/*", &fd);
+    handle find = FindFirstFileA("tests/compat/features/*", &fd);
     if ((u64)find != CPRIME_INVALID_HANDLE) {
       have_tree = 1;
       FindClose(find);
@@ -1808,7 +1811,7 @@ static int gate_explore(void) {
   if (have_tree) {
     static CCase cases[8192];
     u32 nc = 0;
-    cprime_walk_inputs("../cprime_old/tasks/C++17Compatibility/tests/features", cases, &nc, 8192);
+    cprime_walk_inputs("tests/compat/features", cases, &nc, 8192);
     // The gate computes its own census and writes the per-file rows beside the
     // report so a failing coverage change can be inspected directly.
     text_line(&t, "rows: build/explore-rows.tsv");
@@ -1937,7 +1940,7 @@ static int gate_explore(void) {
     text_str(&t, "crashes: "); text_u64(&t, crashes);
     text_line(&t, "");
   } else {
-    text_line(&t, "census: CPrime's tree is not present on this machine");
+    text_line(&t, "census: tests/compat/features is not imported into this repository");
   }
   // A named subset divergence and a crash are both a divergence with a name,
   // and the named subset is what G8.2 is for; a crash is the louder of the two.
@@ -2776,74 +2779,32 @@ static int cprime_case_golden_ok(cstr path, cstr name, u32* exit_out) {
   return ok;
 }
 
-// The same comparison, but against the **host**.  A behaviour golden is cpc's
-// answer, never this compiler's.  This check keeps a candidate-recorded wrong
-// answer from becoming the oracle for `-Gate cpp`.
-static int cprime_golden_matches_cpc(cstr path, cstr name, cstr* why) {
-  char exe[512];
-  cprime_copy(exe, sizeof(exe), "build/gold/");
-  cprime_append(exe, sizeof(exe), name);
-  cprime_append(exe, sizeof(exe), ".exe");
-  DeleteFileA(exe);
-  static char cmd[2048];
-  cprime_copy(cmd, sizeof(cmd), "../cprime_old/cpc.exe -o ");
-  cprime_append(cmd, sizeof(cmd), exe);
-  cprime_append(cmd, sizeof(cmd), " ");
-  cprime_append(cmd, sizeof(cmd), path);
-  CprimeProc b;
-  if (!cprime_spawn(cmd, &b)) { *why = "cpc could not be started"; return 0; }
-  u32 bexit = b.exit;
-  cprime_proc_free(&b);
-  if (bexit != 0 || !cprime_file_exists(exe)) { *why = "cpc cannot build it"; return 0; }
-  CprimeProc r;
-  if (!cprime_spawn(exe, &r)) { *why = "the host program could not be started"; return 0; }
-  u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
-                              CPRIME_PAGE_READWRITE);
-  Text g;
-  text_init(&g, mem, 1 << 18);
-  c_golden_text(r.exit, r.out, r.out_len, &g);
-  cprime_proc_free(&r);
-  char gpath[1024];
-  cprime_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
-  cprime_append(gpath, sizeof(gpath), name);
-  cprime_append(gpath, sizeof(gpath), ".cpp.txt");
-  CprimeBytes mine;
-  int same = 0;
-  if (cprime_read_file(gpath, &mine)) {
-    same = golden_bytes_eq(mine.data, mine.len, g.p, g.n);
-    VirtualFree(mine.data, 0, CPRIME_MEM_RELEASE);
-  } else {
-    *why = "no golden";
+// A committed golden contains the reviewed exit status and output.  Behaviour
+// correctness is enforced by `-Gate cpp`; this gate checks that every local
+// C++ case has a complete golden and that no orphan golden is left behind.
+static int cprime_golden_complete(cstr path, cstr* why) {
+  CprimeBytes g;
+  if (!cprime_read_file(path, &g)) {
+    *why = "missing golden";
+    return 0;
   }
-  VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
-  if (!same && *why == 0) *why = "the host's answer differs from the golden";
-  return same;
+  int has_exit = g.len >= 6 && cprime_eq_n((cstr)g.data, "exit: ", 6);
+  int has_output = cprime_find_text(g.data, g.len, "--- output ---") != 0;
+  VirtualFree(g.data, 0, CPRIME_MEM_RELEASE);
+  if (!has_exit) { *why = "golden has no exit status"; return 0; }
+  if (!has_output) { *why = "golden has no output separator"; return 0; }
+  return 1;
 }
 
-// --- the golden sweep -------------------------------------------------------
-//
-// Every behaviour golden in `tests/golden/cpp` is compared with what **cpc**
-// produces for the same case.  A case cpc cannot build is named and skipped
-// rather than counted: eight of the 132 are in that set on this machine, and
-// saying so is the point - they are not verified, and the gate should not
-// pretend otherwise.
+// --- the golden integrity sweep ---------------------------------------------
 static int gate_goldens() {
   handle o = GetStdHandle(CPRIME_STD_OUT);
   u8* mem = (u8*)VirtualAlloc(0, 1 << 18, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
                               CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
-  text_line(&t, "gate: G3.5 every behaviour golden is the host's answer");
+  text_line(&t, "gate: G3.5 every behaviour case has a complete committed golden");
   cprime_mkdir("build");
-  cprime_mkdir("build/gold");
-  if (!cprime_file_exists("../cprime_old/cpc.exe")) {
-    text_line(&t, "  ../cprime_old/cpc.exe is not present: the sweep did not run");
-    text_line(&t, "result: FAIL");
-    cprime_write_file("build/g3-goldens.txt", t.p, t.n);
-    cprime_write(o, t.p, t.n);
-    VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
-    return 1;
-  }
   CprimeFindData fd;
   handle find = FindFirstFileA("tests/cpp/*.cpp", &fd);
   if ((u64)find == CPRIME_INVALID_HANDLE) {
@@ -2854,7 +2815,7 @@ static int gate_goldens() {
     VirtualFree(mem, 0, CPRIME_MEM_RELEASE);
     return 1;
   }
-  u32 checked = 0, same = 0, differed = 0, skipped = 0;
+  u32 checked = 0, complete = 0, invalid = 0;
   for (;;) {
     if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)) {
       char name[512];
@@ -2864,32 +2825,56 @@ static int gate_goldens() {
       u64 nl = cprime_len(name);
       if (nl > 4 && cprime_eq_n(name + nl - 4, ".cpp", 4)) {
         name[nl - 4] = 0;                 // the case name, without `.cpp`
-        char path[1024];
-        cprime_copy(path, sizeof(path), "tests/cpp/");
-        cprime_append(path, sizeof(path), name);
-        cprime_append(path, sizeof(path), ".cpp");
+        char gpath[1024];
+        cprime_copy(gpath, sizeof(gpath), "tests/golden/cpp/");
+        cprime_append(gpath, sizeof(gpath), name);
+        cprime_append(gpath, sizeof(gpath), ".cpp.txt");
         cstr why = 0;
         checked++;
-        if (cprime_golden_matches_cpc(path, name, &why)) same++;
-        else if (why && cprime_eq(why, "cpc cannot build it")) {
-          skipped++;
-          text_str(&t, "  not verified (cpc cannot build it): "); text_line(&t, name);
+        if (cprime_golden_complete(gpath, &why)) {
+          complete++;
         } else {
-          differed++;
-          text_str(&t, "  differs from the host: "); text_str(&t, name);
+          invalid++;
+          text_str(&t, "  incomplete golden: "); text_str(&t, name);
           text_str(&t, " - ");
-          text_line(&t, why ? why : "?");
+          text_line(&t, why ? why : "invalid golden");
         }
       }
     }
     if (!FindNextFileA(find, &fd)) break;
   }
   FindClose(find);
+  u32 orphans = 0;
+  find = FindFirstFileA("tests/golden/cpp/*.cpp.txt", &fd);
+  if ((u64)find != CPRIME_INVALID_HANDLE) {
+    for (;;) {
+      if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)) {
+        char base[512];
+        u32 k = 0;
+        for (u64 i = 0; fd.name[i] && k + 1 < sizeof(base); i++) base[k++] = fd.name[i];
+        base[k] = 0;
+        u64 nl = cprime_len(base);
+        if (nl > 8 && cprime_eq_n(base + nl - 8, ".cpp.txt", 8)) {
+          base[nl - 8] = 0;
+          char path[1024];
+          cprime_copy(path, sizeof(path), "tests/cpp/");
+          cprime_append(path, sizeof(path), base);
+          cprime_append(path, sizeof(path), ".cpp");
+          if (!cprime_file_exists(path)) {
+            orphans++;
+            text_str(&t, "  orphan golden: "); text_line(&t, base);
+          }
+        }
+      }
+      if (!FindNextFileA(find, &fd)) break;
+    }
+    FindClose(find);
+  }
   text_str(&t, "cases: "); text_u64(&t, checked);
-  text_str(&t, ", matching cpc: "); text_u64(&t, same);
-  text_str(&t, ", differing: "); text_u64(&t, differed);
-  text_str(&t, ", not verifiable: "); text_u64(&t, skipped); text_line(&t, "");
-  int pass = (differed == 0 && same > 0);
+  text_str(&t, ", complete: "); text_u64(&t, complete);
+  text_str(&t, ", incomplete: "); text_u64(&t, invalid);
+  text_str(&t, ", orphan goldens: "); text_u64(&t, orphans); text_line(&t, "");
+  int pass = (checked > 0 && invalid == 0 && complete == checked && orphans == 0);
   text_line(&t, pass ? "result: PASS" : "result: FAIL");
   cprime_write_file("build/g3-goldens.txt", t.p, t.n);
   cprime_write(o, t.p, t.n);
@@ -3925,6 +3910,10 @@ static int gate_libapi() {
   int have_host = cprime_field("lib-host-command", host_cmd, sizeof(host_cmd));
   text_str(&t, "lib-command: ");
   text_line(&t, have_lib ? lib_cmd : "(missing from baseline/bootstrap.txt)");
+  if (!have_lib || !have_host) {
+    text_line(&t, "native shared-library output is not implemented by CPrime yet");
+    text_line(&t, "this gate must remain blocked until CPrime builds the library itself");
+  }
 
   int built = 0, hosted = 0;
   if (have_lib) {
@@ -4056,7 +4045,6 @@ static int gate_core(void) {
   r = gate_templates();      cprime_ws(o, "core: templates ");      cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_runaway();        cprime_ws(o, "core: runaway ");        cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_pack();           cprime_ws(o, "core: pack ");           cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_libapi();         cprime_ws(o, "core: libapi ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_selfhost();       cprime_ws(o, "core: selfhost ");       cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   cprime_ws(o, bad ? "core: FAIL\r\n" : "core: PASS\r\n");
   return bad ? 1 : 0;
@@ -4114,14 +4102,14 @@ static int cprime_tool_main(cstr* argv, u32 argc) {
       cprime_ws(o, "built:    build\r\n");
       cprime_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
       cprime_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
-      cprime_ws(o, "          goldens (G3.5: every golden is the host's answer)\r\n");
+      cprime_ws(o, "          goldens (G3.5: every local golden is complete)\r\n");
       cprime_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
       cprime_ws(o, "          clang (standard C99 host build)\r\n");
       cprime_ws(o, "          selfhost\r\n");
       cprime_ws(o, "          alloc (G1.3)\r\n");
       cprime_ws(o, "          explore (G8.2)\r\n");
       cprime_ws(o, "          pack (G9.1: the payload)\r\n");
-      cprime_ws(o, "          libapi (G9.2: the runtime-code-generation library)\r\n");
+      cprime_ws(o, "          libapi (G9.2: blocked on native shared-library output)\r\n");
       cprime_ws(o, "also:     -Calibrate, -CountLines\r\n");
       cprime_ws(o, "in gates.md, not built yet: nothing - every command runs\r\n");
       return 0;

@@ -18,12 +18,10 @@ runner: tools/run.cpp
 runner-command: cpc.exe -o build/run.exe tools/run.cpp
 
 # The runtime-code-generation library is the same stage chunks with the library
-# driver (src/cprime_lib.h) in place of the command-line one.  cprime's driver does
-# not emit shared libraries yet, so this focused check uses the old CPrime host.
+# driver (src/cprime_lib.h) in place of the command-line one. Native shared
+# library output is an owed CPrime mechanism; no other compiler is substituted.
 lib-source: src/cprime_lib.c
-lib-command: ../cprime_old/cpc.exe -shared -rdynamic -o build/libcprime.dll src/cprime_lib.c
 lib-host-source: sdk/cprimerun.c
-lib-host-command: ../cprime_old/cpc.exe -o build/cprimerun.exe sdk/cprimerun.c
 
 # Ready-to-use build checked in for cloned checkouts.  Refresh it as part of any
 # compiler-source change so it stays current and fast.

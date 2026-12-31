@@ -1,0 +1,3 @@
+# CPrime's implementation is C99 split across cprime.c and included headers.
+# Tell GitHub Linguist not to classify those implementation headers as C++.
+src/*.h linguist-language=C

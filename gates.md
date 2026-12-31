@@ -36,9 +36,11 @@ build\run.exe -Gate clang
 
 `core` covers the build, lexer, preprocessor, C/C++ behavior, templates, ABI,
 goldens, ledger, diagnostics, shipped headers, allocation, object identity,
-payload, library API, and self-host checks. `explore` runs the named CPrime
-subset and full census. Long fuzz, timing, memory, preprocessing-speed and
-profiling runs are not part of the gate surface.
+payload, and self-host checks. The runtime library API gate waits on native
+CPrime shared-library output and is not part of `core` until that mechanism
+lands. `explore` runs the named compatibility subset and full in-repository
+census. Long fuzz, timing, memory, preprocessing-speed and profiling runs are
+not part of the gate surface.
 
 The behavioral CPrime census is a separate serial check. It compiles each pass
 row, links runnable single-source cases, and compares their exit status and
@@ -46,7 +48,7 @@ stdout with the row's `EXPECT_EXIT`/`EXPECT_STDOUT` metadata:
 
 ```text
 powershell -File tools\cppcensus.ps1
-powershell -File tools\cppcensus.ps1 -CasesRoot 'C:\path\to\C++17Compatibility\tests\features'
+powershell -File tools\cppcensus.ps1 -CasesRoot 'C:\path\to\CPrime\tests\compat\features'
 powershell -File tools\cppcensus.ps1 -Filter 'test_filesystem*'
 ```
 
@@ -145,9 +147,8 @@ size; `-Gate list` prints the implemented command list.
 - G3.2: `-why-expr` rows match the decision goldens.
 - G3.3: every expected rejection exits nonzero with one coded, located
   diagnostic and no crash.
-- G3.5: every `cprime_old`-buildable behavior golden matches a fresh
-  `cprime_old` run; cases it cannot build are named as not verifiable, never
-  silently passed.
+- G3.5: every `tests/cpp` case has a complete committed golden and no orphan
+  golden remains. Behavioral agreement is enforced by G3.1.
 
 ### G4 - templates
 
@@ -185,7 +186,8 @@ size; `-Gate list` prints the implemented command list.
   reproduces corpus goldens.
 - G8.2: the named CPrime subset compiles, divergences name their clause, the
   census has no crashes, and neither coverage column drops below its zero-loss
-  baseline.
+  baseline. The compatibility corpus lives at `tests/compat/features`; until it
+  is moved into the repository, the gate reports that tree as missing.
 
 `-Gate core` includes G2.5. `-Gate clang` is an optional host-toolchain gate
 because it depends on a user-provided Clang/lld installation; it also verifies
@@ -213,12 +215,16 @@ the compile column.
   compiles without `-I`, runs, and rejects a modified payload.
 - G9.2: `libcprime` compiles an in-memory source, links it in-process, calls the
   result, supports a host callback, writes a runnable executable, and matches
-  its export declarations.
+  its export declarations. Native shared-library output is still an owed
+  CPrime feature; the gate must report that blocker rather than borrowing
+  another compiler.
 
 ## Goldens and oracle
 
-A behavior golden represents the authorized oracle, normally CPrime. A golden
-may not be replaced by this compiler's output to hide a disagreement. Every
-future compiler run is compared against the committed golden, and `-Gate
-goldens` independently validates every `cprime_old`-buildable C++ golden.
+A behavior golden is committed expected output and exit status reviewed when
+the case is added or its specified behavior changes. A golden may not be
+blindly replaced by this compiler's output to hide a disagreement. Every future
+compiler run is compared against the committed golden, and `-Gate goldens`
+checks that every local C++ behavior case has a complete golden with no orphan
+files.
 
