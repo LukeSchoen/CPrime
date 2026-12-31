@@ -19,6 +19,13 @@ struct Holder {
   int value() { return callable(); }
 };
 
+template <class... Args>
+static int sumCaptured(Args... args)
+{
+  auto sum = [=]() -> int { return (args + ...); };
+  return sum();
+}
+
 static int readCaptured()
 {
   Tracked unused(7);
@@ -31,6 +38,6 @@ static int readCaptured()
 
 int main()
 {
-  std::printf("%d\n", readCaptured());
+  std::printf("%d %d\n", readCaptured(), sumCaptured(1, 2, 3));
   return 0;
 }

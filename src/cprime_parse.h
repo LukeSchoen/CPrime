@@ -665,6 +665,7 @@ struct CprimeP {
   CprimeComp*   c;
   CprimeObj*    obj;
   Pp*       pp;
+  u64       tu_identity; // stable per-input discriminator for TU-local closures
   u32       at;
   int       target_linux;
   // Fold expressions (`(xs + ...)`) are the one thing that makes a
@@ -27297,11 +27298,14 @@ static int cprime_lambda_body_mentions_name(CprimeP* p, u32 from, u32 to,
                                             cstr name)
 {
   if (!p || !name || !name[0]) return 0;
+  u32 nameLen = 0;
+  while (name[nameLen] && !(name[nameLen] == '.' && name[nameLen + 1] == '.'))
+    nameLen++;
   for (u32 i = from; i < to && i < p->pp->out.n; i++) {
     const CprimeTok* t = &p->pp->out.v[i];
     if (t->kind == CPRIME_TK_END) break;
     if (t->kind != CPRIME_TK_IDENT) continue;
-    if (!cprime_eq_n(name, t->text, t->len)) continue;
+    if (t->len != nameLen || !cprime_eq_n(name, t->text, t->len)) continue;
     const CprimeTok* prev = i > from ? &p->pp->out.v[i - 1] : 0;
     const CprimeTok* next = i + 1 < to ? &p->pp->out.v[i + 1] : 0;
     if (prev && prev->kind == CPRIME_TK_PUNCT
@@ -27523,7 +27527,7 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
   for (u32 i = 0; i <= k; i++) prefix[i] = nb[i];
 
   CprimeType* ty = cprime_ty_record(p->c, prefix, 0);
-  ty->flags |= CPRIME_TF_CLASS;
+  ty->flags |= CPRIME_TF_CLASS | CPRIME_TF_LAMBDA;
   int captureless_fptr = empty_capture && !generic_lambda && ncap == 0;
   if (captureless_fptr) ty->flags |= CPRIME_TF_LAMBDA_FPTR;
   CprimeSym* tag = cprime_sym_new(p, prefix, ty, CPRIME_SYM_TYPEDEF);
@@ -35823,6 +35827,15 @@ static u64 cprime_type_identity_digest(CprimeP* p, CprimeType* t, u32 depth) {
       return cprime_dig_mix(cprime_dig_mix(h, cprime_type_identity_digest(p, t->base, depth)),
                         cprime_type_identity_digest(p, t->mp_member, depth));
     case CPRIME_TY_RECORD: {
+      if (t->flags & CPRIME_TF_LAMBDA) {
+        // Closure types are distinct even when two translation units happen to
+        // give them the same ordinal and capture shape.  Template instances
+        // specialised on a closure are therefore TU-local in linker identity.
+        h = cprime_dig_mix(h, p ? p->tu_identity : 0);
+        cstr n = (t->pfx && t->pfx[0]) ? t->pfx : t->name;
+        cprime_identity_text(&h, n);
+        return h;
+      }
       CprimeClassInstance* ci = (p && depth < 16) ? cprime_cinst_by_type(p, t) : 0;
       if (ci && ci->tm) {
         h = cprime_dig_mix(h, 1);

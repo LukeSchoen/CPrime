@@ -58,7 +58,10 @@ enum {
   // A completed template instance whose layout saw a member type that was
   // still incomplete.  Once that type is defined, the existing members are
   // re-laid out in place without replaying the template body.
-  CPRIME_TF_LAYOUT_WAIT = 1024
+  CPRIME_TF_LAYOUT_WAIT = 1024,
+  // A lambda closure type.  It has no linkage outside its translation unit, so
+  // any function-template instance specialised on it needs a TU-local identity.
+  CPRIME_TF_LAMBDA = 2048
 };
 
 struct CprimeType;

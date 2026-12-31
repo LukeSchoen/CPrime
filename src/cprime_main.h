@@ -1110,6 +1110,17 @@ static void cprime_reject_linux_eh(CprimeP* p, cstr input) {
   p->err_col = p->linux_eh_col ? p->linux_eh_col : 1;
 }
 
+static u64 cprime_translation_unit_identity(cstr input) {
+  u64 h = 0xCBF29CE484222325ull;
+  if (input) {
+    for (u32 i = 0; input[i]; i++) {
+      h ^= (u8)input[i];
+      h *= 0x100000001B3ull;
+    }
+  }
+  return h;
+}
+
 static u32 cprime_compile_source_module(CprimeArgs* a, cstr input, u8 kind,
                                     CprimeArena* parse_arena,
                                     CprimeArena* obj_arena,
@@ -1134,6 +1145,7 @@ static u32 cprime_compile_source_module(CprimeArgs* a, cstr input, u8 kind,
   p->c = comp;
   p->obj = obj;
   p->pp = pp;
+  p->tu_identity = cprime_translation_unit_identity(input);
   p->target_linux = a->target_linux;
   p->scope = &p->file_scope;
   p->clink_depth = c_input ? 1 : 0;
@@ -1697,6 +1709,7 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     p->c = comp;
     p->obj = obj;
     p->pp = pp;
+    p->tu_identity = cprime_translation_unit_identity(a->input);
     p->target_linux = a->target_linux;
     p->scope = &p->file_scope;
     p->why = a->why ? 1 : 0;

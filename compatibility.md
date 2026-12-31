@@ -100,7 +100,8 @@ The accepted C++17 behaviour corpus also fences Windows x64 ABI lowering
 and stack probes), aggregate initialization and elision, branch-fixup rollback,
 incomplete template layout completion, by-value copy construction through
 lvalue references, enum integer promotion, and translation-unit-local lambda
-symbols across multi-object links. It also fences default lambda captures
+symbols and template instances across multi-object links. It also fences
+default lambda captures
 against unrelated visible locals, record conversion in either conditional-arm
 order, and Microsoft x64 small-record passing through one-argument converting
 constructors.
