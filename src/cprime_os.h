@@ -151,6 +151,9 @@ int CreateProcessA(cstr app, char* line, CprimeSecurity* proc_attrs,
                    cstr cwd, CprimeStartupInfo* si, CprimeProcessInfo* pi);
 u32 WaitForSingleObject(handle h, u32 ms);
 int GetExitCodeProcess(handle h, u32* code);
+#ifdef CPRIME_LINUX_HOST
+int CprimeSetExecutableA(cstr path);
+#endif
 CPRIME_EXTERN_C_END
 
 typedef struct CprimeSystemTime {

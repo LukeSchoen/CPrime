@@ -13,9 +13,9 @@ cprime is an ASM, C, and C++17 compiler for Windows x64.
 .\cpc.exe main.cpp helper.s -o app.exe
 ```
 
-One command handles preprocessing, compilation, assembly, and linking. C and
-C++ builds support standard headers, templates, exceptions, RTTI, lambdas,
-`constexpr`, structured bindings, and class template argument deduction.
+One command handles preprocessing, compilation, assembly, and linking. Windows
+x64 C and C++ builds support standard headers, templates, exceptions, RTTI,
+lambdas, `constexpr`, structured bindings, and class template argument deduction.
 The assembler handles `.s` and `.S` files, inline assembly, and mixed-language
 builds. `-S` emits AT&T/GAS assembly, `-E` prints preprocessed source, and
 `-pack` embeds the shipped headers in a copy of the compiler.
@@ -30,6 +30,21 @@ New-Item -ItemType Directory -Force build | Out-Null
 ```
 
 Clang/lld can build `src/cprime.c` as well.
+
+On Linux, build the native-hosted compiler and produce static x86-64 ELF
+executables with:
+
+```sh
+sh tools/build-linux.sh
+build/cprime-linux -target linux -o build/hello.elf hello.cpp
+sh tools/test-linux.sh
+```
+
+The initial Linux target supports statically defined symbols in standalone
+executables, including multi-source builds. ELF object output, system-library
+linking, and CPrime's Windows x64 calling convention are not yet compatible
+with the Linux SysV ABI. Exception handling is diagnosed as unsupported on
+this target.
 
 ## Test
 

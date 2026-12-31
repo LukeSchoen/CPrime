@@ -104,6 +104,17 @@ Complete these in order:
   compile time and output runtime. Keep `-Gate selfhost` green and refresh the
   checked-in `cpc.exe` through every compiler change.
 
+## Linux native target (experimental)
+
+The opt-in Linux host build and static ELF executable path are available through
+`tools/build-linux.sh` and `-target linux`. The Linux smoke suite verifies C
+and multi-source C++ output, heap allocation, execution, and a located
+diagnostic for unsupported exceptions.
+
+- [x] Build and run static x86-64 ELF executables from defined source symbols.
+- [ ] Implement the Linux SysV function ABI and system-library/dynamic linking.
+- [ ] Add ELF relocatable output and Linux exception handling with corpus tests.
+
 ## C++17 coverage closure
 
 The compatibility corpus contains 2183 pass-test rows and is pending import at

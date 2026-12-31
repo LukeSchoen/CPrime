@@ -1040,6 +1040,60 @@ static void cprime_link_call(CprimeObj* o, CprimeOutSym* target) {
   cprime_emit_u32(b, 0);
 }
 
+static int cprime_link_make_linux_startup(CprimeObj* o, cstr requested_entry,
+                                          cstr* err_out) {
+  if (requested_entry && !cprime_eq(requested_entry, "_start")) {
+    *err_out = "Linux ELF entry override must name _start";
+    return 0;
+  }
+  CprimeOutSym* entry = cprime_obj_sym_find(o, "_start");
+  if (entry && entry->defined) return 1;
+  CprimeOutSym* main_sym = cprime_obj_sym_find(o, "main");
+  if (!main_sym || !main_sym->defined) {
+    *err_out = "no entry point: define main or _start";
+    return 0;
+  }
+  CprimeBuf* b = &o->sec[CPRIME_SEC_TEXT];
+  u64 pad = (b->n + 15) & ~15ull;
+  while (b->n < pad) cprime_emit_byte(b, 0x90);
+  entry = cprime_obj_sym(o, "_start");
+  if (!entry) { *err_out = "out of memory while creating Linux startup"; return 0; }
+  entry->section = CPRIME_SEC_TEXT;
+  entry->offset = b->n;
+  entry->defined = 1;
+  entry->is_func = 1;
+  entry->is_global = 1;
+  u64 start = b->n;
+
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xEC);
+  cprime_emit_byte(b, 0x20);                             // 32-byte Windows shadow space
+  cprime_link_call(o, cprime_obj_sym(o, "__cprime_init_all"));
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xC4);
+  cprime_emit_byte(b, 0x20);
+  cprime_emit_byte(b, 0x8B); cprime_emit_byte(b, 0x0C); cprime_emit_byte(b, 0x24);
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x54);
+  cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x08); // argc/argv from the Linux entry stack
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xEC);
+  cprime_emit_byte(b, 0x20);                             // shadow space for main
+  cprime_link_call(o, main_sym);
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xC4);
+  cprime_emit_byte(b, 0x20);
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xEC);
+  cprime_emit_byte(b, 0x30);                             // shadow space plus aligned result slot
+  cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0x44); cprime_emit_byte(b, 0x24);
+  cprime_emit_byte(b, 0x20);                             // save main result beyond shadow space
+  cprime_link_call(o, cprime_obj_sym(o, "__cprime_fini_all"));
+  cprime_emit_byte(b, 0x8B); cprime_emit_byte(b, 0x7C); cprime_emit_byte(b, 0x24);
+  cprime_emit_byte(b, 0x20);
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xC4);
+  cprime_emit_byte(b, 0x30);
+  cprime_emit_byte(b, 0xB8); cprime_emit_u32(b, 60);     // Linux x86-64 exit syscall
+  cprime_emit_byte(b, 0x0F); cprime_emit_byte(b, 0x05);
+  cprime_emit_byte(b, 0x0F); cprime_emit_byte(b, 0x0B); // unreachable
+  entry->size = (u32)(b->n - start);
+  return 1;
+}
+
 // `_start` is emitted before archives are pulled, because its call to `main`
 // is what can extract the archive member defining `main`.  The set of object
 // initializers is not known until that pull finishes, so `_start` calls these

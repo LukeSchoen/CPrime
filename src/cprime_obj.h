@@ -1416,3 +1416,162 @@ static int cprime_obj_write_exe(CprimeLink* k, cstr path, cstr* libs, u32 nlibs,
   if (!ok) { *err_out = "cannot write the output file"; return 0; }
   return 1;
 }
+
+static void elf16(CprimeBuf* b, u16 v) {
+  cprime_emit_byte(b, (u8)v);
+  cprime_emit_byte(b, (u8)(v >> 8));
+}
+
+static void elf32(CprimeBuf* b, u32 v) { cprime_emit_u32(b, v); }
+
+static void elf64(CprimeBuf* b, u64 v) {
+  for (u32 i = 0; i < 8; i++) cprime_emit_byte(b, (u8)(v >> (8 * i)));
+}
+
+static void elf_patch64(CprimeBuf* b, u64 at, u64 v) {
+  if (at + 8 > b->n) return;
+  for (u32 i = 0; i < 8; i++) b->p[at + i] = (u8)(v >> (8 * i));
+}
+
+static u64 cprime_elf_sym_addr(CprimeOutSym* s, const u64* sec_off, u64 base) {
+  return base + sec_off[s->section] + s->offset;
+}
+
+// Initial ELF support is a static x86-64 executable: no dynamic loader,
+// external libraries, relocatable output, or platform startup objects.
+static int cprime_obj_write_elf_exe(CprimeLink* k, cstr path, cstr entry_name,
+                                    cstr* err_out) {
+  CprimeObj* o = k->obj;
+  const u64 base = 0x400000;
+  u64 sec_off[CPRIME_SEC_MAX];
+  for (u32 i = 0; i < CPRIME_SEC_MAX; i++) sec_off[i] = 0;
+  *err_out = 0;
+
+  CprimeOutSym* entry = cprime_obj_sym_find(o, entry_name);
+  if (!entry || !entry->defined || entry->section != CPRIME_SEC_TEXT) {
+    *err_out = "Linux ELF entry point is missing or is not in .text";
+    return 0;
+  }
+  CprimeOutSym* exit_stub = cprime_obj_sym(o, "ExitProcess");
+  if (exit_stub && !exit_stub->defined) {
+    CprimeBuf* text = &o->sec[CPRIME_SEC_TEXT];
+    exit_stub->section = CPRIME_SEC_TEXT;
+    exit_stub->offset = text->n;
+    exit_stub->defined = 1;
+    exit_stub->is_func = 1;
+    exit_stub->is_global = 1;
+    cprime_emit_byte(text, 0x89); cprime_emit_byte(text, 0xCF); // edi = ecx
+    cprime_emit_byte(text, 0xB8); cprime_emit_u32(text, 60);   // exit syscall
+    cprime_emit_byte(text, 0x0F); cprime_emit_byte(text, 0x05);
+    cprime_emit_byte(text, 0x0F); cprime_emit_byte(text, 0x0B);
+    exit_stub->size = (u32)(text->n - exit_stub->offset);
+  }
+  if (!cprime_link_mark_live(k, entry_name)) {
+    *err_out = "out of memory while marking live relocations";
+    return 0;
+  }
+  if (o->sec[CPRIME_SEC_DRECTVE].n) {
+    *err_out = "Linux ELF output does not support COFF linker directives";
+    return 0;
+  }
+
+  CprimeBuf file;
+  cprime_buf_init(&file, k->arena, 0, 0);
+  while (file.cap < 65536) cprime_buf_grow(&file);
+  elf64(&file, 0x00010102464C457Full); // ELF64 little-endian executable identity bytes
+  cprime_emit_zeros(&file, 8);
+  elf16(&file, 2);                      // ET_EXEC
+  elf16(&file, 62);                     // EM_X86_64
+  elf32(&file, 1);
+  elf64(&file, 0);                      // entry, patched after placement
+  elf64(&file, 64);                     // program-header offset
+  elf64(&file, 0);                      // no section-header table in an executable
+  elf32(&file, 0);
+  elf16(&file, 64);
+  elf16(&file, 56);
+  elf16(&file, 1);
+  elf16(&file, 64);
+  elf16(&file, 0);
+  elf16(&file, 0);
+
+  elf32(&file, 1);                      // PT_LOAD
+  elf32(&file, 7);                      // R | W | X
+  elf64(&file, 0);                      // file offset
+  elf64(&file, base);                   // virtual address
+  elf64(&file, base);                   // physical address
+  elf64(&file, 0);                      // file size, patched
+  elf64(&file, 0);                      // memory size, patched
+  elf64(&file, 0x1000);
+  while (file.n < 128) cprime_emit_byte(&file, 0);
+
+  static const u32 order[] = {
+    CPRIME_SEC_TEXT, CPRIME_SEC_RDATA, CPRIME_SEC_DATA, CPRIME_SEC_RSRC
+  };
+  static const u32 align[] = { 1, 16, 8, 8, 8 };
+  for (u32 i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+    u32 sec = order[i];
+    u64 a = align[i + 1];
+    while (file.n & (a - 1)) cprime_emit_byte(&file, 0);
+    sec_off[sec] = file.n;
+    cprime_emit_bytes(&file, o->sec[sec].p, o->sec[sec].n);
+  }
+  while (file.n & 7) cprime_emit_byte(&file, 0);
+  sec_off[CPRIME_SEC_BSS] = file.n;
+  u64 file_size = file.n;
+  u64 mem_size = file_size + o->sec[CPRIME_SEC_BSS].n;
+
+  for (u32 i = 0; i < o->nrel; i++) {
+    if (k->keep_rel && !k->keep_rel[i]) continue;
+    CprimeReloc* r = &o->rel[i];
+    if (r->sym >= o->nsyms || r->section >= CPRIME_SEC_MAX) {
+      *err_out = "invalid relocation in Linux ELF output";
+      return 0;
+    }
+    if (r->section == CPRIME_SEC_BSS) {
+      *err_out = "relocations in .bss are not supported by Linux ELF output";
+      return 0;
+    }
+    CprimeOutSym* s = o->syms[r->sym];
+    if (!s->defined || s->section >= CPRIME_SEC_MAX || s->section == CPRIME_SEC_NONE) {
+      *err_out = s->name;
+      return 0;
+    }
+    u64 at = sec_off[r->section] + r->at;
+    u64 place = base + at;
+    u64 target = cprime_elf_sym_addr(s, sec_off, base);
+    if (r->kind >= CPRIME_REL_REL32 && r->kind <= CPRIME_REL_REL32_5) {
+      i64 disp = (i64)target - (i64)place + r->addend;
+      cprime_patch_u32(&file, at, (u32)(i32)disp);
+    } else if (r->kind == CPRIME_REL_ABS64) {
+      elf_patch64(&file, at, target + (u64)r->addend);
+    } else if (r->kind == CPRIME_REL_ABS32) {
+      u64 value = target + (u64)r->addend;
+      if (value > 0xFFFFFFFFu) {
+        *err_out = "32-bit absolute relocation is out of range in Linux ELF output";
+        return 0;
+      }
+      cprime_patch_u32(&file, at, (u32)value);
+    } else if (r->kind == CPRIME_REL_ADDR32NB) {
+      cprime_patch_u32(&file, at, (u32)(target - base + (u64)r->addend));
+    } else if (r->kind == CPRIME_REL_SECREL) {
+      cprime_patch_u32(&file, at, (u32)(s->offset + r->addend));
+    } else {
+      *err_out = "unsupported relocation kind in Linux ELF output";
+      return 0;
+    }
+  }
+  elf_patch64(&file, 24, base + sec_off[CPRIME_SEC_TEXT] + entry->offset);
+  elf_patch64(&file, 96, file_size);
+  elf_patch64(&file, 104, mem_size);
+  if (file.overflow || !cprime_write_file(path, file.p, file.n)) {
+    *err_out = "cannot write the Linux ELF executable";
+    return 0;
+  }
+#ifdef CPRIME_LINUX_HOST
+  if (!CprimeSetExecutableA(path)) {
+    *err_out = "cannot mark the Linux ELF executable as executable";
+    return 0;
+  }
+#endif
+  return 1;
+}

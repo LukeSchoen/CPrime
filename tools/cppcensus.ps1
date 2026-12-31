@@ -3,7 +3,9 @@ param(
   [string]$Cprime = (Join-Path $PSScriptRoot '..\build\cprime.exe'),
   [int]$TimeoutMs = 5000,
   [string]$Filter = '*',
-  [int]$MaxCases = 0
+  [int]$MaxCases = 0,
+  [ValidateSet('compile', 'link', 'run')]
+  [string]$Mode = 'run'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,10 +79,11 @@ function Invoke-Bounded([string]$file, [string[]]$arguments) {
 }
 
 $rows = [Collections.Generic.List[string]]::new()
-$rows.Add("status`tkind`tpath`tdetail")
+$rows.Add("status`tkind`tpath`tdetail`tclassification")
 $counts = @{
   compile = 0
   run = 0
+  link = 0
   compile_only = 0
   platform_compile_only = 0
   multi_source = 0
@@ -106,64 +109,109 @@ foreach ($case in $cases) {
   $expect = Read-Expectations $case.FullName
   if ($expect.CompileArgs -match '(^|\s)-fcoroutines(\s|$)') {
     $counts.cxx20++
-    $rows.Add("skip`tcxx20`t$($case.FullName)`tC++20 coroutine row")
+    $rows.Add("skip`tcxx20`t$($case.FullName)`tC++20 coroutine row`tcxx20")
     continue
   }
   $platformLink = ($expect.CompileArgs -match '(^|\s)-l(?!kernel32\b)') -or
     ($case.Name -match 'psapi|shell|opengl|windows')
-  $object = Join-Path $work ("case-{0}.obj" -f $ordinal)
-  $exe = Join-Path $work ("case-{0}.exe" -f $ordinal)
-  $compileArgs = @(
-    '-c', '-I', $case.DirectoryName, '-o', $object, $case.FullName
-  )
-  $compiled = Invoke-Bounded $resolvedCprime $compileArgs
-  if ($compiled.Exit -ne 0) {
-    $counts.failed++
-    $detail = ($compiled.Stderr -split "`r?`n" | Select-Object -First 1)
-    $rows.Add("fail`tcompile`t$($case.FullName)`t$detail")
-    continue
+  $extraCompileArgs = @()
+  if ($expect.CompileArgs) {
+    $extraCompileArgs = $expect.CompileArgs -split '\s+' | Where-Object { $_ }
   }
-  $counts.compile++
+  $sources = [Collections.Generic.List[string]]::new()
+  if ($expect.Sources.Count -ne 0) {
+    foreach ($source in $expect.Sources) {
+      $sourcePath = [string]$source
+      if ([IO.Path]::IsPathRooted($sourcePath)) {
+        $sources.Add($sourcePath)
+      } else {
+        $sources.Add((Join-Path $case.DirectoryName $sourcePath))
+      }
+    }
+  } else {
+    $sources.Add($case.FullName)
+  }
+
+  $objects = [Collections.Generic.List[string]]::new()
+  $sourceOrdinal = 0
+  $allCompiled = $true
+  foreach ($source in $sources) {
+    $sourceOrdinal++
+    $object = Join-Path $work ("case-{0}-source-{1}.obj" -f $ordinal, $sourceOrdinal)
+    $compileArgs = @('-c', '-I', ($source | Split-Path -Parent), '-o', $object) +
+      $extraCompileArgs + @($source)
+    $compiled = Invoke-Bounded $resolvedCprime $compileArgs
+    if ($compiled.Exit -ne 0) {
+      $allCompiled = $false
+      $counts.failed++
+      $detail = ($compiled.Stderr -split "`r?`n" | Select-Object -First 1)
+      $rows.Add("fail`tcompile`t$($case.FullName)`t$detail`t$($source)")
+      break
+    }
+    $counts.compile++
+    $objects.Add($object)
+  }
+  if (-not $allCompiled) { continue }
+
+  $object = Join-Path $work ("case-{0}.obj" -f $ordinal)
+  if ($objects.Count -eq 1 -and $expect.Sources.Count -eq 0) {
+    $object = $objects[0]
+  }
 
   if ($expect.CompileOnly -or $platformLink) {
-    if ($platformLink) { $counts.platform_compile_only++ }
-    else { $counts.compile_only++ }
-    $kind = if ($platformLink) { 'platform-compile-only' } else { 'compile-only' }
-    $rows.Add("pass`t$kind`t$($case.FullName)`t")
+    if ($platformLink) {
+      $counts.platform_compile_only++
+      $kind = 'platform-compile-only'
+    } else {
+      $counts.compile_only++
+      $kind = 'compile-only'
+    }
+    $rows.Add("pass`t$kind`t$($case.FullName)`t`t$kind")
     continue
   }
   if ($expect.Sources.Count -ne 0) {
     $counts.multi_source++
-    $rows.Add("skip`tmulti-source`t$($case.FullName)`tEXPECT_SOURCES requires object linking")
+  }
+  if ($Mode -eq 'compile') {
+    $rows.Add("pass`tcompile`t$($case.FullName)`t`tcompile")
     continue
   }
 
-  $linked = Invoke-Bounded $resolvedCprime @(
-    '-I', $case.DirectoryName, '-o', $exe, $case.FullName
-  )
+  $exe = Join-Path $work ("case-{0}.exe" -f $ordinal)
+  $linkArgs = @('-I', $case.DirectoryName, '-o', $exe) + $extraCompileArgs
+  $linkArgs += $objects
+  $linked = Invoke-Bounded $resolvedCprime $linkArgs
   if ($linked.Exit -ne 0) {
     $counts.failed++
     $detail = ($linked.Stderr -split "`r?`n" | Select-Object -First 1)
-    $rows.Add("fail`tlink`t$($case.FullName)`t$detail")
+    $rows.Add("fail`tlink`t$($case.FullName)`t$detail`tlink")
     continue
   }
+  $counts.link++
+  if ($Mode -eq 'link') {
+    $classification = if ($expect.Sources.Count -ne 0) { 'multi-source-link' } else { 'link' }
+    $rows.Add("pass`t$classification`t$($case.FullName)`t`t$classification")
+    continue
+  }
+
   $ran = Invoke-Bounded $exe @()
   if ($ran.Exit -ne $expect.Exit) {
     $counts.failed++
-    $rows.Add("fail`trun-exit`t$($case.FullName)`texpected=$($expect.Exit) actual=$($ran.Exit)")
+    $rows.Add("fail`trun-exit`t$($case.FullName)`texpected=$($expect.Exit) actual=$($ran.Exit)`trun")
     continue
   }
   if ($null -ne $expect.Stdout -and $ran.Stdout -ne $expect.Stdout) {
     $counts.failed++
-    $rows.Add("fail`trun-stdout`t$($case.FullName)`texpected=[$($expect.Stdout)] actual=[$($ran.Stdout)]")
+    $rows.Add("fail`trun-stdout`t$($case.FullName)`texpected=[$($expect.Stdout)] actual=[$($ran.Stdout)]`trun")
     continue
   }
   $counts.run++
-  $rows.Add("pass`trun`t$($case.FullName)`t")
+  $classification = if ($expect.Sources.Count -ne 0) { 'multi-source-run' } else { 'run' }
+  $rows.Add("pass`t$classification`t$($case.FullName)`t`t$classification")
 }
 
 [IO.File]::WriteAllLines($report, $rows, [Text.UTF8Encoding]::new($false))
-"cppcensus: cases=$($cases.Count) compile=$($counts.compile) run=$($counts.run) " +
+"cppcensus: mode=$Mode cases=$($cases.Count) compile=$($counts.compile) link=$($counts.link) run=$($counts.run) " +
   "compile-only=$($counts.compile_only) platform=$($counts.platform_compile_only) " +
   "multi-source=$($counts.multi_source) cxx20=$($counts.cxx20) failed=$($counts.failed)"
 "report: $report"

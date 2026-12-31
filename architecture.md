@@ -3,10 +3,16 @@
 A C++ compiler is both small and fast when the front end is wired straight to
 the back end and complexity is expressed as case tables.
 
-The implementation is ISO C99 and builds as one freestanding translation unit
-against kernel32 alone. The target language remains C++17; host C99 and target
-C++17 are separate contracts, so the implementation language never narrows the
-programs cprime accepts.
+The implementation is ISO C99 and builds as one translation unit. The Windows
+build uses the Win32 host API; `CPRIME_LINUX_HOST` selects a POSIX host adapter
+for native Linux development. The target language remains C++17; host C99 and
+target C++17 are separate contracts, so the implementation language never
+narrows the programs cprime accepts.
+
+The experimental `-target linux` path writes static x86-64 ELF executables and
+supports multiple source files with statically defined symbols. Generated code
+still uses CPrime's Windows x64 calling convention, not Linux SysV; ELF objects,
+system-library linking, and exception handling are not implemented.
 
 ## 1. The one very fast function
 

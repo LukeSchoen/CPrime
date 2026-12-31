@@ -67,6 +67,7 @@ struct CprimeArgs {
   int  search_dirs;    // -print-search-dirs: report the include/library layout
   int  resource_only;  // -r: merge COFF inputs into one object
   int  archive;        // -ar rcs: write a COFF archive
+  int  target_linux;   // emit a static Linux x86-64 ELF executable
   int  dependency;     // -MD: emit a dependency file
   cstr dep_file;       // -MF
   int  subsystem;      // 2 console, 3 windows; 0 means the default
@@ -93,6 +94,7 @@ static void cprime_usage(handle h) {
   cprime_ws(h, "  -S         compile to mnemonic AT&T assembly text\r\n");
   cprime_ws(h, "  -Sbytes    compile to byte-exact assembly text\r\n");
   cprime_ws(h, "  -run       compile, link in memory, and run (phase 2)\r\n");
+  cprime_ws(h, "  -target linux  write a static x86-64 Linux ELF executable\r\n");
   cprime_ws(h, "  -why-expr  print the decision row for an expression (phase 3)\r\n");
   cprime_ws(h, "  -I<dir>    add an include directory\r\n");
   cprime_ws(h, "  -D<name>   define a macro, as on the command line\r\n");
@@ -230,7 +232,7 @@ static int cprime_set_input_type(CprimeArgs* a, cstr value) {
 
 enum { CPRIME_PEND_NONE = 0, CPRIME_PEND_OUT, CPRIME_PEND_INC, CPRIME_PEND_DEF, CPRIME_PEND_UNDEF,
        CPRIME_PEND_MAP, CPRIME_PEND_PACK, CPRIME_PEND_LIB_DIR, CPRIME_PEND_LIB, CPRIME_PEND_DEP,
-       CPRIME_PEND_FORCE_INC, CPRIME_PEND_X };
+       CPRIME_PEND_FORCE_INC, CPRIME_PEND_X, CPRIME_PEND_TARGET };
 
 static void cprime_parse_args_text(CprimeArgs* a, cstr text, u32 depth) {
   cstr line = text;
@@ -272,6 +274,15 @@ static void cprime_parse_args_text(CprimeArgs* a, cstr text, u32 depth) {
           pending = CPRIME_PEND_NONE;
           continue;
         }
+      } else if (pending == CPRIME_PEND_TARGET) {
+        if (cprime_eq(buf, "linux") || cprime_eq(buf, "x86_64-linux")) {
+          a->target_linux = 1;
+        } else if (cprime_eq(buf, "windows") || cprime_eq(buf, "x86_64-windows")) {
+          a->target_linux = 0;
+        } else {
+          a->bad = 1;
+          a->bad_opt = "-target expects linux or windows";
+        }
       }
       if (!ok) {
         a->bad = 1;
@@ -298,6 +309,13 @@ static void cprime_parse_args_text(CprimeArgs* a, cstr text, u32 depth) {
         a->opt_level = (u32)(o[2] == '0' ? 0 : o[2] == '1' ? 1 : o[2] == '2' ? 2 : 3);
       else if (cprime_eq(o, "-Werror"))                   a->warnings_as_error = 1;
       else if (cprime_eq(o, "-MD"))                       a->dependency = 1;
+      else if (cprime_eq(o, "-target"))                   pending = CPRIME_PEND_TARGET;
+      else if (cprime_starts(o, "-target=")) {
+        cstr target = o + 8;
+        if (cprime_eq(target, "linux") || cprime_eq(target, "x86_64-linux")) a->target_linux = 1;
+        else if (cprime_eq(target, "windows") || cprime_eq(target, "x86_64-windows")) a->target_linux = 0;
+        else { a->bad = 1; a->bad_opt = "-target expects linux or windows"; }
+      }
       else if (cprime_eq(o, "-MF"))                       pending = CPRIME_PEND_DEP;
       else if (cprime_eq(o, "-include"))                  pending = CPRIME_PEND_FORCE_INC;
       else if (cprime_eq(o, "-r"))                        a->resource_only = 1;
@@ -880,7 +898,8 @@ static u32 cprime_run_link_inputs(CprimeArgs* a, handle out, handle err, CprimeA
   }
 
   char path[1024];
-  cprime_output_path(a->input, a->output, a->resource_only ? ".obj" : ".exe",
+  cprime_output_path(a->input, a->output,
+                 a->resource_only ? ".obj" : a->target_linux ? ".elf" : ".exe",
                  path, sizeof(path));
   if (a->resource_only) {
     if (!cprime_obj_write_coff(obj, path, &lerr)) {
@@ -888,7 +907,9 @@ static u32 cprime_run_link_inputs(CprimeArgs* a, handle out, handle err, CprimeA
       return CPRIME_E_INTERNAL;
     }
   } else {
-    if (!cprime_link_make_startup(obj, a->entry_name, &lerr)) {
+    if (!(a->target_linux
+          ? cprime_link_make_linux_startup(obj, a->entry_name, &lerr)
+          : cprime_link_make_startup(obj, a->entry_name, &lerr))) {
       cprime_diag(err, "CPRIME0033", a->input, 0, 0, lerr ? lerr : "no entry point");
       return CPRIME_E_PHASE;
     }
@@ -902,7 +923,9 @@ static u32 cprime_run_link_inputs(CprimeArgs* a, handle out, handle err, CprimeA
       return CPRIME_E_INTERNAL;
     }
     cprime_link_emit_global_wrappers(obj);
-    if (!cprime_obj_write_exe(&k, path, direct, ndirect, "_start", &lerr)) {
+    if (!(a->target_linux
+          ? cprime_obj_write_elf_exe(&k, path, "_start", &lerr)
+          : cprime_obj_write_exe(&k, path, direct, ndirect, "_start", &lerr))) {
       cprime_diag(err, "CPRIME0031", path, 0, 0, lerr ? lerr : "cannot link the image");
       return CPRIME_E_INTERNAL;
     }
@@ -946,7 +969,8 @@ static u32 cprime_write_assembled_image(CprimeObj* obj, CprimeArgs* a,
   char path[1024];
   cprime_output_path(a->input, a->output,
                  cprime_wants_asm(a) ? ".s"
-                 : (a->compile_only || a->resource_only) ? ".obj" : ".exe",
+                 : (a->compile_only || a->resource_only) ? ".obj"
+                 : a->target_linux ? ".elf" : ".exe",
                  path, sizeof(path));
   cstr lerr = 0;
   if (a->emit_asm) {
@@ -986,7 +1010,9 @@ static u32 cprime_write_assembled_image(CprimeObj* obj, CprimeArgs* a,
       return CPRIME_OK;
     }
   } else {
-    if (!cprime_link_make_startup(obj, a->entry_name, &lerr)) {
+    if (!(a->target_linux
+          ? cprime_link_make_linux_startup(obj, a->entry_name, &lerr)
+          : cprime_link_make_startup(obj, a->entry_name, &lerr))) {
       cprime_diag(err, "CPRIME0033", a->input, 0, 0, lerr ? lerr : "no entry point");
       return CPRIME_E_PHASE;
     }
@@ -1000,7 +1026,9 @@ static u32 cprime_write_assembled_image(CprimeObj* obj, CprimeArgs* a,
       return CPRIME_E_INTERNAL;
     }
     cprime_link_emit_global_wrappers(obj);
-    if (!cprime_obj_write_exe(&k, path, a->libs.v, a->libs.n, "_start", &lerr)) {
+    if (!(a->target_linux
+          ? cprime_obj_write_elf_exe(&k, path, "_start", &lerr)
+          : cprime_obj_write_exe(&k, path, a->libs.v, a->libs.n, "_start", &lerr))) {
       cprime_diag(err, "CPRIME0031", path, 0, 0, lerr ? lerr : "cannot link the image");
       return CPRIME_E_INTERNAL;
     }
@@ -1068,6 +1096,15 @@ static u32 cprime_pp_source_run(CprimeArgs* a, cstr input, u8 kind, int builtins
   return CPRIME_OK;
 }
 
+static void cprime_reject_linux_eh(CprimeP* p, cstr input) {
+  if (!p->target_linux || !p->eh_needs || p->failed) return;
+  p->failed = 1;
+  p->err_msg = "C++ exception handling is not implemented for the Linux target";
+  p->err_file = p->linux_eh_file ? p->linux_eh_file : input;
+  p->err_line = p->linux_eh_line ? p->linux_eh_line : 1;
+  p->err_col = p->linux_eh_col ? p->linux_eh_col : 1;
+}
+
 static u32 cprime_compile_source_module(CprimeArgs* a, cstr input, u8 kind,
                                     CprimeArena* parse_arena,
                                     CprimeArena* obj_arena,
@@ -1092,12 +1129,17 @@ static u32 cprime_compile_source_module(CprimeArgs* a, cstr input, u8 kind,
   p->c = comp;
   p->obj = obj;
   p->pp = pp;
+  p->target_linux = a->target_linux;
   p->scope = &p->file_scope;
   p->clink_depth = c_input ? 1 : 0;
   p->c_mode = (u8)(c_input ? 1 : 0);
   cprime_parse_unit(p);
+  cprime_reject_linux_eh(p, input);
   if (!p->failed) {
     cprime_emit_runtime(p);
+    cprime_reject_linux_eh(p, input);
+  }
+  if (!p->failed) {
     cprime_emit_global_inits(p);
   }
   if (p->failed) {
@@ -1389,7 +1431,8 @@ static u32 cprime_build_combined(CprimeArgs* a, CprimeArena* arena,
 
   char path[1024];
   cprime_output_path(a->input, a->output,
-                 (a->compile_only || a->resource_only) ? ".obj" : ".exe",
+                 (a->compile_only || a->resource_only) ? ".obj"
+                 : a->target_linux ? ".elf" : ".exe",
                  path, sizeof(path));
   cstr lerr = 0;
   if (a->compile_only || a->resource_only) {
@@ -1399,7 +1442,9 @@ static u32 cprime_build_combined(CprimeArgs* a, CprimeArena* arena,
       return CPRIME_E_INTERNAL;
     }
   } else {
-    if (!cprime_link_make_startup(all, a->entry_name, &lerr)) {
+    if (!(a->target_linux
+          ? cprime_link_make_linux_startup(all, a->entry_name, &lerr)
+          : cprime_link_make_startup(all, a->entry_name, &lerr))) {
       cprime_diag(err, "CPRIME0033", a->input, 0, 0, lerr ? lerr : "no entry point");
       return CPRIME_E_PHASE;
     }
@@ -1414,7 +1459,9 @@ static u32 cprime_build_combined(CprimeArgs* a, CprimeArena* arena,
       return CPRIME_E_INTERNAL;
     }
     cprime_link_emit_global_wrappers(all);
-    if (!cprime_obj_write_exe(&k, path, direct, ndirect, "_start", &lerr)) {
+    if (!(a->target_linux
+          ? cprime_obj_write_elf_exe(&k, path, "_start", &lerr)
+          : cprime_obj_write_exe(&k, path, direct, ndirect, "_start", &lerr))) {
       cprime_diag(err, "CPRIME0031", path, 0, 0, lerr ? lerr : "cannot link the image");
       return CPRIME_E_INTERNAL;
     }
@@ -1490,6 +1537,16 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     cprime_diag(err, "CPRIME0001", 0, 0, 0, a->bad_opt);
     cprime_usage(err);
     return CPRIME_E_USAGE;
+  }
+  if (a->target_linux && (a->compile_only || a->resource_only || a->archive)) {
+    cprime_diag(err, "CPRIME0031", a->input, 0, 0,
+                "Linux relocatable, resource, and archive output are not implemented yet");
+    return CPRIME_E_PHASE;
+  }
+  if (a->target_linux && a->libs.n) {
+    cprime_diag(err, "CPRIME0031", a->input, 0, 0,
+                "Linux ELF output currently supports only statically defined symbols");
+    return CPRIME_E_PHASE;
   }
 
   // `-print-search-dirs`: the layout the compiler will use, printed and done.
@@ -1634,6 +1691,7 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     p->c = comp;
     p->obj = obj;
     p->pp = pp;
+    p->target_linux = a->target_linux;
     p->scope = &p->file_scope;
     p->why = a->why ? 1 : 0;
     // A C translation unit gives every function C linkage.  Signature-based
@@ -1643,6 +1701,7 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     p->c_mode = (u8)(c_input ? 1 : 0);
 
     cprime_parse_unit(p);
+    cprime_reject_linux_eh(p, a->input);
     // A program needs somewhere to start; saying so is clearer than letting the
     // writer report that the entry point is nowhere.
     int wants_artifact = a->compile_only || cprime_wants_asm(a) || a->run || a->output;
@@ -1656,6 +1715,7 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
       return CPRIME_E_PHASE;
     }
     if (wants_artifact && !p->failed) cprime_emit_runtime(p);
+    cprime_reject_linux_eh(p, a->input);
     // Dynamic initialization belongs to the translation unit, not only to a
     // single-file executable.  A `-c` object is linked later, and every object
     // carries its own synthesized constructors/destructors for the linker's
@@ -1663,7 +1723,8 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     // objects had `.bss` storage but no initializer at all, so a static
     // `clMutex` reached `EnterCriticalSection` with a zeroed CRITICAL_SECTION.
     if (wants_artifact && !p->failed) cprime_emit_global_inits(p);
-    if (wants_artifact && !a->compile_only && !cprime_wants_asm(a) && !p->failed)
+    if (wants_artifact && !a->compile_only && !a->target_linux
+        && !cprime_wants_asm(a) && !p->failed)
       cprime_emit_startup(p);
     // A function map for the sampling profiler (`-Gate profile`): one line per
     // defined function symbol, `<name> <offset> <size>`.  It is written from the
@@ -1715,10 +1776,17 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     }
     if (!wants_artifact) return CPRIME_OK;   // -why-expr: evidence, no artifact
 
+    if (a->target_linux && a->compile_only) {
+      cprime_diag(err, "CPRIME0031", a->input, 0, 0,
+                  "Linux relocatable object output is not implemented yet");
+      return CPRIME_E_PHASE;
+    }
+
     char path[1024];
     cprime_output_path(a->input, a->output,
                    cprime_wants_asm(a) ? ".s"
-                   : (a->compile_only || a->resource_only) ? ".obj" : ".exe",
+                   : (a->compile_only || a->resource_only) ? ".obj"
+                   : a->target_linux ? ".elf" : ".exe",
                    path, sizeof(path));
 
   cprime_emit_link_directives(obj, pp);
@@ -1762,7 +1830,16 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
       return CPRIME_OK;
     }
   }
-  if (!cprime_obj_write_exe(&k, path, a->libs.v, a->libs.n, "_start", &lerr)) {
+  if (a->target_linux) {
+    if (!cprime_link_make_linux_startup(obj, a->entry_name, &lerr)) {
+      cprime_diag(err, "CPRIME0033", a->input, 0, 0, lerr ? lerr : "no entry point");
+      return CPRIME_E_PHASE;
+    }
+    cprime_link_emit_global_wrappers(obj);
+  }
+  if (!(a->target_linux
+        ? cprime_obj_write_elf_exe(&k, path, "_start", &lerr)
+        : cprime_obj_write_exe(&k, path, a->libs.v, a->libs.n, "_start", &lerr))) {
       handle e2 = GetStdHandle(CPRIME_STD_ERR);
       cprime_ws(e2, "cprime: error CPRIME0031: cannot link: ");
       cprime_ws(e2, lerr ? lerr : "unknown reason");
@@ -1859,7 +1936,7 @@ static u32 cprime_run_batch(cstr path, int keep_going, int markers) {
     job.lib_dirs.n = job.lib_dirs.cap =
     job.forced_includes.n = job.forced_includes.cap = 0;
     job.pack_dir = 0; job.search_dirs = 0;
-    job.resource_only = job.archive = job.dependency = job.warnings_as_error = 0;
+    job.resource_only = job.archive = job.target_linux = job.dependency = job.warnings_as_error = 0;
     job.dep_file = 0; job.subsystem = 0; job.entry_name = 0; job.opt_level = 0;
     job.stdin_bytes.data = 0;
     job.stdin_bytes.len = job.stdin_bytes.cap = 0;
@@ -1938,7 +2015,7 @@ void _start(void) {
   a.lib_dirs.n = a.lib_dirs.cap = a.forced_includes.n = a.forced_includes.cap = 0;
   a.pack_dir = 0;
   a.search_dirs = 0;
-  a.resource_only = a.archive = a.dependency = a.warnings_as_error = 0;
+  a.resource_only = a.archive = a.target_linux = a.dependency = a.warnings_as_error = 0;
   a.dep_file = 0;
   a.subsystem = 0;
   a.entry_name = 0;

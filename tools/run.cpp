@@ -1692,6 +1692,95 @@ static int explore_one(cstr path, char* diag_out, u32 diag_cap) {
 // fault.
 static int cprime_exit_is_crash(u32 exit);
 
+enum {
+  CPRIME_CENSUS_C17 = 0,
+  CPRIME_CENSUS_COMPILE_ONLY = 1,
+  CPRIME_CENSUS_PLATFORM_ONLY = 2,
+  CPRIME_CENSUS_MULTI_SOURCE = 3,
+  CPRIME_CENSUS_CXX20 = 4
+};
+
+static u32 cprime_census_classify(const CprimeBytes* src, cstr path,
+                                  char sources[][512], u32 source_cap,
+                                  u32* source_count) {
+  u32 i = 0;
+  int compile_only = 0, cxx20 = 0, platform = 0;
+  const u8* compile_args = 0;
+  u64 compile_args_len = 0;
+  cstr compile_only_marker = "// EXPECT_COMPILE_ONLY:";
+  cstr compile_args_marker = "// EXPECT_COMPILE_ARGS:";
+  u64 compile_only_marker_len = cprime_len(compile_only_marker);
+  u64 compile_args_marker_len = cprime_len(compile_args_marker);
+  for (i = 0; i < src->len;) {
+    u64 line = i;
+    while (i < src->len && src->data[i] != '\n') i++;
+    u64 end = i;
+    if (i < src->len) i++;
+    while (end > line && src->data[end - 1] == '\r') end--;
+    if (end - line > compile_only_marker_len
+        && cprime_eq_n((cstr)src->data + line, compile_only_marker, compile_only_marker_len)) {
+      u64 p = line + compile_only_marker_len;
+      while (p < end && (src->data[p] == ' ' || src->data[p] == '\t')) p++;
+      compile_only = p < end && src->data[p] == '1';
+    } else if (end - line >= compile_args_marker_len
+               && cprime_eq_n((cstr)src->data + line, compile_args_marker, compile_args_marker_len)) {
+      compile_args = src->data + line + compile_args_marker_len;
+      compile_args_len = end - line - compile_args_marker_len;
+    }
+  }
+  if (compile_args) {
+    u64 p = 0;
+    int expecting_library = 0;
+    while (p < compile_args_len) {
+      while (p < compile_args_len && (compile_args[p] == ' ' || compile_args[p] == '\t')) p++;
+      u64 start = p;
+      while (p < compile_args_len && compile_args[p] != ' ' && compile_args[p] != '\t') p++;
+      u64 n = p - start;
+      if (n == 12 && cprime_eq_n((cstr)compile_args + start, "-fcoroutines", n)) cxx20 = 1;
+      if (expecting_library) {
+        if (!(n == 8 && cprime_eq_n((cstr)compile_args + start, "kernel32", 8))) platform = 1;
+        expecting_library = 0;
+      } else if (n == 2 && cprime_eq_n((cstr)compile_args + start, "-l", 2)) {
+        expecting_library = 1;
+      } else if (n > 2 && compile_args[start] == '-' && compile_args[start + 1] == 'l'
+                 && !(n == 10 && cprime_eq_n((cstr)compile_args + start + 2, "kernel32", 8))) {
+          platform = 1;
+      }
+    }
+  }
+  *source_count = 0;
+  cstr marker = "EXPECT_SOURCES:";
+  u64 marker_len = cprime_len(marker);
+  for (i = 0; i + marker_len < src->len; i++) {
+    if (cprime_eq_n((cstr)src->data + i, marker, marker_len)) {
+      u64 p = i + marker_len;
+      while (p < src->len && src->data[p] != '\n') {
+        if (src->data[p] == '"') {
+          p++;
+          u64 n = 0;
+          char value[512];
+          while (p < src->len && src->data[p] != '"' && n + 1 < sizeof(value)) {
+            value[n++] = (char)src->data[p++];
+          }
+          value[n] = 0;
+          if (n && *source_count < source_cap) {
+            cprime_copy(sources[*source_count], 512, value);
+            (*source_count)++;
+          }
+        }
+        p++;
+      }
+      break;
+    }
+  }
+  if (cxx20) return CPRIME_CENSUS_CXX20;
+  if (*source_count) return CPRIME_CENSUS_MULTI_SOURCE;
+  if (platform) return CPRIME_CENSUS_PLATFORM_ONLY;
+  if (compile_only) return CPRIME_CENSUS_COMPILE_ONLY;
+  (void)path;
+  return CPRIME_CENSUS_C17;
+}
+
 static int gate_explore(void) {
   handle o = GetStdHandle(CPRIME_STD_OUT);
   u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
@@ -1791,6 +1880,7 @@ static int gate_explore(void) {
   // point required, every referenced symbol resolved).  Without both, a
   // semantics change in `-c` reads as a language gain.
   u32 linked = 0, entryless = 0;
+  u32 c17_compile_only = 0, c17_platform_only = 0, c17_multi_source = 0, c17_coroutines = 0;
   static char excluded[8192 / 8][256];
   u32 nexcluded = 0;
   // The per-file rows (compile exit, link exit, path) written beside the gate's
@@ -1853,34 +1943,92 @@ static int gate_explore(void) {
           crashes++;
         }
         // The link column for the same file, with the entry-less shapes excluded
-        // *by name*: a file that says EXPECT_COMPILE_ONLY, one whose expectation
-        // is a set of sources, and the `*_other.cpp` companion TU itself.
+        // from the C++17 link denominator by metadata: compile-only,
+        // platform-compile-only, coroutine, and provider/multi-source shapes.
         {
+          u32 classification = CPRIME_CENSUS_C17;
           int skip = 0;
           CprimeBytes src;
+          char sources[64][512];
+          u32 source_count = 0;
           if (cprime_read_file(cases[k].path, &src)) {
-            if (cprime_contains(src.data, src.len, "EXPECT_COMPILE_ONLY")
-                || cprime_contains(src.data, src.len, "EXPECT_SOURCES")) skip = 1;
+            classification = cprime_census_classify(&src, cases[k].path,
+                                                     sources, 64, &source_count);
+            if (classification == CPRIME_CENSUS_COMPILE_ONLY) {
+              c17_compile_only++;
+              skip = 1;
+            } else if (classification == CPRIME_CENSUS_PLATFORM_ONLY) {
+              c17_platform_only++;
+              skip = 1;
+            } else if (classification == CPRIME_CENSUS_CXX20) {
+              c17_coroutines++;
+              skip = 1;
+            } else if (classification == CPRIME_CENSUS_MULTI_SOURCE) {
+              c17_multi_source++;
+              skip = 1;
+            }
             VirtualFree(src.data, 0, CPRIME_MEM_RELEASE);
           }
           cstr base = cases[k].name;
           u64 bl = cprime_len(base);
-          if (bl > 6 && cprime_eq(base + bl - 6, "_other")) skip = 1;
-          // The link run happens for every file, excluded or not, because the
-          // per-file row the gate writes records both exits - that is what lets
-          // this gate's numbers be diffed against `build/census.ps1`'s in one
-          // command instead of leaving a gap as a note.
+          int is_provider = (bl > 6 && cprime_eq(base + bl - 6, "_other"));
+          if (is_provider) skip = 1;
           u32 link_exit = 0;
-          {
+          if (!skip) {
             static char lcmd[2048];
             cprime_copy(lcmd, sizeof(lcmd), "build/cprime.exe -I");
             cprime_append(lcmd, sizeof(lcmd), dir);
             cprime_append(lcmd, sizeof(lcmd), " -o build/explore.tmp.exe ");
-            cprime_append(lcmd, sizeof(lcmd), cases[k].path);
+            cprime_append(lcmd, sizeof(lcmd), "build/explore.tmp.obj");
             CprimeProc l;
             if (cprime_spawn_silent(lcmd, &l, 5000)) link_exit = l.exit;
+          } else if (classification == CPRIME_CENSUS_MULTI_SOURCE
+                     && source_count != 0 && !is_provider) {
+            static char link_cmd[4096];
+            cprime_copy(link_cmd, sizeof(link_cmd), "build/cprime.exe -I");
+            cprime_append(link_cmd, sizeof(link_cmd), dir);
+            cprime_append(link_cmd, sizeof(link_cmd), " -o build/explore.tmp.exe");
+            int all_sources_compiled = 1;
+            for (u32 s = 0; s < source_count; s++) {
+              char o[512];
+              char source[512];
+              char cc[2048];
+              cprime_copy(o, sizeof(o), "build/explore.");
+              char ord[12];
+              u64 oi = 0, v = k * 64u + s + 1u;
+              if (!v) ord[oi++] = '0';
+              while (v) { ord[oi++] = (char)('0' + v % 10); v /= 10; }
+              while (oi) o[cprime_len(o)] = ord[--oi];
+              cprime_append(o, sizeof(o), ".obj");
+              cprime_copy(source, sizeof(source), dir);
+              cprime_append(source, sizeof(source), sources[s]);
+              cprime_copy(cc, sizeof(cc), "build/cprime.exe -c -I");
+              cprime_append(cc, sizeof(cc), dir);
+              cprime_append(cc, sizeof(cc), " -o ");
+              cprime_append(cc, sizeof(cc), o);
+              cprime_append(cc, sizeof(cc), " ");
+              cprime_append(cc, sizeof(cc), source);
+              CprimeProc sc;
+              if (!cprime_spawn_silent(cc, &sc, 5000) || sc.exit != 0) all_sources_compiled = 0;
+              cprime_append(link_cmd, sizeof(link_cmd), " ");
+              cprime_append(link_cmd, sizeof(link_cmd), o);
+            }
+            if (all_sources_compiled) {
+              CprimeProc l;
+              if (cprime_spawn_silent(link_cmd, &l, 5000)) {
+                link_exit = l.exit;
+              }
+            }
           }
-          if (skip) {
+          if (is_provider) {
+            entryless++;
+            if (nexcluded < sizeof(excluded) / sizeof(excluded[0])) {
+              cprime_copy(excluded[nexcluded], sizeof(excluded[0]), cases[k].path);
+              nexcluded++;
+            }
+          } else if (classification == CPRIME_CENSUS_MULTI_SOURCE) {
+            if (link_exit == 0) linked++;
+          } else if (skip) {
             entryless++;
             if (nexcluded < sizeof(excluded) / sizeof(excluded[0])) {
               cprime_copy(excluded[nexcluded], sizeof(excluded[0]), cases[k].path);
@@ -1889,6 +2037,7 @@ static int gate_explore(void) {
           } else if (link_exit == 0) {
             linked++;
           }
+          if (skip && classification != CPRIME_CENSUS_MULTI_SOURCE) link_exit = 124;
           // The per-file row: compile exit, link exit, path.
           if (rows.n + 1600 < rows.cap) {
             char dig[24];
@@ -1907,6 +2056,18 @@ static int gate_explore(void) {
             for (u64 z = 0; cases[k].path[z] && rows.n + 2 < rows.cap; z++) {
               rows.p[rows.n++] = (u8)cases[k].path[z];
             }
+            rows.p[rows.n++] = '\t';
+            cstr cls = "c17-linkable";
+            if (classification == CPRIME_CENSUS_COMPILE_ONLY) {
+              cls = "compile-only";
+            } else if (classification == CPRIME_CENSUS_PLATFORM_ONLY) {
+              cls = "platform-compile-only";
+            } else if (classification == CPRIME_CENSUS_MULTI_SOURCE) {
+              cls = "multi-source";
+            } else if (classification == CPRIME_CENSUS_CXX20) {
+              cls = "cxx20-coroutine";
+            }
+            for (u64 z = 0; cls[z] && rows.n + 2 < rows.cap; z++) rows.p[rows.n++] = (u8)cls[z];
             rows.p[rows.n++] = '\n';
           }
         }
@@ -1928,6 +2089,15 @@ static int gate_explore(void) {
     text_u64(&t, (u32)CPRIME_LINK_FLOOR);
     text_str(&t, ", entry-less files excluded by name: ");
     text_u64(&t, entryless);
+    text_line(&t, "");
+    text_str(&t, "classification: compile-only ");
+    text_u64(&t, c17_compile_only);
+    text_str(&t, ", platform-compile-only ");
+    text_u64(&t, c17_platform_only);
+    text_str(&t, ", multi-source ");
+    text_u64(&t, c17_multi_source);
+    text_str(&t, ", cxx20-coroutine ");
+    text_u64(&t, c17_coroutines);
     text_line(&t, "");
     for (u32 k = 0; k < nexcluded; k++) {
       text_str(&t, "  excluded: ");

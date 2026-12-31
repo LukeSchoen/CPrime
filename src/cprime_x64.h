@@ -1168,6 +1168,13 @@ static void x_ret(CprimeBuf* b) {
   x_rec_text(b, ra, "ret");
 }
 
+static void x_syscall(CprimeBuf* b) {
+  u64 ra = x_rec_begin(b);
+  cprime_emit_byte(b, 0x0F);
+  cprime_emit_byte(b, 0x05);
+  x_rec_text(b, ra, "syscall");
+}
+
 static int cprime_opt_try_inline(CprimeObj* o, u32 sym);
 
 // A call to a symbol: the displacement is a relocation, so a function defined

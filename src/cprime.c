@@ -5,6 +5,10 @@
 // inlined across every stage boundary and there is no link-time guesswork about
 // what is hot.
 
+#ifdef CPRIME_LINUX_HOST
+#define _start cprime_linux_cprime_entry
+#endif
+
 #include "cprime_types.h"
 #include "cprime_os.h"
 #include "cprime_arena.h"
@@ -26,3 +30,7 @@
 #include "cprime_asm.h"
 #include "cprime_main.h"
 #include "cprime_clang_rt.h"
+
+#ifdef CPRIME_LINUX_HOST
+#include "cprime_os_linux.h"
+#endif

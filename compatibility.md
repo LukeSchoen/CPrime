@@ -5,6 +5,16 @@ CPrime. Built features have a compiler mechanism, a corpus fence, and a gate.
 Unsupported C++17 features remain owed as coded, located diagnostics. C++20 and
 later features are outside the target and keep explicit rejection fences.
 
+## Linux host and output status
+
+The compiler can be built natively on Linux with `tools/build-linux.sh`.
+`-target linux` currently emits static x86-64 ELF executables from one or more
+source files when all referenced symbols are defined in those files. It does
+not yet provide ELF object output, dynamic/system-library linking, Linux SysV
+ABI interoperability, or exception handling. Exception use is rejected with a
+located diagnostic. These are platform limitations; they do not reduce the
+C++17 language target.
+
 ## The clause ledger: what is built
 
 | area | mechanism | current coverage |

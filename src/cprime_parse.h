@@ -666,6 +666,7 @@ struct CprimeP {
   CprimeObj*    obj;
   Pp*       pp;
   u32       at;
+  int       target_linux;
   // Fold expressions (`(xs + ...)`) are the one thing that makes a
   // parenthesized expression worth scanning, and they are rare.  `cprime_try_fold`
   // is asked about every cast-like `(` and used to scan forward to the matching
@@ -847,6 +848,8 @@ struct CprimeP {
   u32        eh_zero_sym;   // the zeroed object a null exception_ptr points at
   int        eh_init;
   int        eh_needs;      // the unwinder must be emitted
+  u32        linux_eh_line, linux_eh_col;
+  cstr       linux_eh_file;
   int        n_try;         // lexically open `try` blocks in this function
   int        gen_may_throw; // this try body contains a potentially throwing op
   int        pending_inline_ns;  // `inline namespace` seen, its symbol not yet made
@@ -16842,6 +16845,12 @@ static u32 eh_new_symbol(CprimeP* p, cstr prefix) {
 }
 
 static void eh_globals(CprimeP* p) {
+  if (p->target_linux && !p->linux_eh_line && p->pp && p->at < p->pp->out.n) {
+    const CprimeTok* t = &p->pp->out.v[p->at];
+    p->linux_eh_line = t->line;
+    p->linux_eh_col = t->col ? t->col : 1;
+    p->linux_eh_file = t->file < p->pp->nfiles ? p->pp->files[t->file].name : 0;
+  }
   if (p->eh_init) return;
   p->eh_init = 1;
   p->eh_top_sym = eh_new_symbol(p, "\x01ehtop");
@@ -33791,20 +33800,22 @@ static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, i
   // initialization: a member constructor that throws during its base/member
   // walk otherwise unwinds past this frame and leaves the caller with a stack
   // record for a function that never pushed one.
-  x_eh_entry_begin(&fs, b);
-  {
-    eh_globals(p);
-    CprimeSym* yf = cprime_local_new(p, "..eh",
-                             cprime_ty_array(p->c, &p->c->t_ullong, CPRIME_EH_FRAME_WORDS));
-    CprimeSym* yc = cprime_local_new(p, "..ehn", &p->c->t_llong);
-    fs.eh_slot = (u32)yf->offset;
-    fs.eh_n_off = (u32)yc->offset;
-    fs.eh_pad_sym = eh_new_pad(p);
-    x_mov_ri32(b, X_AX, 0);
-    x_mov_mr(b, X_LOC, (i32)(-(i64)yc->offset), X_AX);
-    eh_push(p, fs.eh_slot, fs.eh_pad_sym);
+  if (!p->target_linux) {
+    x_eh_entry_begin(&fs, b);
+    {
+      eh_globals(p);
+      CprimeSym* yf = cprime_local_new(p, "..eh",
+                               cprime_ty_array(p->c, &p->c->t_ullong, CPRIME_EH_FRAME_WORDS));
+      CprimeSym* yc = cprime_local_new(p, "..ehn", &p->c->t_llong);
+      fs.eh_slot = (u32)yf->offset;
+      fs.eh_n_off = (u32)yc->offset;
+      fs.eh_pad_sym = eh_new_pad(p);
+      x_mov_ri32(b, X_AX, 0);
+      x_mov_mr(b, X_LOC, (i32)(-(i64)yc->offset), X_AX);
+      eh_push(p, fs.eh_slot, fs.eh_pad_sym);
+    }
+    x_eh_entry_end(&fs, b);
   }
-  x_eh_entry_end(&fs, b);
   // A function-try-block opens after the ctor-initializer (or directly after a
   // function declarator).  Its body is the ordinary `{...}` at the cursor, but
   // the frame must be installed before construction so a throwing base or
@@ -33953,7 +33964,7 @@ static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, i
     }
     p->ntemps = 0;
     eh_set_count(p);
-    eh_pop(p, fs.eh_slot);
+    if (fs.eh_slot) eh_pop(p, fs.eh_slot);
     if (ret->kind != CPRIME_TY_VOID && !sret) x_xor_rr32(b, X_AX, X_AX);
     if (sret) x_mov_rm(b, X_AX, X_LOC, (i32)(-(i64)fn->bit_off));
     x_epilogue(b, p->fn ? p->fn->saved_rbx : 0);
@@ -33967,16 +33978,19 @@ static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, i
   p->park_n = 0;
   x_park.n = 0;
   u64 pad_start = b->n;
-  eh_bind_pad(p, fs.eh_pad_sym);
-  eh_run_sub_cleanups(p);
-  eh_run_cleanups(p, 0, fs.max_cleanups);
-  // A function's exception specification is a boundary on *unwinding*, not
-  // only at its own throw sites.  An exception raised by a called function and
-  // passing through this frame must terminate here rather than be caught by an
-  // outer handler.
-  if (function_nothrow) x_call_sym(p->obj, cprime_sym_index(p, "std$terminate"));
-  x_call_sym(p->obj, cprime_sym_index(p, "_cprime_eh_unwind"));
   u64 pad_end = b->n;
+  if (!p->target_linux) {
+    eh_bind_pad(p, fs.eh_pad_sym);
+    eh_run_sub_cleanups(p);
+    eh_run_cleanups(p, 0, fs.max_cleanups);
+    // A function's exception specification is a boundary on *unwinding*, not
+    // only at its own throw sites.  An exception raised by a called function and
+    // passing through this frame must terminate here rather than be caught by an
+    // outer handler.
+    if (function_nothrow) x_call_sym(p->obj, cprime_sym_index(p, "std$terminate"));
+    x_call_sym(p->obj, cprime_sym_index(p, "_cprime_eh_unwind"));
+    pad_end = b->n;
+  }
   int compacted = 0;
   if (!function_needs_eh && !cprime_rec_on && fs.neh_pop_guards < 120) {
     CprimeOptCut cuts[128];
@@ -41191,7 +41205,35 @@ static void cprime_emit_runtime(CprimeP* p) {
     s->offset = b->n;
     s->defined = 1;
     s->is_func = 1;
-    if (p->user_delete) {
+    u64 start = b->n;
+    if (p->target_linux) {
+      CprimeFnState fs;
+      x_fn_init(&fs, b->n, p->c->arena);
+      u32 l_success = x_label(&fs), l_return = x_label(&fs);
+      x_push(b, X_SI);
+      x_push(b, X_DI);
+      x_mov_rr(b, X_SI, X_CX);
+      x_add_ri(b, X_SI, 16);
+      x_xor_rr32(b, X_DI, X_DI);
+      x_mov_ri32(b, X_DX, 3);
+      x_mov_ri32(b, X_10, 0x22);
+      x_mov_ri(b, X_8, ~(u64)0);
+      x_xor_rr32(b, X_9, X_9);
+      x_mov_ri32(b, X_AX, 9);
+      x_syscall(b);
+      x_test_rr(b, X_AX, X_AX);
+      x_jcc_label(o, &fs, XC_NS, l_success);
+      x_xor_rr32(b, X_AX, X_AX);
+      x_jmp_label(o, &fs, l_return);
+      x_bind(o, &fs, l_success);
+      x_mov_mr(b, X_AX, 0, X_SI);
+      x_add_ri(b, X_AX, 16);
+      x_bind(o, &fs, l_return);
+      x_pop(b, X_DI);
+      x_pop(b, X_SI);
+      x_ret(b);
+      x_finish_jumps(o, &fs);
+    } else if (p->user_delete) {
       x_mov_ri32(b, X_DX, 1);                // calloc count, element size
     } else {
       x_mov_rr(b, X_DX, X_CX);               // VirtualAlloc size
@@ -41199,10 +41241,13 @@ static void cprime_emit_runtime(CprimeP* p) {
       x_mov_ri32(b, X_8, 0x3000);
       x_mov_ri32(b, X_9, 4);
     }
-    x_sub_ri(b, X_SP, 40);
-    x_call_sym(o, cprime_sym_index(p, p->user_delete ? "calloc" : "VirtualAlloc"));
-    x_add_ri(b, X_SP, 40);
-    x_ret(b);
+    if (!p->target_linux) {
+      x_sub_ri(b, X_SP, 40);
+      x_call_sym(o, cprime_sym_index(p, p->user_delete ? "calloc" : "VirtualAlloc"));
+      x_add_ri(b, X_SP, 40);
+      x_ret(b);
+    }
+    s->size = (u32)(b->n - start);
     }
   }
 
@@ -41214,14 +41259,36 @@ static void cprime_emit_runtime(CprimeP* p) {
     s->offset = b->n;
     s->defined = 1;
     s->is_func = 1;
-    if (!p->user_delete) {
-      x_xor_rr32(b, X_DX, X_DX);
-      x_mov_ri32(b, X_8, 0x8000);
+    u64 start = b->n;
+    if (p->target_linux) {
+      CprimeFnState fs;
+      x_fn_init(&fs, b->n, p->c->arena);
+      u32 l_done = x_label(&fs);
+      x_push(b, X_SI);
+      x_push(b, X_DI);
+      x_test_rr(b, X_CX, X_CX);
+      x_jcc_label(o, &fs, XC_E, l_done);
+      x_mov_rr(b, X_DI, X_CX);
+      x_sub_ri(b, X_DI, 16);
+      x_mov_rm(b, X_SI, X_DI, 0);
+      x_mov_ri32(b, X_AX, 11);
+      x_syscall(b);
+      x_bind(o, &fs, l_done);
+      x_pop(b, X_DI);
+      x_pop(b, X_SI);
+      x_ret(b);
+      x_finish_jumps(o, &fs);
+    } else {
+      if (!p->user_delete) {
+        x_xor_rr32(b, X_DX, X_DX);
+        x_mov_ri32(b, X_8, 0x8000);
+      }
+      x_sub_ri(b, X_SP, 40);
+      x_call_sym(o, cprime_sym_index(p, p->user_delete ? "free" : "VirtualFree"));
+      x_add_ri(b, X_SP, 40);
+      x_ret(b);
     }
-    x_sub_ri(b, X_SP, 40);
-    x_call_sym(o, cprime_sym_index(p, p->user_delete ? "free" : "VirtualFree"));
-    x_add_ri(b, X_SP, 40);
-    x_ret(b);
+    s->size = (u32)(b->n - start);
     }
   }
 }
