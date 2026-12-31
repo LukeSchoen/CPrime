@@ -13,6 +13,7 @@ extern "C" {
 
 HINSTANCE ShellExecuteA(HWND hwnd, LPCSTR operation, LPCSTR file,
                         LPCSTR parameters, LPCSTR directory, int show);
+LPWSTR *CommandLineToArgvW(LPCWSTR command_line, int *argument_count);
 
 #ifdef __cplusplus
 }

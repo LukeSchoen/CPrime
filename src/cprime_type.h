@@ -54,7 +54,11 @@ enum {
   CPRIME_TF_DEPENDENT = 256,
   // An empty, non-generic lambda closure: its call operator has no object state
   // and may convert to a matching pointer to function ([expr.prim.lambda]/6).
-  CPRIME_TF_LAMBDA_FPTR = 512
+  CPRIME_TF_LAMBDA_FPTR = 512,
+  // A completed template instance whose layout saw a member type that was
+  // still incomplete.  Once that type is defined, the existing members are
+  // re-laid out in place without replaying the template body.
+  CPRIME_TF_LAYOUT_WAIT = 1024
 };
 
 struct CprimeType;

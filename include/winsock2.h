@@ -38,6 +38,9 @@ typedef struct WSADATA {
 #define AF_UNSPEC 0
 #define AF_INET 2
 #define AF_INET6 23
+#define INADDR_LOOPBACK 0x7f000001UL
+#define INADDR_ANY 0x00000000UL
+#define INADDR_NONE 0xffffffffUL
 #endif
 
 #ifndef SOCK_STREAM

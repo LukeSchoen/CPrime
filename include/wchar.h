@@ -9,6 +9,8 @@ using std::wcscmp;
 using std::wcsncmp;
 using std::wcscpy;
 using std::wcsncpy;
+using std::_wcsdup;
+using std::wcstok_s;
 using std::wcscat;
 using std::wcschr;
 using std::wcsrchr;

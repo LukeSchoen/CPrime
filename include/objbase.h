@@ -2,6 +2,7 @@
 #define _CPC_OBJBASE_H
 #include <combaseapi.h>
 #include <unknwn.h>
+#include <objidl.h>
 #ifndef _OLECHAR_DEFINED
 #define _OLECHAR_DEFINED
 typedef WCHAR OLECHAR;

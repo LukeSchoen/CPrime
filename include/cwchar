@@ -17,6 +17,8 @@ extern "C" int   wcscmp(const wchar_t*, const wchar_t*);
 extern "C" int   wcsncmp(const wchar_t*, const wchar_t*, unsigned long long);
 extern "C" wchar_t* wcscpy(wchar_t*, const wchar_t*);
 extern "C" wchar_t* wcsncpy(wchar_t*, const wchar_t*, unsigned long long);
+extern "C" wchar_t* _wcsdup(const wchar_t*);
+extern "C" wchar_t* wcstok_s(wchar_t*, const wchar_t*, wchar_t**);
 extern "C" wchar_t* wcscat(wchar_t*, const wchar_t*);
 extern "C" wchar_t* wcschr(const wchar_t*, wchar_t);
 extern "C" wchar_t* wcsrchr(const wchar_t*, wchar_t);

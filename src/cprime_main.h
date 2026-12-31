@@ -609,31 +609,35 @@ static void cprime_print_stats(const CprimeUnit* u, const CprimeArena* ar) {
 // reads the *offset* of the instruction pointer, so the map is offsets, not
 // addresses: the module's load address is ASLR's business, and the profile run
 // asks the binary for one anchor address to subtract.
-static void cprime_write_function_map(CprimeP* p, cstr path) {
-  static char buf[1 << 16];
-  u64 n = 0;
-  cstr head = "# cprime function map: name offset size\n";
-  for (u32 i = 0; head[i] && n + 1 < sizeof(buf); i++) buf[n++] = head[i];
-  for (u32 i = 0; i < p->obj->nsyms && n + 128 < sizeof(buf); i++) {
-    CprimeOutSym* s = p->obj->syms[i];
-    if (!s || !s->defined || !s->is_func || s->section != CPRIME_SEC_TEXT) continue;
-    if (!s->name || !s->name[0] || !s->size) continue;
-    for (u32 q = 0; s->name[q] && n + 64 < sizeof(buf); q++) buf[n++] = s->name[q];
-    buf[n++] = ' ';
-    char dig[24];
-    u32 d = 0;
-    u64 v = s->offset;
-    if (!v) dig[d++] = '0';
-    while (v) { dig[d++] = (char)('0' + v % 10); v /= 10; }
-    while (d) buf[n++] = dig[--d];
-    buf[n++] = ' ';
-    d = 0;
-    v = s->size;
-    while (v) { dig[d++] = (char)('0' + v % 10); v /= 10; }
-    while (d) buf[n++] = dig[--d];
-    buf[n++] = '\n';
+static void cprime_write_obj_function_map(CprimeObj* obj, cstr path) {
+  handle h = (handle)CPRIME_INVALID_HANDLE;
+  for (u32 attempt = 0; attempt < 50; attempt++) {
+    h = CreateFileA(path, CPRIME_ACCESS_WRITE, 0, 0, CPRIME_CREATE_ALWAYS,
+                    CPRIME_ATTR_NORMAL, 0);
+    if ((u64)h != CPRIME_INVALID_HANDLE) break;
+    u32 e = GetLastError();
+    if (e != CPRIME_ERROR_SHARING_VIOLATION && e != CPRIME_ERROR_ACCESS_DENIED) return;
+    u64 until = GetTickCount64() + 2;
+    while (GetTickCount64() < until) { }
   }
-  cprime_write_file(path, buf, n);
+  if ((u64)h == CPRIME_INVALID_HANDLE) return;
+  cprime_ws(h, "# cprime function map: name offset size\n");
+  for (u32 i = 0; i < obj->nsyms; i++) {
+    CprimeOutSym* s = obj->syms[i];
+    if (!s || !s->defined || !s->is_func || s->section != CPRIME_SEC_TEXT) continue;
+    if (!s->name || !s->name[0]) continue;
+    cprime_ws(h, s->name);
+    cprime_write(h, " ", 1);
+    cprime_write_u64(h, s->offset);
+    cprime_write(h, " ", 1);
+    cprime_write_u64(h, s->size);
+    cprime_write(h, "\n", 1);
+  }
+  CloseHandle(h);
+}
+
+static void cprime_write_function_map(CprimeP* p, cstr path) {
+  cprime_write_obj_function_map(p->obj, path);
 }
 
 static void cprime_dep_path(CprimeBuf* b, cstr path) {
@@ -929,6 +933,7 @@ static u32 cprime_run_link_inputs(CprimeArgs* a, handle out, handle err, CprimeA
       cprime_diag(err, "CPRIME0031", path, 0, 0, lerr ? lerr : "cannot link the image");
       return CPRIME_E_INTERNAL;
     }
+    if (a->map_path) cprime_write_obj_function_map(obj, a->map_path);
   }
   cprime_write_link_dep(path, a, resolved, nresolved);
   cprime_ws(out, "cprime: wrote ");
@@ -1465,6 +1470,7 @@ static u32 cprime_build_combined(CprimeArgs* a, CprimeArena* arena,
       cprime_diag(err, "CPRIME0031", path, 0, 0, lerr ? lerr : "cannot link the image");
       return CPRIME_E_INTERNAL;
     }
+    if (a->map_path) cprime_write_obj_function_map(all, a->map_path);
   }
   cprime_write_link_dep(path, a, resolved, nresolved);
   if (!a->run) {
@@ -1709,9 +1715,10 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     // requirement that the unit have one.  The check below is the image's.
     if (wants_artifact && !a->compile_only && !cprime_wants_asm(a) && !p->failed
         && !cprime_scope_find_in(&p->file_scope, "main")
+        && !cprime_scope_find_in(&p->file_scope, "wmain")
         && !cprime_scope_find_in(&p->file_scope, "_start")) {
       cprime_diag(err, "CPRIME0033", a->input, 0, 0,
-              "no entry point: define main or _start");
+              "no entry point: define main, wmain, or _start");
       return CPRIME_E_PHASE;
     }
     if (wants_artifact && !p->failed) cprime_emit_runtime(p);

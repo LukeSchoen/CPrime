@@ -402,6 +402,26 @@ static int cprime_link_emit_crt_compat(CprimeObj* o) {
     }
   }
 
+  // wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t count):
+  // Windows wchar_t is two bytes, while msvcrt exports the byte-oriented
+  // memcpy entry point.  Preserve the returned destination across that call.
+  {
+    CprimeOutSym* s = cprime_link_compat_begin(o, "wmemcpy");
+    if (s) {
+      CprimeOutSym* mc = cprime_link_crt_import(
+        o, "__cprime_msvcrt_memcpy", "msvcrt", "memcpy");
+      if (!mc) return 0;
+      x_sub_ri(b, X_SP, 0x28);
+      x_mov_mr(b, X_SP, 0x20, X_CX);
+      x_add_rr(b, X_8, X_8);
+      cprime_link_emit_call(o, mc);
+      x_mov_rm(b, X_AX, X_SP, 0x20);
+      x_add_ri(b, X_SP, 0x28);
+      x_ret(b);
+      s->size = (u32)(b->n - s->offset);
+    }
+  }
+
   // __m128d __vdecl_sin2(__m128d): MSVC's auto-vectorizer emits this helper
   // for a loop of two `sin(double)` calls.  The DLL CRT has only the scalar
   // entry point, so apply it to each lane and pack the pair back for the
@@ -868,6 +888,8 @@ static int cprime_obj_write_exe(CprimeLink* k, cstr path, cstr* libs, u32 nlibs,
   cprime_link_add_dll(k, "kernel32");
   cprime_link_add_dll(k, "msvcrt");
   cprime_link_add_dll(k, "ucrtbase");
+  if (cprime_obj_sym_find(o, "CommandLineToArgvW"))
+    cprime_link_add_dll(k, "shell32");
 
   CprimeOutSym* entry = cprime_obj_sym(o, entry_name);
   if (!entry) { *err_out = "no entry point"; return 0; }

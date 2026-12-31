@@ -11,3 +11,8 @@ Pair operator+(Pair left, Pair right) {
 int choose(double value) {
   return value > 0.0 ? 7 : -1;
 }
+
+int separate_lambda_def(int value) {
+  auto add = [value](int input) { return input + value; };
+  return add(10);
+}

@@ -839,6 +839,19 @@ static void x_fn_init(CprimeFnState* f, u64 start, CprimeArena* a) {
     cprime_rec_label(cprime_rec_active->obj, start, ".LPM", f->rec_id, 0);
 }
 
+// A speculative expression may emit branches and bind labels before its bytes
+// are discarded.  Put both tables back exactly as they were: a surviving jump
+// would patch a displacement into unrelated code, and a surviving label would
+// make the next bind reuse a stale position.
+static void x_branch_restore(CprimeFnState* f, u32 nlabels, u32 njumps) {
+  if (!f) return;
+  for (u32 i = nlabels; i < f->nlabels; i++) {
+    if (i < f->label_cap) f->label_def[i] = 0;
+  }
+  f->nlabels = nlabels;
+  f->njumps = njumps;
+}
+
 static u32 x_label(CprimeFnState* f) {
   if (!x_label_room(f, f->nlabels + 1)) return 0;
   u32 id = f->nlabels++;
@@ -1624,6 +1637,24 @@ static void x_prologue(CprimeObj* o, CprimeFnState* f) {
     cprime_emit_byte(b, 0x53);                   // push rbx
     x_rec_r(b, ra, "pushq", 8, X_BX);
   }
+  // CPrime uses these Windows x64 nonvolatile registers as expression
+  // scratch.  Preserve every one the code generator can touch; a caller may
+  // keep a live address there across the call.
+  ra = b->n;
+  cprime_emit_byte(b, 0x56);                     // push rsi
+  x_rec_r(b, ra, "pushq", 8, X_SI);
+  ra = b->n;
+  cprime_emit_byte(b, 0x57);                     // push rdi
+  x_rec_r(b, ra, "pushq", 8, X_DI);
+  ra = b->n;
+  cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x54);   // push r12
+  x_rec_r(b, ra, "pushq", 8, X_12);
+  ra = b->n;
+  cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x55);   // push r13
+  x_rec_r(b, ra, "pushq", 8, X_13);
+  ra = b->n;
+  cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x56);   // push r14
+  x_rec_r(b, ra, "pushq", 8, X_14);
   // R15 holds the locals' base and is callee-saved.  RBX (when used for `this`)
   // and R15 are saved before RBP so the RBP-relative caller area stays a fixed
   // frame shape; x_finish_fn picks the reserve that restores call alignment.
@@ -1693,6 +1724,21 @@ static void x_epilogue(CprimeBuf* b, int pop_rbx) {
   ra = b->n;
   cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x5F);   // pop r15
   x_rec_r(b, ra, "popq", 8, X_15);
+  ra = b->n;
+  cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x5E);   // pop r14
+  x_rec_r(b, ra, "popq", 8, X_14);
+  ra = b->n;
+  cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x5D);   // pop r13
+  x_rec_r(b, ra, "popq", 8, X_13);
+  ra = b->n;
+  cprime_emit_byte(b, 0x41); cprime_emit_byte(b, 0x5C);   // pop r12
+  x_rec_r(b, ra, "popq", 8, X_12);
+  ra = b->n;
+  cprime_emit_byte(b, 0x5F);                     // pop rdi
+  x_rec_r(b, ra, "popq", 8, X_DI);
+  ra = b->n;
+  cprime_emit_byte(b, 0x5E);                     // pop rsi
+  x_rec_r(b, ra, "popq", 8, X_SI);
   if (pop_rbx) {
     ra = b->n;
     cprime_emit_byte(b, 0x5B);                   // pop rbx
@@ -1770,6 +1816,15 @@ static void x_probe_walk(CprimeBuf* b, u64 back, u64 rec_id) {
     cprime_rec_abs_label(cprime_rec_active->obj, walk, ".LPM", rec_id,
                      CPRIME_REC_SYN_PROBE_WALK);
   }
+  // The walk stops as soon as the next page-sized step would cross the frame
+  // bottom.  Touch the actual bottom page too: depending on RBP's page offset,
+  // that last page can be the one below the final stride probe, and leaving it
+  // uncommitted crashed a large CPrime-built helper after a call touched the
+  // guard page.
+  ra = b->n;
+  cprime_emit_byte(b, 0x80); cprime_emit_byte(b, 0x3C);
+  cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x00);
+  x_rec_mi(b, ra, "cmp", 1, X_SP, 0, 0);
   u64 done = b->n;
   ra = b->n;
   cprime_emit_byte(b, 0xE9);                            // jmp back
@@ -1834,10 +1889,9 @@ static void x_finish_fn(CprimeObj* o, CprimeFnState* f) {
               + f->opt_frame_bytes;
   frame = (frame + 15) & ~15u;
   if (frame < 32) frame = 32;
-  // With an even number of saved-register pushes before RBP the reservation
-  // needs eight extra bytes; with RBX saved the three pushes already leave the
-  // body aligned when the aligned frame is subtracted.
-  u32 reserve = frame + (f->saved_rbx ? 0 : 8);
+  // Seven saved registers plus RBP leave RSP eight-byte aligned at body entry
+  // without RBX; saving RBX makes the count even and needs an eight-byte pad.
+  u32 reserve = frame + (f->saved_rbx ? 8 : 0);
   cprime_patch_u32(b, f->frame_at, reserve);
   if (f->r15_at) cprime_patch_u32(b, f->r15_at, (u32)(i32)(-(i64)bank));
   if (cprime_rec_on && cprime_rec_active->obj) {

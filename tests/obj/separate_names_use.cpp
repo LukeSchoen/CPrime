@@ -20,6 +20,13 @@ int choose(int value) {
 
 int choose(double value);
 
+int separate_lambda_def(int value);
+
+int separate_lambda_use(int value) {
+  auto subtract = [value](int input) { return input - value; };
+  return subtract(10) + separate_lambda_def(value);
+}
+
 // The same translation-unit-order trap for an ordinary overloaded function.
 // This call is reachable and must bind the definition in separate_names_def.
 int separate_user_value() {

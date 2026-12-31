@@ -48,6 +48,9 @@ typedef void* HWND;
 typedef void* HDC;
 typedef void* HGDIOBJ;
 typedef void* HKEY;
+typedef unsigned long REGSAM;
+typedef HKEY* PHKEY;
+typedef void* HLOCAL;
 typedef void* FARPROC;
 typedef void* LPPROC_THREAD_ATTRIBUTE_LIST;
 typedef char* LPSTR;
@@ -149,6 +152,10 @@ typedef unsigned long (*LPTHREAD_START_ROUTINE)(void*);
 #define CREATE_NEW_CONSOLE 0x00000010UL
 #define CREATE_NEW_PROCESS_GROUP 0x00000200UL
 #define CREATE_NO_WINDOW 0x08000000UL
+#define CREATE_SUSPENDED 0x00000004UL
+#define DETACHED_PROCESS 0x00000008UL
+#define CREATE_NEW_CONSOLE 0x00000010UL
+#define CREATE_UNICODE_ENVIRONMENT 0x00000400UL
 #define MOVEFILE_REPLACE_EXISTING 0x00000001UL
 #define MOVEFILE_WRITE_THROUGH 0x00000008UL
 #define EXTENDED_STARTUPINFO_PRESENT 0x00080000UL
@@ -180,6 +187,8 @@ typedef unsigned long (*LPTHREAD_START_ROUTINE)(void*);
 #define HANDLE_FLAG_INHERIT 0x00000001UL
 #define CP_ACP 0
 #define CP_UTF8 65001
+#define MB_ERR_INVALID_CHARS 0x00000008
+#define WC_ERR_INVALID_CHARS 0x00000080
 
 #ifndef _FILETIME_
 #define _FILETIME_
@@ -395,6 +404,8 @@ extern "C" HANDLE CreateEventA(void*, BOOL, BOOL, const char*);
 extern "C" BOOL SetEvent(HANDLE);
 extern "C" BOOL GetExitCodeThread(HANDLE, DWORD*);
 extern "C" int CloseHandle(HANDLE);
+extern "C" LPWSTR WINAPI GetCommandLineW(void);
+extern "C" PVOID WINAPI LocalFree(HLOCAL memory);
 extern "C" void Sleep(DWORD);
 extern "C" DWORD GetLastError(void);
 extern "C" void ExitProcess(UINT);
@@ -463,10 +474,23 @@ extern "C" void WINAPI DeleteProcThreadAttributeList(
     LPPROC_THREAD_ATTRIBUTE_LIST attribute_list);
 extern "C" HANDLE WINAPI CreateJobObjectA(LPSECURITY_ATTRIBUTES attributes,
                                            LPCSTR name);
+extern "C" HANDLE WINAPI CreateJobObjectW(LPSECURITY_ATTRIBUTES attributes,
+                                           LPCWSTR name);
 extern "C" BOOL WINAPI SetInformationJobObject(HANDLE job, int info_class,
                                                 LPVOID info, DWORD length);
 extern "C" BOOL WINAPI AssignProcessToJobObject(HANDLE job, HANDLE process);
 extern "C" HRESULT WINAPI CoCreateGuid(GUID *guid);
+extern "C" LONG WINAPI RegOpenKeyExW(HKEY key, LPCWSTR subkey, DWORD options,
+                                     REGSAM access, PHKEY result);
+extern "C" LONG WINAPI RegQueryValueExW(HKEY key, LPCWSTR value_name,
+                                        DWORD *reserved, DWORD *value_type,
+                                        BYTE *data, DWORD *data_size);
+extern "C" LONG WINAPI RegCloseKey(HKEY key);
+#define HKEY_LOCAL_MACHINE ((HKEY)(LONG_PTR)(LONG)0x80000002)
+#define HKEY_CURRENT_USER ((HKEY)(LONG_PTR)(LONG)0x80000001)
+#define KEY_READ 0x20019UL
+#define KEY_WRITE 0x20006UL
+#define ERROR_SUCCESS 0L
 extern "C" BOOL GetExitCodeProcess(HANDLE process, DWORD *exit_code);
 extern "C" BOOL TerminateProcess(HANDLE process, UINT exit_code);
 extern "C" HANDLE GetCurrentProcess(void);
@@ -482,6 +506,7 @@ extern "C" BOOL DeleteFileA(const char*);
 extern "C" BOOL CreateDirectoryA(const char*, void*);
 extern "C" BOOL RemoveDirectoryA(const char*);
 extern "C" DWORD GetFullPathNameA(const char*, DWORD, char*, char**);
+extern "C" DWORD WINAPI GetFullPathNameW(LPCWSTR, DWORD, LPWSTR, LPWSTR*);
 extern "C" DWORD GetModuleFileNameA(HMODULE, char*, DWORD);
 extern "C" DWORD GetModuleFileNameW(HMODULE, wchar_t*, DWORD);
 extern "C" DWORD GetEnvironmentVariableA(const char*, char*, DWORD);
@@ -554,6 +579,20 @@ typedef unsigned long long WPARAM;
 typedef long long LPARAM;
 typedef long long LRESULT;
 typedef long long LONG_PTR;
+#define STD_INPUT_HANDLE ((DWORD)-10)
+#define STD_OUTPUT_HANDLE ((DWORD)-11)
+#define STD_ERROR_HANDLE ((DWORD)-12)
+extern "C" HANDLE WINAPI GetStdHandle(DWORD which);
+
+#ifndef ZeroMemory
+#define ZeroMemory(destination, length) memset((destination), 0, (length))
+#define CopyMemory(destination, source, length) \
+  memcpy((destination), (source), (length))
+#define MoveMemory(destination, source, length) \
+  memmove((destination), (source), (length))
+#define FillMemory(destination, length, fill) \
+  memset((destination), (fill), (length))
+#endif
 typedef long long INT_PTR;
 typedef unsigned long long UINT_PTR;
 typedef unsigned long COLORREF;

@@ -1154,8 +1154,13 @@ static int cprime_link_make_startup(CprimeObj* o, cstr requested_entry, cstr* er
   if (entry && entry->defined) return 1;
   if (cprime_obj_sym_find(o, "_start")) return 1;
   CprimeOutSym* main_sym = cprime_obj_sym_find(o, "main");
+  int wide_main = 0;
   if (!main_sym || !main_sym->defined) {
-    *err_out = "no entry point: define main or _start";
+    main_sym = cprime_obj_sym_find(o, "wmain");
+    wide_main = main_sym ? 1 : 0;
+  }
+  if (!main_sym || !main_sym->defined) {
+    *err_out = "no entry point: define main, wmain, or _start";
     return 0;
   }
   CprimeBuf* b = &o->sec[CPRIME_SEC_TEXT];
@@ -1172,29 +1177,47 @@ static int cprime_link_make_startup(CprimeObj* o, cstr requested_entry, cstr* er
   cprime_emit_byte(b, 0x55);                                      // push rbp
   cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0xE5);
   cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xEC);
-  cprime_emit_byte(b, 0x40);                                      // sub rsp, 64
+  cprime_emit_byte(b, 0x60);                                      // sub rsp, 96
 
-  CprimeOutSym* cmdline = cprime_obj_sym(o, "GetCommandLineA");
-  cprime_link_call(o, cmdline);
-  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0x44);
-  cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x20);               // [rsp+32] = argv[0]
-  cprime_emit_byte(b, 0xC7); cprime_emit_byte(b, 0x44); cprime_emit_byte(b, 0x24);
-  cprime_emit_byte(b, 0x28); cprime_emit_byte(b, 0); cprime_emit_byte(b, 0);
-  cprime_emit_byte(b, 0); cprime_emit_byte(b, 0);                     // argv[1] = null
-  cprime_emit_byte(b, 0xB9); cprime_emit_byte(b, 1); cprime_emit_byte(b, 0);
-  cprime_emit_byte(b, 0); cprime_emit_byte(b, 0);                     // argc = 1
-  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x54);
-  cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x20);               // rdx = argv
+  if (wide_main) {
+    CprimeOutSym* cmdline = cprime_obj_sym(o, "GetCommandLineW");
+    cprime_link_call(o, cmdline);
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0xC1);
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x54);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x28);             // rdx = &argc at [rsp+40]
+    CprimeOutSym* argvw = cprime_obj_sym(o, "CommandLineToArgvW");
+    cprime_link_call(o, argvw);
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0x44);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x30);             // [rsp+48] = wargv
+  } else {
+    CprimeOutSym* getmainargs = cprime_obj_sym(o, "__getmainargs");
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x4C);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x28);             // rcx = &argc
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x54);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x30);             // rdx = &argv
+    cprime_emit_byte(b, 0x4C); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x44);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x38);             // r8 = &env
+    cprime_emit_byte(b, 0x45); cprime_emit_byte(b, 0x31); cprime_emit_byte(b, 0xC9);
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8D); cprime_emit_byte(b, 0x44);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x40);
+    cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0x44);
+    cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x20);
+    cprime_link_call(o, getmainargs);
+  }
 
   CprimeOutSym* init_all = cprime_obj_sym(o, "__cprime_init_all");
   cprime_link_call(o, init_all);
+  cprime_emit_byte(b, 0x8B); cprime_emit_byte(b, 0x4C); cprime_emit_byte(b, 0x24);
+  cprime_emit_byte(b, 0x28);                                         // ecx = argc
+  cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x8B); cprime_emit_byte(b, 0x54);
+  cprime_emit_byte(b, 0x24); cprime_emit_byte(b, 0x30);              // rdx = argv
   cprime_link_call(o, main_sym);
   cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0x44); cprime_emit_byte(b, 0x24);
-  cprime_emit_byte(b, 0x30);                                      // save main result
+  cprime_emit_byte(b, 0x48);                                      // save main result
   CprimeOutSym* fini_all = cprime_obj_sym(o, "__cprime_fini_all");
   cprime_link_call(o, fini_all);
   cprime_emit_byte(b, 0x8B); cprime_emit_byte(b, 0x44); cprime_emit_byte(b, 0x24);
-  cprime_emit_byte(b, 0x30);                                      // eax = main result
+  cprime_emit_byte(b, 0x48);                                      // eax = main result
   cprime_emit_byte(b, 0x89); cprime_emit_byte(b, 0xC1);               // ecx = eax
   cprime_link_call(o, cprime_obj_sym(o, "ExitProcess"));
   cprime_emit_byte(b, 0xCC);
