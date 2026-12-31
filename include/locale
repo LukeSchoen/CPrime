@@ -28,7 +28,9 @@ class locale {
   };
 
   locale();
-  explicit locale(long raw);
+  // CPrime's ios_base models its locale as a raw long handle, so the internal
+  // conversion back to locale is intentionally implicit for existing streams.
+  locale(long raw);
   locale(const locale& other);
   locale& operator=(const locale& other);
   template <class Facet>

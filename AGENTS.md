@@ -23,6 +23,10 @@ project history.
   located diagnostic; they are not removed from scope to improve a number.
 - Preserve behavior goldens, oracles, compatibility entries, corpus fences, and
   the zero-loss census baseline.
+- When a production C or C++ consumer finds a valid construct that CPrime
+  rejects or miscompiles, fix the missing language, library, linkage, or runtime
+  mechanism in CPrime. Do not alter, weaken, exclude, or shim the consumer to
+  evade a compiler gap; add a reduced compiler test that proves the fix.
 - Land one coherent mechanism at a time and prove it with the affected corpus
   or census work, not by inspection alone.
 - Run compiler and gate commands serially.

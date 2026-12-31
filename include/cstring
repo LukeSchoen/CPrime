@@ -28,7 +28,12 @@ CPRIME_C_EXTERN char* strcpy(char*, const char*);
 CPRIME_C_EXTERN char* strncpy(char*, const char*, unsigned long long);
 CPRIME_C_EXTERN char* strcat(char*, const char*);
 CPRIME_C_EXTERN const char* strchr(const char*, int);
+CPRIME_C_EXTERN char* strrchr(const char*, int);
 CPRIME_C_EXTERN const char* strstr(const char*, const char*);
+CPRIME_C_EXTERN unsigned long long strspn(const char*, const char*);
+CPRIME_C_EXTERN unsigned long long strcspn(const char*, const char*);
+CPRIME_C_EXTERN char* strtok_s(char*, const char*, char**);
+CPRIME_C_EXTERN char* strpbrk(const char*, const char*);
 CPRIME_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
 }
 #endif
@@ -47,7 +52,12 @@ CPRIME_C_EXTERN char* strcpy(char*, const char*);
 CPRIME_C_EXTERN char* strncpy(char*, const char*, unsigned long long);
 CPRIME_C_EXTERN char* strcat(char*, const char*);
 CPRIME_C_EXTERN const char* strchr(const char*, int);
+CPRIME_C_EXTERN char* strrchr(const char*, int);
 CPRIME_C_EXTERN const char* strstr(const char*, const char*);
+CPRIME_C_EXTERN unsigned long long strspn(const char*, const char*);
+CPRIME_C_EXTERN unsigned long long strcspn(const char*, const char*);
+CPRIME_C_EXTERN char* strtok_s(char*, const char*, char**);
+CPRIME_C_EXTERN char* strpbrk(const char*, const char*);
 CPRIME_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
 
 #undef CPRIME_C_EXTERN

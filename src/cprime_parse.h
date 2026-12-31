@@ -34,7 +34,7 @@ struct CprimeSym {
   i64         enum_val;
   u8          defined, is_static, is_extern, is_inline, is_const, is_mutable;
   u8          is_bitfield, is_member, is_virtual, is_pure, is_operator, used;
-  u8          is_ctor, is_dtor, is_ref;
+  u8          is_ctor, is_dtor, is_ref, is_explicit;
   // The class whose member this is (0 for a free function), and whether the
   // declaration was `= default`: a defaulted special member's exception
   // specification is *inferred* from the operations it performs, so the class
@@ -795,6 +795,7 @@ struct CprimeP {
   cstr       pend_callee;   // a called name the primary could not find yet: the
                             // call's argument-dependent lookup is its chance
   int        clink_depth;   // inside `extern "C" { ... }`: names keep C linkage
+  u8         c_mode;        // compiling a C translation unit (MSVC/K&R surface)
   int        probe_ret;     // replaying a body only to learn its return type
   // A `noexcept(e)` operand is parsed but not evaluated: while this is set, the
   // call and allocation paths record whether anything in `e` can throw, and the
@@ -2186,6 +2187,8 @@ static void gen_ctor_overloads_at(CprimeP* p, CprimeType* cls, CprimeSym** cands
 static int gen_temp_construct(CprimeP* p, CprimeType* ct, CprimeVal* v);
 static void gen_load_temp(CprimeP* p, u32 idx, int to_xmm, int reg);
 static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls, CprimeType* from, int a_null);
+static CprimeSym* cprime_find_explicit_conv_ctor(
+    CprimeP* p, CprimeType* cls, CprimeType* from, int a_null);
 static CprimeType* cprime_probe_return(CprimeP* p, CprimeSym* fn, CprimeType* ftype, int push_scope);
 static void cprime_resolve_instance_return(CprimeP* p, CprimeSym* fn);
 
@@ -2476,6 +2479,43 @@ static CprimeType* cprime_find_conversion(CprimeType* cls) {
 // `refer`), used by `gen_conv` for a class value bound to a reference parameter.
 static CprimeSym* cprime_find_conv_to_sym(CprimeType* cls, CprimeType* pt, CprimeType* refer);
 
+// The call operator of an empty, non-generic lambda closure when it converts to
+// `target` (a pointer to function).  The conversion is the C++ closure-to-
+// function-pointer rule; a closure with captures has no such conversion.
+static CprimeSym* cprime_lambda_fptr_op(CprimeType* cls, CprimeType* target) {
+  cls = cprime_strip_cv(cls);
+  target = cprime_strip_cv(target);
+  if (!cls || cls->kind != CPRIME_TY_RECORD
+      || !(cls->flags & CPRIME_TF_LAMBDA_FPTR))
+    return 0;
+  if (!target || target->kind != CPRIME_TY_PTR || !target->base) return 0;
+  CprimeType* want = cprime_strip_cv(target->base);
+  if (!want || want->kind != CPRIME_TY_FUNC || want->is_const_member
+      || want->is_ref_qualified)
+    return 0;
+  CprimeSym* owner = cls->def;
+  if (!owner) return 0;
+  for (CprimeSym* m = owner->members; m; m = m->next) {
+    if (m->kind != CPRIME_SYM_MEMBER || !m->is_operator || !m->name
+        || !str_eq(m->name, "operator()"))
+      continue;
+    CprimeType* have = m->type;
+    if (!have || have->kind != CPRIME_TY_FUNC || have->nparams != want->nparams
+        || (have->variadic ? 1 : 0) != (want->variadic ? 1 : 0)
+        || (have->is_noexcept ? 1 : 0) != (want->is_noexcept ? 1 : 0))
+      continue;
+    if (!cprime_sig_type_same(have->ret, want->ret)) continue;
+    int same = 1;
+    for (u32 i = 0; i < have->nparams; i++) {
+      if (cprime_same_param(have->params[i], want->params[i])) continue;
+      same = 0;
+      break;
+    }
+    if (same) return m;
+  }
+  return 0;
+}
+
 // May `v` be *implicitly* converted to the pointer `to`?  Only a **null pointer
 // constant** may ([conv.ptr]/1): `nullptr`, or a known zero of an integral type
 // at least as wide as `int` (`0`, `0L`, `(int)0`, `1-1`, `sizeof(int) - 4`, an
@@ -2525,6 +2565,25 @@ static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
     v->lval = 1;
     v->sym = 0;
     return;
+  }
+  // An empty lambda closure becomes a pointer to its object-free call operator.
+  {
+    CprimeSym* lambda_op = cprime_lambda_fptr_op(from, to);
+    if (lambda_op) {
+      if (!lambda_op->asm_name) {
+        cprime_perr(p, "the lambda call operator has no emitted symbol");
+        return;
+      }
+      x_lea_sym(p->obj, X_AX, cprime_sym_index(p, lambda_op->asm_name), 0);
+      lambda_op->used = 1;
+      v->type = to;
+      v->lval = 0;
+      v->sym = 0;
+      v->home = 0;
+      v->rv = 0;
+      v->prv = 0;
+      return;
+    }
   }
   // A *pointer-to-member* conversion ([conv.mem]/2): the pointer's class may be
   // a base of the declared one, and then the value has to move to that base
@@ -2946,7 +3005,7 @@ static void gen_cast(CprimeP* p, CprimeVal* v, CprimeType* to) {
     if (src && (src->kind == CPRIME_TY_LREF || src->kind == CPRIME_TY_RREF))
       src = cprime_strip_cv(src->base);
     if (src && !cprime_record_assignable(cls, src)) {
-      CprimeSym* cc = cprime_find_conv_ctor(p, cls, src, 0);
+      CprimeSym* cc = cprime_find_explicit_conv_ctor(p, cls, src, 0);
       if (cc) {
         u32 vs = cprime_temp_push(p);
         gen_save_to_temp(p, v, vs);
@@ -3262,6 +3321,8 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty);
 static CprimeType* cprime_template_type_arg(CprimeP* p);
 static CprimeSym* cprime_find_ctor(CprimeType* cls, int nargs);
 static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls, CprimeType* from, int a_null);
+static CprimeSym* cprime_find_explicit_conv_ctor(
+    CprimeP* p, CprimeType* cls, CprimeType* from, int a_null);
 static int cprime_rank_is_standard_arg(CprimeP* p, CprimeType* from, CprimeType* to,
                                    int is_null);
 static void cprime_materialize_call_arg(CprimeP* p, CprimeVal* arg);
@@ -4700,6 +4761,56 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
       if (p->failed) return;
       CprimeType* bt = e.type ? cprime_strip_ref(e.type) : 0;
       if (e.xmm) gen_conv(p, &e, &p->c->t_double);
+      // Function and array operands undergo the array-to-pointer and
+      // function-to-pointer conversions before the conditional result type is
+      // chosen ([expr.cond]/2).  Keeping them as function types made a choice
+      // between two callbacks fall through to the usual arithmetic conversions
+      // and acquire an integer type.
+      if (at && (at->kind == CPRIME_TY_FUNC || at->kind == CPRIME_TY_ARRAY)) {
+        at = cprime_ty_decay(p->c, at);
+        a_lval = 0;
+      }
+      if (bt && (bt->kind == CPRIME_TY_FUNC || bt->kind == CPRIME_TY_ARRAY)) {
+        bt = cprime_ty_decay(p->c, bt);
+        e_lval = 0;
+      }
+      CprimeType* a_result = at ? cprime_strip_ref(at) : 0;
+      CprimeType* e_result = bt ? cprime_strip_ref(bt) : 0;
+      CprimeType* rt = 0;
+      CprimeSym* conv_false = 0;
+      CprimeSym* conv_true = 0;
+      // With two different class types, [expr.cond] chooses a result class when
+      // exactly one arm converts to the other class.
+      if (a_result && e_result && a_result->kind == CPRIME_TY_RECORD
+          && e_result->kind == CPRIME_TY_RECORD
+          && cprime_strip_cv(a_result) != cprime_strip_cv(e_result)) {
+        CprimeSym* false_to_true =
+            cprime_find_conv_ctor(p, a_result, e_result, e.null_lit);
+        CprimeSym* true_to_false =
+            cprime_find_conv_ctor(p, e_result, a_result, a.null_lit);
+        if (false_to_true && !true_to_false) {
+          rt = a_result;
+          conv_false = false_to_true;
+        } else if (true_to_false && !false_to_true) {
+          rt = e_result;
+          conv_true = true_to_false;
+        }
+      }
+      if (conv_false && !p->failed) {
+        CprimeType* target = cprime_strip_cv(rt);
+        CprimeSym* obj = cprime_local_new(p, "..condcvt", target);
+        gen_conv_ctor_call(p, conv_false, obj, &e);
+        if (p->failed) return;
+        cprime_temp_object(p, obj, target);
+        gen_addr_of_sym(p, obj);
+        e.type = rt;
+        e.xmm = 0;
+        e.lval = 0;
+        e.sym = 0;
+        e.home = 0;
+        e.prv = 1;
+        e.rv = 1;
+      }
       gen_save_to_temp(p, &e, slot);
       x_bind(p->obj, p->fn, l_after);
       // A conditional whose arms are both lvalues of the same type is itself an
@@ -4709,9 +4820,7 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
       // `const T&`, the shape `min`/`max`/`clamp` and any "pick a reference" code
       // uses.  Without it the conditional was a prvalue and the reference could
       // not bind ("cannot bind a reference to a non-lvalue").
-      CprimeType* a_result = at ? cprime_strip_ref(at) : 0;
-      CprimeType* e_result = bt ? cprime_strip_ref(bt) : 0;
-      if (a_lval && e_lval && a_result && e_result
+      if (!conv_false && !conv_true && a_lval && e_lval && a_result && e_result
           && cprime_strip_cv(a_result) == cprime_strip_cv(e_result)) {
         x_mov_rm(b, X_AX, X_BP, (i32)cprime_temp_slot(p, aslot));
         cprime_val_init(v);
@@ -4724,12 +4833,39 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
         cprime_temp_pop(p);              // slot
         continue;
       }
-      CprimeType* rt = 0;
-      if (cprime_ty_is_float(at) || cprime_ty_is_float(bt)) rt = cprime_ty_common(p->c, at, bt);
-      else if (at->kind == CPRIME_TY_PTR || at->kind == CPRIME_TY_ARRAY) rt = at;
-      else if (bt->kind == CPRIME_TY_PTR || bt->kind == CPRIME_TY_ARRAY) rt = bt;
-      else rt = cprime_ty_common(p->c, at, bt);
+      if (!rt) {
+        if (cprime_ty_is_float(at) || cprime_ty_is_float(bt)) rt = cprime_ty_common(p->c, at, bt);
+        else if (at->kind == CPRIME_TY_PTR || at->kind == CPRIME_TY_ARRAY) rt = at;
+        else if (bt->kind == CPRIME_TY_PTR || bt->kind == CPRIME_TY_ARRAY) rt = bt;
+        else rt = cprime_ty_common(p->c, at, bt);
+      }
       if (!rt) rt = at;
+      // The true arm has already been emitted when the false class is learned.
+      // Convert it after the arms merge, guarded by the true-arm execution flag.
+      if (conv_true && !p->failed) {
+        u32 l_conv_done = x_label(p->fn);
+        x_mov_rm_sz(b, X_AX, X_LOC, (i32)(-(i64)flag_true->off), 4, 0);
+        x_test_rr(b, X_AX, X_AX);
+        x_jcc_label(p->obj, p->fn, XC_E, l_conv_done);
+        gen_load_temp(p, slot, 0, X_AX);
+        CprimeVal src;
+        cprime_val_init(&src);
+        src.type = a_result;
+        CprimeType* target = cprime_strip_cv(rt);
+        CprimeSym* obj = cprime_local_new(p, "..condcvt", target);
+        CprimeCondGuard* saved_guard = p->cond_flag;
+        p->cond_flag = flag_true;
+        gen_conv_ctor_call(p, conv_true, obj, &src);
+        if (p->failed) {
+          p->cond_flag = saved_guard;
+          return;
+        }
+        cprime_temp_object(p, obj, target);
+        p->cond_flag = saved_guard;
+        gen_addr_of_sym(p, obj);
+        x_mov_mr(b, X_BP, (i32)cprime_temp_slot(p, slot), X_AX);
+        x_bind(p->obj, p->fn, l_conv_done);
+      }
       if (cprime_ty_is_float(rt)) {
         x_movsd_rm(b, 0, X_BP, (i32)cprime_temp_slot(p, slot));
         CprimeVal tmp; cprime_val_init(&tmp);
@@ -7651,8 +7787,12 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       // constructor template is often written `explicit C(...)`; when it is not a
       // constructor the cursor is put back and the ordinary path re-reads them.
       u32 spec_at = p->at;
+      int member_explicit = 0;
       while (tk_kw(p, CPRIME_KW_EXPLICIT) || tk_kw(p, CPRIME_KW_CONSTEXPR)
-             || tk_kw(p, CPRIME_KW_INLINE)) tk_next(p);
+             || tk_kw(p, CPRIME_KW_INLINE)) {
+        if (tk_kw(p, CPRIME_KW_EXPLICIT)) member_explicit = 1;
+        tk_next(p);
+      }
       int m_static = 0;
       CprimeSpec msp;
       cprime_spec_reset(&msp);
@@ -7798,6 +7938,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       // `Th::go(&f)` was treated as a non-static member call and its body was
       // never emitted.
       mts->is_static = (u8)(m_static ? 1 : 0);
+      mts->is_explicit = (u8)((member_explicit || msp.is_explicit) ? 1 : 0);
       if (mfty->ctor_kind == 1) mts->is_ctor = 1;
       mts->tmpl = mtm;
       *mtail = mts;
@@ -7836,6 +7977,12 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       if (maybe && str_eq(maybe, ty->name) && after_name
           && tk_at(p, after_name)->kind == CPRIME_TK_PUNCT
           && tk_at(p, after_name)->id == CPRIME_PP_LPAREN) {
+        int ctor_explicit = 0;
+        for (u32 z = 0; z < look; z++) {
+          if (tk_at(p, z)->kind == CPRIME_TK_KEYWORD
+              && tk_at(p, z)->id == CPRIME_KW_EXPLICIT)
+            ctor_explicit = 1;
+        }
         for (u32 z = 0; z < look; z++) tk_next(p);   // the specifiers
         tk_next(p);                                   // the class name
         if (tk_punct(p, CPRIME_PP_LT) && constructor_after) p->at = constructor_after;
@@ -7845,6 +7992,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
         y->asm_name = cprime_member_asm_name(p, member_head, maybe, prefix, &aset);
         y->is_member = 1;
         y->is_ctor = 1;
+        y->is_explicit = (u8)(ctor_explicit ? 1 : 0);
         if (eat_kw(p, CPRIME_KW_TRY)) y->is_function_try = 1;
         y->access = access;
         cprime_sym_take_params(p, y, dtc);
@@ -8925,6 +9073,9 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
     if (qk && qk + 1 < sizeof(qpfx)) qpfx[qk++] = '$';
     for (u32 i = 0; tag[i] && qk + 1 < sizeof(qpfx); i++) qpfx[qk++] = tag[i];
   }
+  // A C++11 class-virt-specifier sits between the class-head-name and the
+  // optional base clause: `class Derived final : public Base`.
+  if (tk_ident(p, "final")) tk_next(p);
   int has_colon = tk_punct(p, CPRIME_PP_COLON);
   if (!tk_punct(p, CPRIME_PP_LBRACE) && !has_colon) {
     if (!ty) {
@@ -22646,7 +22797,9 @@ static u32 cprime_rank_one(CprimeP* p, CprimeType* A, CprimeType* P, int a_null)
 // zero): only then does an integer reach a pointer parameter, which is the rule a
 // converting constructor's own parameter obeys too (`Pointer p = __null;` with
 // `Pointer(int*)` - `test_assignment_from_null_converting_constructor`).
-static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls, CprimeType* from, int a_null) {
+static CprimeSym* cprime_find_conv_ctor_select(
+    CprimeP* p, CprimeType* cls, CprimeType* from, int a_null,
+    int allow_explicit) {
   cls = cprime_strip_cv(cls);
   if (!cls || cls->kind != CPRIME_TY_RECORD || !cls->def || !from) return 0;
   // A converting-constructor probe is speculative.  Two class templates can
@@ -22658,7 +22811,7 @@ static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls, CprimeType*
   CprimeSym* best = 0;
   u32 bestrk = CPRIME_RK_NONE;
   for (CprimeSym* y = cls->def->members; y; y = y->next) {
-    if (!y->is_ctor) continue;
+    if (!y->is_ctor || (!allow_explicit && y->is_explicit)) continue;
     int is_tmpl = (y->kind == CPRIME_SYM_TEMPLATE);
     CprimeSym* pick = y;
     CprimeType* pt = 0;
@@ -22723,6 +22876,16 @@ static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls, CprimeType*
   }
   p->conv_ctor_depth--;
   return best;
+}
+
+static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls,
+                                        CprimeType* from, int a_null) {
+  return cprime_find_conv_ctor_select(p, cls, from, a_null, 0);
+}
+
+static CprimeSym* cprime_find_explicit_conv_ctor(CprimeP* p, CprimeType* cls,
+                                                 CprimeType* from, int a_null) {
+  return cprime_find_conv_ctor_select(p, cls, from, a_null, 1);
 }
 
 // Are two *types* the same type?  Only the types that are built fresh at every
@@ -22955,6 +23118,12 @@ static u32 cprime_rank_one(CprimeP* p, CprimeType* A, CprimeType* P, int a_null)
   if (Ab->kind == CPRIME_TY_FUNC && P->kind == CPRIME_TY_PTR && P->base
       && P->base->kind == CPRIME_TY_FUNC) {
     return cprime_types_same(Ab, P->base) ? CPRIME_RK_EXACT : CPRIME_RK_NONE;
+  }
+  // The conversion function of an empty lambda closure to a matching pointer to
+  // function is a user-defined conversion ([expr.prim.lambda]/6).
+  if (Ab->kind == CPRIME_TY_RECORD && P->kind == CPRIME_TY_PTR
+      && cprime_lambda_fptr_op(Ab, P)) {
+    return CPRIME_RK_USER;
   }
   // A pointer, member pointer or null pointer converts to bool by a boolean
   // conversion ([conv.bool]).  This is a standard conversion, not an exact
@@ -24170,8 +24339,22 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
   // with no *name* (a function-pointer value, `obj.f()`) is a different case and
   // still uses the indirect arm.
   if (!csym && nall == 0 && cname && this_slot == 0) {
-    cprime_perr_name(p, "no function named '", cname);
-    return;
+    if (p->c_mode && cname[0]) {
+      // MSVC's C front end accepts a call to a function defined later in the
+      // same unit as an implicit `int f(...)` declaration.  Several native
+      // editor sources use that legacy C shape.  Declare a variadic int symbol
+      // locally for this call; a later definition supplies the same C symbol.
+      CprimeType* ift = cprime_ty_func(p->c, &p->c->t_int);
+      ift->variadic = 1;
+      CprimeSym* implicit = cprime_sym_new(p, cname, ift, CPRIME_SYM_FUNC);
+      implicit->asm_name = cname;
+      implicit->is_extern = 1;
+      cprime_declare(p, implicit);
+      allc[nall++] = implicit;
+    } else {
+      cprime_perr_name(p, "no function named '", cname);
+      return;
+    }
   }
   // The argument types are known now, so the overload table can be walked and
   // the chosen row recorded as evidence (M4, G3.2).
@@ -26753,6 +26936,7 @@ static int cprime_selection_has_init(CprimeP* p) {
 static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
   u32 lambda_at = p->at;
   expect_punct(p, CPRIME_PP_LBRACKET, "expected '[' in a lambda");
+  int empty_capture = tk_punct(p, CPRIME_PP_RBRACKET);
   cstr cap_name[32];
   int  cap_ref[32];
   u32  cap_init_from[32];
@@ -26950,6 +27134,8 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
 
   CprimeType* ty = cprime_ty_record(p->c, prefix, 0);
   ty->flags |= CPRIME_TF_CLASS;
+  int captureless_fptr = empty_capture && !generic_lambda && ncap == 0;
+  if (captureless_fptr) ty->flags |= CPRIME_TF_LAMBDA_FPTR;
   CprimeSym* tag = cprime_sym_new(p, prefix, ty, CPRIME_SYM_TYPEDEF);
   ty->def = tag;
 
@@ -27004,8 +27190,9 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
   op->is_member = 1;
   op->is_operator = 1;
   op->access = access;
-  op->is_const = 1;                      // a lambda's call operator is const
-  ft->is_const_member = 1;
+  op->is_static = (u8)(captureless_fptr ? 1 : 0);
+  op->is_const = (u8)(captureless_fptr ? 0 : 1);
+  ft->is_const_member = (u8)(captureless_fptr ? 0 : 1);
   op->own_cls = ty;
   op->fbody_start = body_start;
   op->fbody_end = body_end;
@@ -27276,7 +27463,21 @@ static void cprime_temp_release(CprimeP* p, CprimeSym* obj) {
 
 static int gen_temp_construct(CprimeP* p, CprimeType* ct, CprimeVal* v) {
   ct = cprime_strip_cv(ct);
-  if (!ct || ct->kind != CPRIME_TY_RECORD) return 0;
+  if (!ct) return 0;
+  if (ct->kind == CPRIME_TY_ARRAY) {
+    if (!tk_punct(p, CPRIME_PP_LBRACE)) return 0;
+    CprimeSym* tmp = cprime_local_new(p, "..tmp", ct);
+    cprime_local_init(p, ct, tmp, 0);
+    if (p->failed) return 1;
+    gen_addr_of_sym(p, tmp);
+    cprime_val_init(v);
+    v->sym = tmp;
+    v->type = ct;
+    v->lval = 1;
+    v->prv = 1;
+    return 1;
+  }
+  if (ct->kind != CPRIME_TY_RECORD) return 0;
   if (tk_punct(p, CPRIME_PP_LBRACE) && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
       && tk_at(p, 1)->id == CPRIME_PP_RBRACE) {
     tk_next(p);
@@ -32519,7 +32720,10 @@ static void cprime_apply_dmi(CprimeP* p, CprimeSym* msym, CprimeType* mtype, Cpr
 // forbids by value, but a malformed program may still write).
 static int cprime_record_needs_dmi_d(CprimeType* ty, int depth) {
   ty = cprime_strip_cv(ty);
-  if (!ty || ty->kind != CPRIME_TY_RECORD || depth > 8) return 0;
+  if (!ty || depth > 8) return 0;
+  if (ty->kind == CPRIME_TY_ARRAY)
+    return ty->base ? cprime_record_needs_dmi_d(ty->base, depth + 1) : 0;
+  if (ty->kind != CPRIME_TY_RECORD) return 0;
   if (ty->flags & CPRIME_TF_UNION) return 0;
   for (u32 i = 0; i < ty->nbases; i++) {
     if (cprime_record_needs_dmi_d(ty->bases[i].ty, depth + 1)) return 1;
@@ -32547,7 +32751,10 @@ static int cprime_record_needs_dmi(CprimeType* ty) { return cprime_record_needs_
 // recurses the same way this predicate does.
 static int cprime_record_needs_ctor_d(CprimeType* ty, int depth) {
   ty = cprime_strip_cv(ty);
-  if (!ty || ty->kind != CPRIME_TY_RECORD || depth > 8) return 0;
+  if (!ty || depth > 8) return 0;
+  if (ty->kind == CPRIME_TY_ARRAY)
+    return ty->base ? cprime_record_needs_ctor_d(ty->base, depth + 1) : 0;
+  if (ty->kind != CPRIME_TY_RECORD) return 0;
   if (ty->flags & CPRIME_TF_UNION) return 0;
   // A `= default`ed constructor is not a body anything can call: what it does
   // is construct its bases and its class-typed members, which is exactly what
@@ -32569,6 +32776,29 @@ static int cprime_record_needs_ctor_d(CprimeType* ty, int depth) {
   return 0;
 }
 static int cprime_record_needs_ctor(CprimeType* ty) { return cprime_record_needs_ctor_d(ty, 0); }
+
+// Does this type contain a written (non-defaulted) constructor anywhere in its
+// aggregate shape?  Such an object needs the runtime initialization path even
+// when a global's initializer is written with braces; constant byte filling
+// cannot invoke a constructor.
+static int cprime_type_needs_user_ctor(CprimeType* ty, int depth) {
+  ty = cprime_strip_cv(ty);
+  if (!ty || depth > 8) return 0;
+  if (ty->kind == CPRIME_TY_ARRAY) return cprime_type_needs_user_ctor(ty->base, depth + 1);
+  if (ty->kind != CPRIME_TY_RECORD) return 0;
+  if (ty->def) {
+    for (CprimeSym* m = ty->def->members; m; m = m->next)
+      if (m->is_ctor && !m->is_defaulted) return 1;
+  }
+  for (u32 i = 0; i < ty->nbases; i++)
+    if (cprime_type_needs_user_ctor(ty->bases[i].ty, depth + 1)) return 1;
+  for (CprimeMember* m = ty->members; m; m = m->next) {
+    if (m->is_base || !m->type || m->type->kind == CPRIME_TY_FUNC) continue;
+    if (!m->sym || m->sym->kind != CPRIME_SYM_MEMBER || m->sym->is_static) continue;
+    if (cprime_type_needs_user_ctor(m->type, depth + 1)) return 1;
+  }
+  return 0;
+}
 
 // Make the object (y, off) reachable as `this` while its members' default
 // initializers are replayed: an initializer may name another member
@@ -34713,7 +34943,7 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
     // bases and the class-typed members, which is kind 3's walk.  Only a
     // constructor that was actually written gets its own call.
     int own_ctor = (dc && !dc->is_defaulted) ? 1 : 0;
-    if (own_ctor || (ty->kind == CPRIME_TY_RECORD
+    if (own_ctor || ((ty->kind == CPRIME_TY_RECORD || ty->kind == CPRIME_TY_ARRAY)
                      && (cprime_record_needs_dmi(ty) || cprime_record_needs_ctor(ty)))) {
       CprimePendingInit* pi = (CprimePendingInit*)cprime_alloc0(p->c->arena, sizeof(CprimePendingInit), 8);
       if (!pi) { cprime_perr(p, "out of memory"); return; }
@@ -34731,6 +34961,17 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
       // call's symbol defined (`test_template_bool_functional_cast_arguments`,
       // `test_assignment_conversion_temporary_preserves_destination`).
       if (own_ctor) dc->used = 1;
+      if (ty->kind == CPRIME_TY_ARRAY) {
+        CprimeType* elem = cprime_strip_cv(ty->base);
+        while (elem && elem->kind == CPRIME_TY_ARRAY)
+          elem = cprime_strip_cv(elem->base);
+        if (elem && elem->kind == CPRIME_TY_RECORD) {
+          CprimeSym* ec = cprime_find_ctor(elem, 0);
+          if (ec) ec->used = 1;
+          CprimeSym* ed = cprime_find_dtor(elem);
+          if (ed) ed->used = 1;
+        }
+      }
       // The `__cprime_fini` drain calls the destructor of every object it
       // constructed, so a destructor that has a body has to have it emitted for
       // the same reason the constructor's does.
@@ -34744,7 +34985,8 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
   // constant a byte-filler can write: the value a member's declaration names has
   // to *run*, and only the load-time path below replays an initializer.  Route
   // it there, exactly like an initializer the filler cannot fold.
-  if (!(ty->kind == CPRIME_TY_RECORD && cprime_record_needs_dmi(ty))) {
+  if (!(ty->kind == CPRIME_TY_RECORD && cprime_record_needs_dmi(ty))
+      && !cprime_type_needs_user_ctor(ty, 0)) {
     u32 rel_mark = p->obj->nrel;
     cprime_init_global(p, ty, section, at, 0);
     if (!p->failed) return;
@@ -38354,6 +38596,40 @@ static int cprime_drain_class_defers(CprimeP* p) {
         if (os && os->index < rel_cap && rel_used[os->index]) d->fn->used = 1;
       }
     }
+    // CL's clCPC headers expose container member definitions only in provider
+    // translation units, while declaration-only consumers still compile a
+    // move selected by a return.  C++17 leaves named-return copy elision
+    // optional, so emit every visible class-template move constructor in a
+    // provider unit; otherwise the consumer's valid compilation produces a
+    // symbol no object defines.  This stays lazy for ordinary builds and for
+    // members whose body is not visible here.
+    if (pp_lookup(p->pp, "clCPC", 5)) {
+      for (u32 k = 0; k < n; k++) {
+        CprimeDefer* d = list[k];
+        CprimeSym* fn = d ? d->fn : 0;
+        CprimeType* cls = d ? cprime_strip_cv(d->cls) : 0;
+        if (!fn || fn->defined || fn->used || !fn->is_ctor || !fn->type
+            || fn->type->kind != CPRIME_TY_FUNC || fn->type->nparams != 1
+            || !cls || cls->kind != CPRIME_TY_RECORD
+            || !(cls->flags & CPRIME_TF_COMPLETE) || cprime_ty_dependent(p, cls))
+          continue;
+        CprimeClassInstance* ci = cprime_cinst_by_type(p, cls);
+        int dep = !ci;
+        for (u32 q = 0; !dep && ci && q < ci->nargs && q < 8; q++) {
+          CprimeType* at = ci->args[q];
+          if (cprime_ty_dependent(p, at)
+              || (at && (at->kind == CPRIME_TY_TYPEREF
+                         || (at->kind == CPRIME_TY_NTVAL && at->ntv_dep))))
+            dep = 1;
+        }
+        if (dep) continue;
+        CprimeType* param = cprime_strip_cv(fn->type->params[0]);
+        if (!param || param->kind != CPRIME_TY_RREF || !param->base
+            || cprime_strip_cv(param->base) != cls)
+          continue;
+        fn->used = 1;
+      }
+    }
     if (pp_lookup(p->pp, "clCPC", 5)) {
       for (u32 a = 0; a < n; a++) {
         CprimeDefer* d = list[a];
@@ -38742,6 +39018,87 @@ static int cprime_expl_instantiation(CprimeP* p) {
   return 1;
 }
 
+// `template Ret Class::member<Args>(params);` - an explicit instantiation of a
+// member function template of an ordinary class.  The function-template reader
+// above sees only free templates, so it restores before this helper.  The
+// instance is forced used so its queued body is emitted even with no later call
+// in this translation unit.
+static int cprime_expl_member_instantiation(CprimeP* p) {
+  u32 save = p->at;
+  int save_failed = p->failed;
+  cstr save_msg = p->err_msg;
+  CprimeSpec sp;
+  cprime_spec_reset(&sp);
+  CprimeType* base = cprime_declspec(p, &sp);
+  if (p->failed || !base || !tk_ident_any(p)) goto no_match;
+  CprimeSym* owner = cprime_find(p, tk(p));
+  CprimeType* ct = owner && owner->type ? cprime_strip_cv(owner->type) : 0;
+  if (!ct || ct->kind != CPRIME_TY_RECORD) goto no_match;
+  tk_next(p);                                  // the class name
+  if (!eat_punct(p, CPRIME_PP_SCOPE)) goto no_match;
+  if (!tk_ident_any(p)) goto no_match;
+  cstr member_name = tk_dup(p, tk(p));
+  CprimeSym* record = ct->def ? ct->def : owner;
+  CprimeSym* first_member = 0;
+  for (CprimeSym* y = record ? record->members : 0; y && !first_member; y = y->next) {
+    if (y->kind != CPRIME_SYM_TEMPLATE || !y->is_member || !y->tmpl
+        || y->tmpl->is_class || !y->tmpl->pattern
+        || y->tmpl->pattern->kind != CPRIME_TY_FUNC || !y->tmpl->name
+        || !str_eq(y->tmpl->name, member_name))
+      continue;
+    first_member = y;
+  }
+  if (!first_member) goto no_match;
+  tk_next(p);                                  // the member name
+  if (!tk_punct(p, CPRIME_PP_LT)) goto no_match;
+  CprimeType* expl[8];
+  u32 nexpl = cprime_explicit_tmpl_args(p, first_member, expl, 8);
+  if (p->failed || !nexpl) return 0;
+  CprimeType* fty = cprime_type_suffix(p, base);
+  if (!p->failed && fty && fty->kind == CPRIME_TY_FUNC) {
+    // Several member templates may share a name (`Read<T>()`, `Read(T&)`,
+    // `Read(T*)`, `Read(T*, i64)`).  Match the written fixed-arity/pointer/
+    // reference shape before instantiating, not merely the first same name.
+    CprimeSym* member = 0;
+    for (CprimeSym* y = record ? record->members : 0; y; y = y->next) {
+      if (y->kind != CPRIME_SYM_TEMPLATE || !y->is_member || !y->tmpl
+          || y->tmpl->is_class || !y->tmpl->pattern
+          || y->tmpl->pattern->kind != CPRIME_TY_FUNC || !y->tmpl->name
+          || !str_eq(y->tmpl->name, member_name))
+        continue;
+      CprimeType* pat = y->tmpl->pattern;
+      if (pat->nparams != fty->nparams || pat->variadic != fty->variadic)
+        continue;
+      int shape = 1;
+      for (u32 pi = 0; pi < fty->nparams; pi++) {
+        CprimeType* a = cprime_strip_cv(pat->params[pi]);
+        CprimeType* b = cprime_strip_cv(fty->params[pi]);
+        int ar = a && (a->kind == CPRIME_TY_LREF || a->kind == CPRIME_TY_RREF);
+        int br = b && (b->kind == CPRIME_TY_LREF || b->kind == CPRIME_TY_RREF);
+        if (ar != br) { shape = 0; break; }
+        a = cprime_strip_cv(cprime_strip_ref(a));
+        b = cprime_strip_cv(cprime_strip_ref(b));
+        int ap = a && a->kind == CPRIME_TY_PTR;
+        int bp = b && b->kind == CPRIME_TY_PTR;
+        if (ap != bp) { shape = 0; break; }
+      }
+      if (shape) { member = y; break; }
+    }
+    if (!member) goto no_match;
+    if (!tk_punct(p, CPRIME_PP_SEMI)) goto no_match;
+    tk_next(p);
+    CprimeSym* inst = cprime_instantiate_member(
+        p, member, expl, nexpl, 0, 0, 0);
+    if (inst) inst->used = 1;
+    return 1;
+  }
+no_match:
+  p->at = save;
+  p->failed = save_failed;
+  p->err_msg = save_msg;
+  return 0;
+}
+
 // `template class Box<int>;` / `template struct Box<int>;`: an explicit class
 // instantiation has no declarator or body.  Its only effect is to force the
 // instance, exactly as a use of the type would.
@@ -38827,6 +39184,17 @@ static void cprime_install_cl_runtime_names(CprimeP* p) {
 }
 
 static void cprime_parse_unit(CprimeP* p) {
+  if (p->c_mode) {
+    // C++ reserves `mutable`; C does not.  Windows-facing editor C code uses it
+    // as a local buffer name, so normalize that spelling before parsing.
+    for (u32 i = 0; i < p->pp->out.n; i++) {
+      CprimeTok* t = &p->pp->out.v[i];
+      if (t->kind == CPRIME_TK_KEYWORD && t->id == CPRIME_KW_MUTABLE) {
+        t->kind = CPRIME_TK_IDENT;
+        t->id = 0;
+      }
+    }
+  }
   p->park_n = 0;              // nothing is parked between declarations
   x_park.n = 0;
   cprime_declare(p, cprime_sym_new(p, "size_t", &p->c->t_ullong, CPRIME_SYM_TYPEDEF));
@@ -38926,6 +39294,7 @@ static void cprime_parse_unit(CprimeP* p) {
         // No parameter list: an explicit instantiation (`template Ret f<Args>(p);`).
         if (cprime_expl_class_instantiation(p)) continue;
         if (cprime_expl_instantiation(p)) continue;
+        if (cprime_expl_member_instantiation(p)) continue;
         // A qualified member instantiation (`template int S<T>::good();`) is
         // a declaration-shaped forcing use.  Parse it through the ordinary
         // declaration path; the call that needs the member still resolves the

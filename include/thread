@@ -29,7 +29,6 @@ extern "C" unsigned long GetActiveProcessorCount(unsigned short);
 namespace std {
 
 namespace this_thread {
-unsigned long long get_id();
 void sleep_for(const chrono::microseconds& d);
 void yield();
 }  // namespace this_thread
@@ -186,7 +185,9 @@ class thread {
 
 namespace this_thread {
 
-inline unsigned long long get_id() { return (unsigned long long)GetCurrentThreadId(); }
+inline thread::id get_id() {
+  return thread::id((unsigned long long)GetCurrentThreadId());
+}
 
 inline void sleep_for(const chrono::microseconds& d) {
   long long us = (long long)d.count();

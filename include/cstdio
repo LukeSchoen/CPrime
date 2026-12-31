@@ -37,11 +37,14 @@ extern "C" void* __acrt_iob_func(unsigned int);
 #endif
 
 extern "C" int   printf(const char*, ...);
+extern "C" int   fprintf(void*, const char*, ...);
 extern "C" int   puts(const char*);
 extern "C" int   putchar(int);
 extern "C" int   getchar(void);
+extern "C" char* fgets(char*, int, void*);
 extern "C" int   snprintf(char*, unsigned long long, const char*, ...);
 extern "C" int   _snprintf(char*, unsigned long long, const char*, ...);
+extern "C" int   _vsnprintf(char*, unsigned long long, const char*, __builtin_va_list);
 extern "C" int   sprintf(char*, const char*, ...);
 extern "C" int   sscanf(const char*, const char*, ...);
 extern "C" int   vfprintf(void*, const char*, __builtin_va_list);
@@ -75,6 +78,29 @@ extern "C" void  clearerr(void*);
 }
 #endif
 
+// C translation units include <stdio.h> without defining __cplusplus, so the
+// C spelling of the stream macros has to exist outside the std block too.
+// Preprocessor macros have no namespace scope, so the C++ pass above leaves
+// these guards already satisfied.
+#ifndef stdin
+#define stdin  (__acrt_iob_func(0))
+#define stdout (__acrt_iob_func(1))
+#define stderr (__acrt_iob_func(2))
+#endif
+#ifndef EOF
+#define EOF (-1)
+#endif
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+#ifndef _IOFBF
+#define _IOFBF 0x0000
+#define _IOLBF 0x0040
+#define _IONBF 0x0004
+#endif
+
 // The C spelling: a translation unit that includes `<stdio.h>` names `FILE` at
 // global scope, which is how the C++ stream constructors that take a CRT stream
 // are written (`std::ostream out(tmpfile())`).
@@ -84,11 +110,14 @@ typedef long long fpos_t;
 extern "C" void* __acrt_iob_func(unsigned int);
 
 extern "C" int   printf(const char*, ...);
+extern "C" int   fprintf(void*, const char*, ...);
 extern "C" int   puts(const char*);
 extern "C" int   putchar(int);
 extern "C" int   getchar(void);
+extern "C" char* fgets(char*, int, void*);
 extern "C" int   snprintf(char*, unsigned long long, const char*, ...);
 extern "C" int   _snprintf(char*, unsigned long long, const char*, ...);
+extern "C" int   _vsnprintf(char*, unsigned long long, const char*, __builtin_va_list);
 extern "C" int   sprintf(char*, const char*, ...);
 extern "C" int   sscanf(const char*, const char*, ...);
 extern "C" int   vfprintf(void*, const char*, __builtin_va_list);

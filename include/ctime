@@ -21,6 +21,7 @@ extern "C" double difftime(time_t, time_t);
 extern "C" struct tm* localtime(const time_t*);
 extern "C" int localtime_s(struct tm*, const time_t*);
 extern "C" struct tm* gmtime(const time_t*);
+extern "C" int gmtime_s(struct tm*, const time_t*);
 
 namespace std {
 using ::time_t;
@@ -32,6 +33,7 @@ extern "C" double difftime(time_t, time_t);
 extern "C" struct tm* localtime(const time_t*);
 extern "C" int localtime_s(struct tm*, const time_t*);
 extern "C" struct tm* gmtime(const time_t*);
+extern "C" int gmtime_s(struct tm*, const time_t*);
 }
 
 #endif

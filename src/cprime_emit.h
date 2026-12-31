@@ -15,6 +15,7 @@ struct CprimeBuf {
   u64 n;
   int overflow;
   CprimeArena* arena;    // where a grown buffer comes from
+  u8  zero_only;         // sparse .bss: bytes are known zero, not allocated
 };
 
 static int cprime_ci_eq(cstr a, cstr b) {
@@ -33,6 +34,7 @@ static void cprime_buf_init(CprimeBuf* b, CprimeArena* a, u8* mem, u64 cap) {
   b->n = 0;
   b->overflow = 0;
   b->arena = a;
+  b->zero_only = 0;
 }
 
 // The sink grows in the arena: a function body can be any length, so it cannot
@@ -40,6 +42,18 @@ static void cprime_buf_init(CprimeBuf* b, CprimeArena* a, u8* mem, u64 cap) {
 // recorded against it.
 static void cprime_buf_grow(CprimeBuf* b) {
   if (!b->arena) { b->overflow = 1; return; }
+  if (b->zero_only) {
+    // A non-zero emitter reached the sparse BSS buffer.  Materialize its
+    // zero-filled prefix now; the arena pages already contain those zeros.
+    u64 cap = b->n * 2;
+    if (cap < (1u << 20)) cap = 1u << 20;
+    u8* mem = (u8*)cprime_alloc(b->arena, cap, 16);
+    if (!mem) { b->overflow = 1; return; }
+    b->p = mem;
+    b->cap = cap;
+    b->zero_only = 0;
+    return;
+  }
   u64 cap = b->cap ? b->cap * 2 : (1u << 20);
   u8* mem = (u8*)cprime_alloc(b->arena, cap, 16);
   if (!mem) { b->overflow = 1; return; }
@@ -81,6 +95,10 @@ static void cprime_emit_bytes(CprimeBuf* b, const void* src, u64 n) {
 }
 
 static void cprime_emit_zeros(CprimeBuf* b, u64 n) {
+  if (b->zero_only) {
+    b->n += n;
+    return;
+  }
   while (n) {
     if (b->n >= b->cap) {
       cprime_buf_grow(b);
@@ -256,6 +274,7 @@ struct CprimeObj {
 static void cprime_obj_init(CprimeObj* o, CprimeArena* a) {
   o->arena = a;
   for (u32 i = 0; i < CPRIME_SEC_MAX; i++) cprime_buf_init(&o->sec[i], a, 0, 0);
+  o->sec[CPRIME_SEC_BSS].zero_only = 1;
   o->nsec = CPRIME_SEC_MAX;
   o->sym_cap = 1024;
   o->sym_hash = (u32*)cprime_alloc0(a, o->sym_cap * sizeof(u32), 8);
@@ -308,7 +327,18 @@ static CprimeOutSym* cprime_obj_sym(CprimeObj* o, cstr name) {
     o->sym_max = cap;
   }
   CprimeOutSym* s = (CprimeOutSym*)cprime_alloc0(o->arena, sizeof(CprimeOutSym), 8);
-  s->name = name;
+  if (!s) return 0;
+  // Object symbols own their spelling.  Translation skips a separate parser
+  // scratch arena for the emitted object and releases that arena afterwards,
+  // so retaining the parser's string pointer here would make the object
+  // depend on storage it does not own.
+  if (!name) name = "";
+  u64 name_len = 0;
+  while (name[name_len]) name_len++;
+  char* name_keep = (char*)cprime_alloc(o->arena, name_len + 1, 1);
+  if (!name_keep) return 0;
+  for (u64 i = 0; i <= name_len; i++) name_keep[i] = name[i];
+  s->name = name_keep;
   s->section = 0;
   s->offset = 0;
   s->size = 0;
@@ -401,6 +431,11 @@ static u64 cprime_obj_sec_append(CprimeObj* o, u32 section, const void* data, u6
 
 static u64 cprime_obj_sec_zeros(CprimeObj* o, u32 section, u64 n, u64 align) {
   CprimeBuf* b = &o->sec[section];
+  if (section == CPRIME_SEC_BSS && b->zero_only) {
+    u64 at = (b->n + (align - 1)) & ~(align - 1);
+    b->n = at + n;
+    return at;
+  }
   if (!b->p) cprime_buf_init(b, o->arena, 0, 0);
   u64 at = (b->n + (align - 1)) & ~(align - 1);
   while (at + n > b->cap) {

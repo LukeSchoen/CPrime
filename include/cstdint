@@ -2,6 +2,10 @@
 #ifndef CPRIME_CSTDINT
 #define CPRIME_CSTDINT
 
+#ifndef SIZE_MAX
+#define SIZE_MAX 0xffffffffffffffffULL
+#endif
+
 #ifdef __cplusplus
 namespace std {
   typedef signed char        int8_t;

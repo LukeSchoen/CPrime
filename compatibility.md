@@ -35,7 +35,7 @@ later features are outside the target and keep explicit rejection fences.
 
 ## The shipped library subset
 
-The following 168 files are the library currently carried in `include/`. The
+The following 176 files are the library currently carried in `include/`. The
 gates require each to exist, compile alone, and be either fenced by a matching
 `tests/cpp` case or explicitly recorded as unfenced. Header behavior must match
 the committed oracle goldens.
@@ -72,19 +72,20 @@ are `<GL/gl.h>`, `<GL/glu.h>`, `<__cpc_hash>`, `<assert.h>`, `<avx2intrin.h>`,
 `<_mingw.h>`,
 `<ntverp.h>`, `<objbase.h>`, `<objidl.h>`, `<pmmintrin.h>`, `<poppack.h>`,
 `<psapi.h>`, `<pshpack1.h>`, `<pshpack2.h>`, `<pshpack4.h>`,
-`<pshpack8.h>`, `<ratio>`, `<sal.h>`, `<setjmp.h>`,
-`<shellscalingapi.h>`, `<shlobj.h>`, `<shlwapi.h>`, `<shobjidl.h>`,
-`<shtypes.h>`, `<signal.h>`, `<smmintrin.h>`, `<stdalign.h>`,
-`<stdnoreturn.h>`, `<tchar.h>`, `<tgmath.h>`, `<time.h>`, `<tmmintrin.h>`,
-`<unknwn.h>`, `<varargs.h>`, `<wincrypt.h>`, `<winuser.h>`, `<wtypes.h>`,
-`<xmmintrin.h>`.
+`<pshpack8.h>`, `<ratio>`, `<sal.h>`, `<schannel.h>`, `<security.h>`,
+`<setjmp.h>`, `<shellapi.h>`, `<shellscalingapi.h>`, `<shlobj.h>`,
+`<shlwapi.h>`, `<shobjidl.h>`, `<shtypes.h>`, `<signal.h>`, `<smmintrin.h>`,
+`<stdalign.h>`, `<stdnoreturn.h>`, `<tchar.h>`, `<tgmath.h>`, `<time.h>`,
+`<tmmintrin.h>`, `<unknwn.h>`, `<varargs.h>`, `<wincodec.h>`, `<wincrypt.h>`,
+`<winhttp.h>`, `<winsock2.h>`, `<windowsx.h>`, `<winuser.h>`, `<wtypes.h>`,
+`<ws2tcpip.h>`, `<xmmintrin.h>`.
 
 The semantic coverage of these headers includes the completed future
 promise/shared-future/packaged-task surface, mutex and shared-mutex guards,
 thread arity and member-pointer launch forms, `std::invoke`, sequence aliases,
 and the C++17 library edge cases exercised by `tests/cpp`.
 
-unfenced: algorithm array bitset cctype cerrno cfloat cinttypes climits cmath complex cprime_exception.h cstddef cstdint cstdio cstdlib cstring ctime ctype.h cwchar cwctype cxxabi.h deque exception execution float.h forward_list functional inttypes.h iomanip ios iosfwd istream iterator limits limits.h list locale.h malloc.h map math.h memory_resource multimap multiset new numeric optional ostream process.h queue set sstream stack stdbool.h stddef.h stdint.h stdio.h stdlib.h streambuf string.h typeindex typeinfo unordered_map unordered_set utility wchar.h wctype.h windows.h sys/stat.h __cpc_hash _mingw.h assert.h avx2intrin.h avxintrin.h basetyps.h cassert combaseapi.h commdlg.h coroutine cprime_bit_query.h cprime_crt.h cprime_overflow_query.h cprime_regex.h cprime_rtti.h cprime_thread.h cprimedefs.h crtdbg.h csetjmp csignal direct.h dirent.h emmintrin.h errno.h fcntl.h gdiplus.h guiddef.h immintrin.h initguid.h intrin.h io.h memory.h nmmintrin.h ntverp.h objbase.h objidl.h pmmintrin.h poppack.h psapi.h pshpack1.h pshpack2.h pshpack4.h pshpack8.h ratio sal.h setjmp.h shellscalingapi.h shlobj.h shlwapi.h shobjidl.h shtypes.h signal.h smmintrin.h stdalign.h stdnoreturn.h tchar.h tgmath.h time.h tmmintrin.h unknwn.h varargs.h wincrypt.h winuser.h wtypes.h xmmintrin.h
+unfenced: algorithm array bitset cctype cerrno cfloat cinttypes climits cmath complex cprime_exception.h cstddef cstdint cstdio cstdlib cstring ctime ctype.h cwchar cwctype cxxabi.h deque exception execution float.h forward_list functional inttypes.h iomanip ios iosfwd istream iterator limits limits.h list locale.h malloc.h map math.h memory_resource multimap multiset new numeric optional ostream process.h queue set sstream stack stdbool.h stddef.h stdint.h stdio.h stdlib.h streambuf string.h typeindex typeinfo unordered_map unordered_set utility wchar.h wctype.h windows.h sys/stat.h __cpc_hash _mingw.h assert.h avx2intrin.h avxintrin.h basetyps.h cassert combaseapi.h commdlg.h coroutine cprime_bit_query.h cprime_crt.h cprime_overflow_query.h cprime_regex.h cprime_rtti.h cprime_thread.h cprimedefs.h crtdbg.h csetjmp csignal direct.h dirent.h emmintrin.h errno.h fcntl.h gdiplus.h guiddef.h immintrin.h initguid.h intrin.h io.h memory.h nmmintrin.h ntverp.h objbase.h objidl.h pmmintrin.h poppack.h psapi.h pshpack1.h pshpack2.h pshpack4.h pshpack8.h ratio sal.h schannel.h security.h setjmp.h shellapi.h shellscalingapi.h shlobj.h shlwapi.h shobjidl.h shtypes.h signal.h smmintrin.h stdalign.h stdnoreturn.h tchar.h tgmath.h time.h tmmintrin.h unknwn.h varargs.h wincodec.h wincrypt.h winhttp.h winsock2.h windowsx.h winuser.h wtypes.h ws2tcpip.h xmmintrin.h
 
 The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
 `codecvt`, `condition_variable`, `cstdarg`, `filesystem`, `fstream`, `future`,
@@ -139,6 +140,14 @@ builds and links end to end through `Modes\PM.exe`, producing `common.lib` and
 `Model Viewer.exe`. Runtime acceptance of the viewer remains a separate
 milestone. These external-project results are acceptance evidence only; reduced
 fenced cases under `tests/cl` remain the normal regression surface.
+
+The native OT editor stack now compiles all 48 active C translation units and
+links all 46 executable outputs through CPrime with zero failures. Closing that
+surface added captureless lambda-to-function-pointer conversion, class-head
+`final`, explicit member-template instantiation, conditional function and class
+conversion, constructor explicitness, global class-array construction, C-mode
+keyword/implicit-declaration compatibility, per-translation-unit scratch-arena
+release, symbol ownership across merged objects, and sparse `.bss` storage.
 
 ## C++17 work still visible in the census
 

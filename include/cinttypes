@@ -8,6 +8,7 @@
 
 #include <cstdint>
 
+#ifdef __cplusplus
 namespace std {
 
 typedef struct { intmax_t quot; intmax_t rem; } imaxdiv_t;
@@ -25,6 +26,14 @@ extern "C" std::imaxdiv_t imaxdiv(std::intmax_t, std::intmax_t);
 extern "C" std::intmax_t  imaxabs(std::intmax_t);
 extern "C" std::intmax_t  strtoimax(const char*, char**, int);
 extern "C" std::uintmax_t strtoumax(const char*, char**, int);
+#else
+typedef struct { intmax_t quot; intmax_t rem; } imaxdiv_t;
+
+imaxdiv_t imaxdiv(intmax_t, intmax_t);
+intmax_t  imaxabs(intmax_t);
+intmax_t  strtoimax(const char*, char**, int);
+uintmax_t strtoumax(const char*, char**, int);
+#endif
 
 // The integer-constant and format macros.  The `##` paste needs a spelling the
 // preprocessor can concatenate with a suffix: `value##LL` and `value##ULL`.

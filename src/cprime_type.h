@@ -51,7 +51,10 @@ enum {
   // the template being read (`Vec2<U>` inside the member template that writes it).
   // It is *not* a real instance: instantiating it would bind the placeholder and
   // recurse.  It is a placeholder record that deduction matches structurally.
-  CPRIME_TF_DEPENDENT = 256
+  CPRIME_TF_DEPENDENT = 256,
+  // An empty, non-generic lambda closure: its call operator has no object state
+  // and may convert to a matching pointer to function ([expr.prim.lambda]/6).
+  CPRIME_TF_LAMBDA_FPTR = 512
 };
 
 struct CprimeType;

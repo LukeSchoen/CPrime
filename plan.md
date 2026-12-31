@@ -39,6 +39,10 @@ Current evidence:
   The C++17 applicability split is detailed under "C++17 coverage closure".
 - A direct `-c` sweep using each of CL's 171 manifest command lines compiles
   all 171 units (171/171) with zero failures and zero crashes.
+- The native OT editor stack compiles all 48 active C sources and links all 46
+  executable targets (48/48 and 46/46) with CPrime, including the Hub, Server
+  Control, Maps daemon/server, index/test tools, Tasks, LiveTest, and shared
+  tools.
 - The current CodeClip-selected Release x64 graph (70 translation units) builds
   end to end through cprime: `common.lib` and `Model Viewer.exe` are produced,
   with zero unresolved symbols, and the PM-linked viewer starts Racer and stays
@@ -77,6 +81,9 @@ Complete these in order:
 - [x] Reach 171/171 direct manifest compiles, retain reduced regressions for
   every mechanism, and keep the required gates and self-host green after each
   compiler-source change.
+- [x] Compile and link the complete native OT editor graph with CPrime, retaining
+  reduced tests for each language, library, object-merge, and storage mechanism
+  exposed by that acceptance pass.
 - [x] Exercise the full link graph through build-project: compile all objects,
   produce the resource object and `common.lib`, consume import libraries, and
   produce `Model Viewer.exe` (current 70-unit clipped graph, driven by

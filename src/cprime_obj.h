@@ -184,6 +184,7 @@ static u32 cprime_link_resolve(CprimeLink* k, cstr* missing_name) {
     // headers is the same two-argument wrapper as msvcrt's exported
     // _localtime64_s.
     else if (cprime_eq(lookup, "localtime_s")) alias = "_localtime64_s";
+    else if (cprime_eq(lookup, "gmtime_s")) alias = "_gmtime64_s";
     // On Windows x64 `long double` is `double`: the C ABI and result of
     // sqrtl are therefore identical to sqrt, which msvcrt exports.
     else if (cprime_eq(lookup, "sqrtl")) alias = "sqrt";

@@ -1069,29 +1069,32 @@ static u32 cprime_pp_source_run(CprimeArgs* a, cstr input, u8 kind, int builtins
 }
 
 static u32 cprime_compile_source_module(CprimeArgs* a, cstr input, u8 kind,
-                                    CprimeArena* arena,
+                                    CprimeArena* parse_arena,
+                                    CprimeArena* obj_arena,
                                     CprimeObj** out_obj, handle err) {
   *out_obj = 0;
   int c_input = kind == CPRIME_IK_C;
   Pp* pp = 0;
-  u32 rc = cprime_pp_source_run(a, input, kind, c_input ? 0 : 1, arena, &pp, err);
+  u32 rc = cprime_pp_source_run(a, input, kind, c_input ? 0 : 1,
+                                parse_arena, &pp, err);
   if (rc != CPRIME_OK) return rc;
 
-  CprimeComp* comp = (CprimeComp*)cprime_alloc0(arena, sizeof(CprimeComp), 8);
-  CprimeObj* obj = (CprimeObj*)cprime_alloc0(arena, sizeof(CprimeObj), 8);
-  CprimeP* p = (CprimeP*)cprime_alloc0(arena, sizeof(CprimeP), 8);
+  CprimeComp* comp = (CprimeComp*)cprime_alloc0(parse_arena, sizeof(CprimeComp), 8);
+  CprimeObj* obj = (CprimeObj*)cprime_alloc0(obj_arena, sizeof(CprimeObj), 8);
+  CprimeP* p = (CprimeP*)cprime_alloc0(parse_arena, sizeof(CprimeP), 8);
   if (!comp || !obj || !p) {
     cprime_diag(err, "CPRIME0004", input, 0, 0, "the compiler could not start");
     return CPRIME_E_INTERNAL;
   }
   cprime_type_init(comp);
-  comp->arena = arena;
-  cprime_obj_init(obj, arena);
+  comp->arena = parse_arena;
+  cprime_obj_init(obj, obj_arena);
   p->c = comp;
   p->obj = obj;
   p->pp = pp;
   p->scope = &p->file_scope;
   p->clink_depth = c_input ? 1 : 0;
+  p->c_mode = (u8)(c_input ? 1 : 0);
   cprime_parse_unit(p);
   if (!p->failed) {
     cprime_emit_runtime(p);
@@ -1245,12 +1248,21 @@ static int cprime_merge_obj(CprimeObj* dst, CprimeObj* src, cstr* err) {
   if (!smap) { *err = "out of memory merging symbols"; return 0; }
   for (u32 i = 0; i < src->nsyms; i++) {
     CprimeOutSym* s = src->syms[i];
+    // A source module's strings live in its translation-unit arena, which is
+    // released as soon as this merge finishes.  The destination symbol table
+    // owns its own copy, just as it does for section bytes and relocations.
+    const char* name = s->name ? s->name : "";
+    u64 name_len = 0;
+    while (name[name_len]) name_len++;
+    char* name_keep = (char*)cprime_alloc(dst->arena, name_len + 1, 1);
+    if (!name_keep) { *err = "out of memory merging symbols"; return 0; }
+    for (u64 q = 0; q <= name_len; q++) name_keep[q] = name[q];
     CprimeOutSym* d = 0;
     int special = cprime_eq(s->name, "__cprime_init") || cprime_eq(s->name, "__cprime_fini");
     int local = !s->is_global || special
-                || (s->name[0] == '.' && s->name[1] == 'L');
+                || (name[0] == '.' && name[1] == 'L');
     if (s->defined && local) {
-      d = cprime_obj_sym_unique(dst, s->name[0] ? s->name : "module$local", i + 1);
+      d = cprime_obj_sym_unique(dst, name[0] ? name_keep : "module$local", i + 1);
       if (d) {
         d->defined = 1;
         d->section = s->section;
@@ -1262,7 +1274,7 @@ static int cprime_merge_obj(CprimeObj* dst, CprimeObj* src, cstr* err) {
       }
     } else if (s->defined) {
       CprimeOutSym* prior = cprime_obj_sym_find(dst, s->name);
-      d = cprime_obj_sym(dst, s->name);
+      d = cprime_obj_sym(dst, name_keep);
       if (d) {
         int replace = !prior || (!prior->defined && !prior->import_dll_name)
                       || (prior->defined && prior->is_weak && !s->is_weak);
@@ -1277,7 +1289,7 @@ static int cprime_merge_obj(CprimeObj* dst, CprimeObj* src, cstr* err) {
         }
       }
     } else {
-      d = cprime_obj_sym(dst, s->name);
+      d = cprime_obj_sym(dst, name_keep);
     }
     if (!d) { *err = "out of memory merging symbols"; return 0; }
     smap[i] = d->index;
@@ -1304,10 +1316,32 @@ static u32 cprime_build_combined(CprimeArgs* a, CprimeArena* arena,
     u8 kind = cprime_input_kind_at(a, i);
     CprimeObj* mod = 0;
     u32 rc = CPRIME_OK;
+    CprimeArena parse_arena;
+    CprimeArena unit_arena;
     if (cprime_kind_source(kind)) {
-      rc = cprime_compile_source_module(a, input, kind, arena, &mod, err);
+      // Translation-unit scratch dominates a C++ compile.  Release it after the
+      // finished object has been merged so a multi-source link pays the sum of
+      // the emitted objects, not the sum of every unit's parser/emitter graph.
+      cprime_arena_init(&parse_arena, 64 * 1024);
+      cprime_arena_init(&unit_arena, 64 * 1024);
+      if (cprime_arena_full(&parse_arena) || cprime_arena_full(&unit_arena)) {
+        if (parse_arena.head) cprime_arena_free(&parse_arena);
+        if (unit_arena.head) cprime_arena_free(&unit_arena);
+        cprime_diag(err, "CPRIME0004", input, 0, 0,
+                    "translation-unit arena could not be allocated");
+        return CPRIME_E_INTERNAL;
+      }
+      rc = cprime_compile_source_module(a, input, kind, &parse_arena,
+                                        &unit_arena, &mod, err);
+      cprime_arena_free(&parse_arena);
     } else if (cprime_kind_asm(kind)) {
-      rc = cprime_assemble_file_module(a, input, kind, arena, &mod, err);
+      cprime_arena_init(&unit_arena, 64 * 1024);
+      if (cprime_arena_full(&unit_arena)) {
+        cprime_diag(err, "CPRIME0004", input, 0, 0,
+                    "translation-unit arena could not be allocated");
+        return CPRIME_E_INTERNAL;
+      }
+      rc = cprime_assemble_file_module(a, input, kind, &unit_arena, &mod, err);
     } else {
       cstr lerr = 0;
       if (!cprime_obj_load_link_file(all, input, !a->resource_only, &lerr)) {
@@ -1317,13 +1351,18 @@ static u32 cprime_build_combined(CprimeArgs* a, CprimeArena* arena,
       }
       continue;
     }
-    if (rc != CPRIME_OK) return rc;
+    if (rc != CPRIME_OK) {
+      cprime_arena_free(&unit_arena);
+      return rc;
+    }
     cstr merr = 0;
     if (!mod || !cprime_merge_obj(all, mod, &merr)) {
+      cprime_arena_free(&unit_arena);
       cprime_diag(err, "CPRIME0031", input, 0, 0,
               merr ? merr : "cannot merge translation unit");
       return CPRIME_E_INTERNAL;
     }
+    cprime_arena_free(&unit_arena);
   }
 
   cstr* resolved = (cstr*)cprime_alloc0(arena, (a->libs.n + 1) * sizeof(cstr), 8);
@@ -1601,6 +1640,7 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
     // C++ naming made that explicit: without this, clKhashp.c defined a
     // decorated `khp_init` while its C++ callers referred to the C name.
     p->clink_depth = c_input ? 1 : 0;
+    p->c_mode = (u8)(c_input ? 1 : 0);
 
     cprime_parse_unit(p);
     // A program needs somewhere to start; saying so is clearer than letting the
