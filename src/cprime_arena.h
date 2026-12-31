@@ -47,6 +47,11 @@ struct CprimeArena {
   u64           total;  // bytes handed out, the memory number the gates want
   u64           chunks;
   int           failed; // an allocation gave up; the caller diagnoses once
+  // The most recent membership hit.  Name lookup asks about the same small set
+  // of template-parameter spellings repeatedly, so this turns the common answer
+  // into one range check instead of walking every arena chunk.
+  const u8*     recent_base;
+  u64           recent_cap;
 };
 
 static CprimeArenaChunk* cprime_arena_chunk_new_min(u64 bytes, u64 min) {
@@ -87,6 +92,8 @@ static void cprime_arena_free(CprimeArena* a) {
   a->total = 0;
   a->chunks = 0;
   a->failed = 0;
+  a->recent_base = 0;
+  a->recent_cap = 0;
 }
 
 static void cprime_arena_init(CprimeArena* a, u64 bytes) {
@@ -99,6 +106,8 @@ static void cprime_arena_init(CprimeArena* a, u64 bytes) {
   a->total = 0;
   a->chunks = a->head ? 1 : 0;
   a->failed = a->head ? 0 : 1;
+  a->recent_base = 0;
+  a->recent_cap = 0;
 }
 
 // align must be a power of two.  Returns 0 when the operating system refuses a
@@ -138,12 +147,20 @@ static int cprime_arena_full(const CprimeArena* a) {
   return a->head == 0 || a->failed;
 }
 
-static int cprime_arena_contains(const CprimeArena* a, const void* p) {
+static int cprime_arena_contains(CprimeArena* a, const void* p) {
   if (!a || !p) return 0;
   u64 at = (u64)p;
+  if (a->recent_base) {
+    u64 recent = (u64)a->recent_base;
+    if (at >= recent && at < recent + a->recent_cap) return 1;
+  }
   for (CprimeArenaChunk* c = a->head; c; c = c->next) {
     u64 base = (u64)c->base;
-    if (at >= base && at < base + c->cap) return 1;
+    if (at >= base && at < base + c->cap) {
+      a->recent_base = c->base;
+      a->recent_cap = c->cap;
+      return 1;
+    }
   }
   return 0;
 }

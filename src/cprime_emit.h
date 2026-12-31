@@ -300,8 +300,8 @@ static u32 cprime_obj_hash(cstr s) {
 
 // Every symbol in the module is found by name, because a call to a function that
 // has not been parsed yet is the normal case in a single pass.
-static CprimeOutSym* cprime_obj_sym_find(CprimeObj* o, cstr name) {
-  u32 b = cprime_obj_hash(name) & (o->sym_cap - 1);
+static CprimeOutSym* cprime_obj_sym_find_h(CprimeObj* o, cstr name, u32 hash) {
+  u32 b = hash & (o->sym_cap - 1);
   for (u32 i = o->sym_hash[b]; i; ) {
     CprimeOutSym* s = o->syms[i - 1];
     if (cprime_eq(s->name, name)) return s;
@@ -310,8 +310,34 @@ static CprimeOutSym* cprime_obj_sym_find(CprimeObj* o, cstr name) {
   return 0;
 }
 
+static CprimeOutSym* cprime_obj_sym_find(CprimeObj* o, cstr name) {
+  return cprime_obj_sym_find_h(o, name, cprime_obj_hash(name));
+}
+
+static int cprime_obj_sym_hash_grow(CprimeObj* o, u32 cap) {
+  u32* grown = (u32*)cprime_alloc0(o->arena, (u64)cap * sizeof(u32), 8);
+  if (!grown) return 0;
+  for (u32 b = 0; b < o->sym_cap; b++) {
+    u32 i = o->sym_hash[b];
+    while (i) {
+      CprimeOutSym* s = o->syms[i - 1];
+      u32 next = s->next;
+      u32 nb = cprime_obj_hash(s->name) & (cap - 1);
+      u32* tail = &grown[nb];
+      while (*tail) tail = &o->syms[*tail - 1]->next;
+      s->next = 0;
+      *tail = i;
+      i = next;
+    }
+  }
+  o->sym_hash = grown;
+  o->sym_cap = cap;
+  return 1;
+}
+
 static CprimeOutSym* cprime_obj_sym(CprimeObj* o, cstr name) {
-  u32 b = cprime_obj_hash(name) & (o->sym_cap - 1);
+  u32 hash = cprime_obj_hash(name);
+  u32 b = hash & (o->sym_cap - 1);
   for (u32 i = o->sym_hash[b]; i; ) {
     CprimeOutSym* s = o->syms[i - 1];
     if (cprime_eq(s->name, name)) return s;
@@ -326,6 +352,12 @@ static CprimeOutSym* cprime_obj_sym(CprimeObj* o, cstr name) {
     o->syms = grown;
     o->sym_max = cap;
   }
+  // Keep the name index below one-half load.  It used to stay at its original
+  // 1024 buckets forever while syms grew, so large CL objects paid a long chain
+  // walk for every forward symbol reference.
+  if ((o->nsyms + 1) * 2 >= o->sym_cap)
+    (void)cprime_obj_sym_hash_grow(o, o->sym_cap * 2);
+  b = hash & (o->sym_cap - 1);
   CprimeOutSym* s = (CprimeOutSym*)cprime_alloc0(o->arena, sizeof(CprimeOutSym), 8);
   if (!s) return 0;
   // Object symbols own their spelling.  Translation skips a separate parser

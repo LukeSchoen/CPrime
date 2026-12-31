@@ -23,6 +23,12 @@ struct CprimePending;
 // (the table is consulted in cprime_instantiate_ex after the arguments bind).
 struct CprimeFuncSpec;
 
+struct CprimeSym;
+struct CprimeMemberEntry {
+  CprimeSym* sym;
+  CprimeMemberEntry* next;
+};
+
 struct CprimeSym {
   const char* name;
   const char* asm_name;
@@ -112,6 +118,15 @@ struct CprimeSym {
   CprimeType*    pack_types[4];
   u8         npack_names;
   CprimeSym*      members;     // a class or namespace scope
+  // Namespace symbols are the durable form of their member list; scopes over
+  // them are borrowed and may be discarded and recreated.  The index therefore
+  // lives on the symbol, with its own chain link so it does not interfere with
+  // the one a live scope owns.
+  CprimeMemberEntry** member_buckets;
+  CprimeSym*      member_index_head;
+  CprimeSym*      member_index_tail;
+  u32             member_nbuckets;
+  u32             member_count;
   CprimeSym*      ovl;         // the next overload with the same name in this scope
   CprimeTmpl*     tmpl;        // a template: its parameter list and captured body
   CprimeSym*      next;        // the next declaration in this scope
@@ -153,6 +168,7 @@ struct CprimeScope {
   CprimeSym**  buckets;
   u32      nbuckets;
   u32      count;
+  u32      using_count;
   int      borrowed;
   // The class whose members belong *at this scope*: the class's own name lookup
   // sits between the innermost block and the enclosing namespace
@@ -161,6 +177,17 @@ struct CprimeScope {
   // own data members through this, and a *namespace-scope* name of the same
   // spelling (`std::count`, `std::size`) must not win over them.
   CprimeSym*   owner;
+  CprimeSym*   ns_owner;
+};
+
+// Memoised class-name -> declaration-scope lookup for ADL and default-argument
+// replay.  Namespace changes bump decl_scope_epoch, so every entry is validated
+// against the same live state the uncached walk would inspect.
+struct CprimeDeclScopeCache {
+  cstr name;
+  CprimeScope* scope;
+  u32 epoch;
+  CprimeDeclScopeCache* next;
 };
 
 // Every scope starts the same way, wherever it is built: on the C stack in a
@@ -174,8 +201,10 @@ static void cprime_scope_open(CprimeScope* s, CprimeScope* parent) {
   s->buckets = 0;
   s->nbuckets = 0;
   s->count = 0;
+  s->using_count = 0;
   s->borrowed = 0;
   s->owner = 0;
+  s->ns_owner = 0;
 }
 
 // A parsed value: the type, where it lives, and whether that place is an
@@ -354,6 +383,16 @@ struct CprimeDefer {
   CprimeTmplEnv env;
   int       has_env;
   u8        done;        // the body has been emitted (the drain may revisit)
+  // The relocation-use check runs on every drain.  A found object symbol and
+  // the hash of its assembler name do not change, and a miss only needs another
+  // lookup after the object has acquired another symbol.
+  CprimeOutSym* obj_sym;
+  u32       obj_nsyms;
+  u32       fn_asm_h;
+  u8        obj_sym_checked;
+  u8        fn_asm_h_ready;
+  u8        move_checked;
+  u32       sibling_generation;
   CprimeDefer*  next;
 };
 
@@ -444,11 +483,17 @@ struct CprimeTmpl {
   CprimeOolData* ooldata;             // out-of-line static data member definitions
   u32     head_name;              // a captured qualified declarator's own name
                                   // token (a constructor template starts there)
+  // The class-template name index links the same nodes as p->tmpls in the same
+  // order (newest first), without stopping on every function/value template.
+  u32         name_h;
+  CprimeTmpl* name_next;
   CprimeTmpl* next;
 };
 
 // One class-template instantiation: the argument types it was made with and the
 // record type it produced, so `Box<int>` twice is one type.
+enum { CPRIME_TINST_BUCKETS = 1024 };
+
 struct CprimeClassInstance {
   CprimeTmpl*          tm;
   CprimeType*          args[8];
@@ -537,6 +582,9 @@ struct CprimeTmplInstance {
   CprimeType*         binds[8];
   CprimeSym*          fn;
   u8              selected; // chosen by overload resolution, not merely built
+  u32             asm_h;
+  CprimeTmplInstance* fn_hnext;
+  CprimeTmplInstance* name_hnext;
   CprimeTmplInstance* next;
 };
 
@@ -732,7 +780,14 @@ struct CprimeP {
   CprimeDefer*   defer_first;
   CprimeDefer*   defer_tail;
   CprimeTmpl*    tmpls;         // every function template seen, oldest first
+  CprimeDeclScopeCache** decl_scope_buckets;
+  u32            decl_scope_epoch;
+  CprimeTmpl**   tmpl_name_buckets;
+  u32            tmpl_name_nbuckets;
+  u32            tmpl_name_count;
   CprimeTmplInstance* tinsts;   // every instantiation, so a call twice is one body
+  CprimeTmplInstance* tinst_fn_buckets[CPRIME_TINST_BUCKETS];
+  CprimeTmplInstance* tinst_name_buckets[CPRIME_TINST_BUCKETS];
   CprimeTmplEnv* tmpl_env;      // the active template substitution, or 0
   int        declare_only;  // a replay that declares a function but not its body
   // A function-template replay uses this stable linker name instead of the
@@ -785,6 +840,7 @@ struct CprimeP {
   i64        lit_addr[CPRIME_LIT_MAX];  // the evaluator's cell, 0 until one is made
   CprimeDefer*   pend_defers;   // instance member bodies waiting to be emitted
   CprimeDefer**  pend_defers_tail;
+  u32            defer_generation;
   u32        inst_steps;    // instantiations so far: the runaway budget (G4.4)
   u32        inst_depth;    // how deeply instantiations are nested right now
   // A converting-constructor search in progress.  The record-to-record rank row
@@ -1168,6 +1224,254 @@ static void cprime_scope_index_add(CprimeScope* s, CprimeSym* y) {
   s->buckets[h] = y;
 }
 
+static void cprime_ns_index_build(CprimeP* p, CprimeScope* s, CprimeSym* ns, u32 cap) {
+  CprimeMemberEntry** b = (CprimeMemberEntry**)cprime_alloc0(
+      p->c->arena, (u64)cap * sizeof(CprimeMemberEntry*), 8);
+  if (!b) return;
+  u32 n = 0;
+  for (CprimeSym* y = s->first; y; y = y->next) {
+    CprimeMemberEntry* e = (CprimeMemberEntry*)cprime_alloc0(
+        p->c->arena, sizeof(CprimeMemberEntry), 8);
+    if (!e) { ns->member_buckets = 0; ns->member_nbuckets = 0; ns->member_count = 0; return; }
+    u32 h = y->name_h & (cap - 1);
+    CprimeMemberEntry** slot = &b[h];
+    while (*slot) slot = &(*slot)->next;
+    e->sym = y;
+    e->next = 0;
+    *slot = e;
+    n++;
+  }
+  ns->member_buckets = b;
+  ns->member_nbuckets = cap;
+  ns->member_count = n;
+}
+
+static void cprime_ns_index_add(CprimeP* p, CprimeScope* s, CprimeSym* y) {
+  CprimeSym* ns = s ? s->ns_owner : 0;
+  if (!ns) return;
+  if (!ns->member_buckets || ns->member_count >= ns->member_nbuckets) {
+    cprime_ns_index_build(p, s, ns, ns->member_nbuckets ? ns->member_nbuckets * 2 : 32);
+    return;
+  }
+  CprimeMemberEntry* e = (CprimeMemberEntry*)cprime_alloc0(
+      p->c->arena, sizeof(CprimeMemberEntry), 8);
+  if (!e) { ns->member_buckets = 0; ns->member_nbuckets = 0; ns->member_count = 0; return; }
+  u32 h = y->name_h & (ns->member_nbuckets - 1);
+  e->sym = y;
+  e->next = ns->member_buckets[h];
+  ns->member_buckets[h] = e;
+  ns->member_count++;
+}
+
+static CprimeSym* cprime_ns_member_find(CprimeSym* ns, cstr name, u32 h) {
+  if (!ns) return 0;
+  if (ns->member_buckets) {
+    for (CprimeMemberEntry* e = ns->member_buckets[h & (ns->member_nbuckets - 1)];
+         e; e = e->next) {
+      CprimeSym* y = e->sym;
+      if (y->name_h == h && y->name && str_eq(y->name, name)) return y;
+    }
+    return 0;
+  }
+  for (CprimeSym* y = ns->members; y; y = y->next) {
+    if (y->name_h == h && y->name && str_eq(y->name, name)) return y;
+  }
+  return 0;
+}
+
+static CprimeSym* cprime_ns_member_find_tok(CprimeSym* ns, const CprimeTok* name, u32 h) {
+  if (!ns) return 0;
+  if (ns->member_buckets) {
+    for (CprimeMemberEntry* e = ns->member_buckets[h & (ns->member_nbuckets - 1)];
+         e; e = e->next) {
+      CprimeSym* y = e->sym;
+      if (y->name_h != h || !y->name) continue;
+      if (cprime_eq_n(y->name, name->text, name->len)
+          && y->name[name->len] == 0) return y;
+    }
+    return 0;
+  }
+  for (CprimeSym* y = ns->members; y; y = y->next) {
+    if (y->name_h != h || !y->name) continue;
+    if (cprime_eq_n(y->name, name->text, name->len)
+        && y->name[name->len] == 0) return y;
+  }
+  return 0;
+}
+
+// Class member lists are append-only while a body is recorded, but they can
+// also be prepended or replaced by synthesized members.  Keep the index in
+// step with the list: extend it when the tail grew, rebuild it when the head
+// changed.  Each bucket preserves list order, so the first exact match is the
+// same node the linear walk returned.
+static void cprime_class_member_reindex(CprimeP* p, CprimeSym* cls, u32 cap) {
+  CprimeMemberEntry** b = (CprimeMemberEntry**)cprime_alloc0(
+      p->c->arena, (u64)cap * sizeof(CprimeMemberEntry*), 8);
+  if (!b) return;
+  CprimeSym* tail = 0;
+  u32 n = 0;
+  for (CprimeSym* y = cls->members; y; y = y->next) {
+    CprimeMemberEntry* e = (CprimeMemberEntry*)cprime_alloc0(
+        p->c->arena, sizeof(CprimeMemberEntry), 8);
+    if (!e) { cls->member_buckets = 0; cls->member_nbuckets = 0; cls->member_count = 0; return; }
+    u32 h = y->name_h & (cap - 1);
+    CprimeMemberEntry** slot = &b[h];
+    while (*slot) slot = &(*slot)->next;
+    e->sym = y;
+    e->next = 0;
+    *slot = e;
+    tail = y;
+    n++;
+  }
+  cls->member_buckets = b;
+  cls->member_nbuckets = cap;
+  cls->member_count = n;
+  cls->member_index_head = cls->members;
+  cls->member_index_tail = tail;
+}
+
+static void cprime_class_member_index(CprimeP* p, CprimeSym* cls) {
+  if (!cls) return;
+  if (!cls->member_buckets || cls->member_index_head != cls->members) {
+    cprime_class_member_reindex(p, cls, 32);
+    return;
+  }
+  CprimeSym* tail = cls->member_index_tail;
+  if (!tail || !tail->next) return;
+  for (CprimeSym* y = tail->next; y; y = y->next) {
+    CprimeMemberEntry* e = (CprimeMemberEntry*)cprime_alloc0(
+        p->c->arena, sizeof(CprimeMemberEntry), 8);
+    if (!e) { cls->member_buckets = 0; cls->member_nbuckets = 0; cls->member_count = 0; return; }
+    u32 h = y->name_h & (cls->member_nbuckets - 1);
+    CprimeMemberEntry** slot = &cls->member_buckets[h];
+    while (*slot) slot = &(*slot)->next;
+    e->sym = y;
+    e->next = 0;
+    *slot = e;
+    cls->member_count++;
+    tail = y;
+  }
+  cls->member_index_tail = tail;
+}
+
+static CprimeSym* cprime_class_member_find_tok(CprimeP* p, CprimeSym* cls,
+                                               const CprimeTok* name, int skip_special) {
+  if (!cls) return 0;
+  cprime_class_member_index(p, cls);
+  u32 h = cprime_name_hash_n(name->text, name->len) | 1u;
+  CprimeSym* got = 0;
+  for (CprimeMemberEntry* e = cls->member_buckets
+                                ? cls->member_buckets[h & (cls->member_nbuckets - 1)]
+                                : 0;
+       e; e = e->next) {
+    CprimeSym* y = e->sym;
+    if (y->name_h != h || !y->name) continue;
+    if (skip_special && (y->is_ctor || y->is_dtor)) continue;
+    if (cprime_eq_n(y->name, name->text, name->len) && y->name[name->len] == 0) {
+      got = y;
+      break;
+    }
+  }
+  if (!cls->member_buckets) {
+    for (CprimeSym* y = cls->members; y; y = y->next) {
+      if (y->name_h != h || !y->name) continue;
+      if (skip_special && (y->is_ctor || y->is_dtor)) continue;
+      if (cprime_eq_n(y->name, name->text, name->len) && y->name[name->len] == 0) {
+        got = y;
+        break;
+      }
+    }
+  }
+  return got;
+}
+
+static CprimeSym* cprime_class_member_find_cstr(CprimeP* p, CprimeSym* cls, cstr name) {
+  if (!cls) return 0;
+  cprime_class_member_index(p, cls);
+  u32 h = cprime_name_hash(name) | 1u;
+  CprimeSym* got = 0;
+  for (CprimeMemberEntry* e = cls->member_buckets
+                                ? cls->member_buckets[h & (cls->member_nbuckets - 1)]
+                                : 0;
+       e; e = e->next) {
+    CprimeSym* y = e->sym;
+    if (y->name_h == h && y->name && str_eq(y->name, name)) {
+      got = y;
+      break;
+    }
+  }
+  if (!cls->member_buckets) {
+    for (CprimeSym* y = cls->members; y; y = y->next) {
+      if (y->name_h == h && y->name && str_eq(y->name, name)) {
+        got = y;
+        break;
+      }
+    }
+  }
+  return got;
+}
+
+// Class templates are also reachable from the unit-wide template list because
+// a template declared in a namespace that has already closed is not in the
+// current scope chain.  Walking every function/value template for every name
+// that missed file scope made that fallback the hottest path in large CL
+// units.  This index contains only named class templates, in the same newest-
+// first order as p->tmpls; collisions and the exact comparison below preserve
+// lookup results.
+enum { CPRIME_TMPL_NAME_BUCKETS = 64 };
+
+static void cprime_tmpl_name_rehash(CprimeP* p, u32 cap) {
+  CprimeTmpl** b = (CprimeTmpl**)cprime_alloc0(
+      p->c->arena, (u64)cap * sizeof(CprimeTmpl*), 8);
+  if (!b) return;
+  u32 n = 0;
+  for (CprimeTmpl* tm = p->tmpls; tm; tm = tm->next) {
+    if (!tm->is_class || !tm->name || !tm->sym) continue;
+    u32 h = cprime_name_hash(tm->name) | 1u;
+    tm->name_h = h;
+    CprimeTmpl** slot = &b[h & (cap - 1)];
+    while (*slot) slot = &(*slot)->name_next;
+    tm->name_next = 0;
+    *slot = tm;
+    n++;
+  }
+  p->tmpl_name_buckets = b;
+  p->tmpl_name_nbuckets = cap;
+  p->tmpl_name_count = n;
+}
+
+static void cprime_tmpl_add(CprimeP* p, CprimeTmpl* tm) {
+  tm->next = p->tmpls;
+  p->tmpls = tm;
+  if (!tm->is_class || !tm->name || !tm->sym) return;
+  if (!p->tmpl_name_buckets || p->tmpl_name_count >= p->tmpl_name_nbuckets) {
+    cprime_tmpl_name_rehash(p, p->tmpl_name_nbuckets
+                                  ? p->tmpl_name_nbuckets * 2
+                                  : CPRIME_TMPL_NAME_BUCKETS);
+    return;
+  }
+  tm->name_h = cprime_name_hash(tm->name) | 1u;
+  u32 b = tm->name_h & (p->tmpl_name_nbuckets - 1);
+  tm->name_next = p->tmpl_name_buckets[b];
+  p->tmpl_name_buckets[b] = tm;
+  p->tmpl_name_count++;
+}
+
+static void cprime_tinst_add(CprimeP* p, CprimeTmplInstance* ti) {
+  ti->next = p->tinsts;
+  p->tinsts = ti;
+  if (!ti->fn) return;
+  u64 fp = (u64)ti->fn >> 4;
+  u32 fb = (u32)(fp ^ (fp >> 32)) & (CPRIME_TINST_BUCKETS - 1);
+  ti->fn_hnext = p->tinst_fn_buckets[fb];
+  p->tinst_fn_buckets[fb] = ti;
+  if (!ti->fn->asm_name || !ti->fn->asm_name[0]) return;
+  ti->asm_h = cprime_name_hash(ti->fn->asm_name) | 1u;
+  u32 nb = ti->asm_h & (CPRIME_TINST_BUCKETS - 1);
+  ti->name_hnext = p->tinst_name_buckets[nb];
+  p->tinst_name_buckets[nb] = ti;
+}
+
 static cstr cprime_punct_spelling(u32 id) {
   for (u32 i = 0; k_punct[i].spelling; i++) {
     if (k_punct[i].id == id) return k_punct[i].spelling;
@@ -1411,9 +1715,8 @@ static CprimeSym* cprime_instance_member(CprimeP* p, CprimeType* inst, const Cpr
   cprime_complete_class_instance(p, inst);
   if (p->failed) return 0;
   if (inst->def) {
-    for (CprimeSym* q = inst->def->members; q; q = q->next) {
-      if (q->name && cprime_eq_n(q->name, name->text, name->len) && q->name[name->len] == 0) return q;
-    }
+    CprimeSym* q = cprime_class_member_find_tok(p, inst->def, name, 0);
+    if (q) return q;
   }
   // An inherited member is found in a base subobject: `struct D : B {}` reaches
   // `B`'s `static const value` through D (the `is_same : true_type` shape), and
@@ -1436,8 +1739,9 @@ static CprimeSym* cprime_class_find_member(CprimeP* p, CprimeType* cls, cstr nam
   if (!cls || cls->kind != CPRIME_TY_RECORD) return 0;
   cprime_complete_class_instance(p, cls);
   if (p->failed) return 0;
-  if (cls->def) for (CprimeSym* q = cls->def->members; q; q = q->next) {
-    if (q->name && str_eq(q->name, name)) return q;
+  if (cls->def) {
+    CprimeSym* q = cprime_class_member_find_cstr(p, cls->def, name);
+    if (q) return q;
   }
   for (u32 i = 0; i < cls->nbases; i++) {
     CprimeSym* f = cprime_class_find_member(p, cls->bases[i].ty, name);
@@ -1459,6 +1763,14 @@ static CprimeSym* cprime_scope_find_in(CprimeScope* s, cstr name) {
         if (y->tmpl && y->tmpl->is_class && y->tmpl->sym) return y->tmpl->sym;
         return y;
       }
+    }
+    return 0;
+  }
+  if (s->borrowed && s->ns_owner && s->ns_owner->member_buckets) {
+    CprimeSym* y = cprime_ns_member_find(s->ns_owner, name, h);
+    if (y) {
+      if (y->tmpl && y->tmpl->is_class && y->tmpl->sym) return y->tmpl->sym;
+      return y;
     }
     return 0;
   }
@@ -1484,6 +1796,14 @@ static CprimeSym* cprime_scope_find_tok(CprimeScope* s, const CprimeTok* name) {
     }
     return 0;
   }
+  if (s->borrowed && s->ns_owner && s->ns_owner->member_buckets) {
+    CprimeSym* y = cprime_ns_member_find_tok(s->ns_owner, name, h);
+    if (y) {
+      if (y->tmpl && y->tmpl->is_class && y->tmpl->sym) return y->tmpl->sym;
+      return y;
+    }
+    return 0;
+  }
   for (CprimeSym* y = s->first; y; y = y->next) {
     if (y->name_h != h) continue;
     if (cprime_eq_n(y->name, name->text, name->len) && y->name[name->len] == 0) {
@@ -1502,30 +1822,26 @@ static CprimeSym* cprime_scope_find_tok(CprimeScope* s, const CprimeTok* name) {
 // (`Base<Ts...> inner;` inside `struct Derived : Base<Ts...>` must still read
 // `Base` as the template - tests/cpp/class_packs.cpp), so those two are skipped
 // exactly as `cprime_sym_is_own_name` skips the class's own name in its own list.
-static CprimeSym* cprime_base_member_named(CprimeType* t, const CprimeTok* name) {
+static CprimeSym* cprime_base_member_named(CprimeP* p, CprimeType* t, const CprimeTok* name) {
   if (!t) return 0;
   t = cprime_strip_cv(t);
   if (t->def) {
-    for (CprimeSym* q = t->def->members; q; q = q->next) {
-      if (!q->name || q->is_ctor || q->is_dtor) continue;
-      if (cprime_eq_n(q->name, name->text, name->len) && q->name[name->len] == 0) return q;
-    }
+    CprimeSym* q = cprime_class_member_find_tok(p, t->def, name, 1);
+    if (q) return q;
   }
   for (u32 i = 0; i < t->nbases; i++) {
-    CprimeSym* f = cprime_base_member_named(t->bases[i].ty, name);
+    CprimeSym* f = cprime_base_member_named(p, t->bases[i].ty, name);
     if (f) return f;
   }
-  if (t->base && t->base->kind == CPRIME_TY_RECORD) return cprime_base_member_named(t->base, name);
+  if (t->base && t->base->kind == CPRIME_TY_RECORD)
+    return cprime_base_member_named(p, t->base, name);
   return 0;
 }
 
-static CprimeSym* cprime_class_member_named(CprimeSym* cls, const CprimeTok* name) {
+static CprimeSym* cprime_class_member_named(CprimeP* p, CprimeSym* cls, const CprimeTok* name) {
   if (!cls) return 0;
-  u32 h = cprime_name_hash_n(name->text, name->len) | 1u;
-  for (CprimeSym* y = cls->members; y; y = y->next) {
-    if (y->name_h != h) continue;
-    if (cprime_eq_n(y->name, name->text, name->len) && y->name[name->len] == 0) return y;
-  }
+  CprimeSym* found = cprime_class_member_find_tok(p, cls, name, 0);
+  if (found) return found;
   // A member *inherited* from a base: class-scope lookup reaches a base
   // subobject's members ([class.member.lookup]), which is how
   // `struct Derived : Base { char data[3][Height]; };` reads `Base::Height` in
@@ -1536,7 +1852,7 @@ static CprimeSym* cprime_class_member_named(CprimeSym* cls, const CprimeTok* nam
   if (cls->type) {
     CprimeType* ct = cprime_strip_cv(cls->type);
     if (ct && ct->kind == CPRIME_TY_RECORD) {
-      CprimeSym* f = cprime_base_member_named(ct, name);
+      CprimeSym* f = cprime_base_member_named(p, ct, name);
       if (f) return f;
     }
   }
@@ -1562,6 +1878,7 @@ static int cprime_sym_is_own_name(CprimeSym* cls, cstr text, u64 len) {
 }
 
 static CprimeSym* cprime_scope_using_in(CprimeScope* s, cstr name) {
+  if (!s || !s->using_count) return 0;
   for (CprimeSym* u = s ? s->first : 0; u; u = u->next) {
     if (u->kind != CPRIME_SYM_USING || !u->members) continue;
     for (CprimeSym* m = u->members; m; m = m->next) {
@@ -1574,6 +1891,7 @@ static CprimeSym* cprime_scope_using_in(CprimeScope* s, cstr name) {
 }
 
 static CprimeSym* cprime_scope_using_tok(CprimeScope* s, const CprimeTok* name) {
+  if (!s || !s->using_count) return 0;
   for (CprimeSym* u = s ? s->first : 0; u; u = u->next) {
     if (u->kind != CPRIME_SYM_USING || !u->members) continue;
     for (CprimeSym* m = u->members; m; m = m->next) {
@@ -1636,7 +1954,7 @@ static CprimeSym* cprime_find(CprimeP* p, const CprimeTok* name) {
     // into "expected ';'" (`tests/cpp/operators.cpp`).  The tag declared where
     // the class is defined is the type name, and the chain reaches it.
     if (s->owner && !cprime_sym_is_own_name(s->owner, name->text, name->len)) {
-      y = cprime_class_member_named(s->owner, name);
+      y = cprime_class_member_named(p, s->owner, name);
       if (y) return y;
     }
   }
@@ -1647,10 +1965,20 @@ static CprimeSym* cprime_find(CprimeP* p, const CprimeTok* name) {
       return y;
     }
   }
-  for (CprimeTmpl* tm = p->tmpls; tm; tm = tm->next) {
-    if (!tm->is_class || !tm->name || !tm->sym) continue;
-    if (cprime_eq_n(tm->name, name->text, name->len) && tm->name[name->len] == 0) {
-      return tm->sym;
+  if (p->tmpl_name_buckets) {
+    u32 h = cprime_name_hash_n(name->text, name->len) | 1u;
+    for (CprimeTmpl* tm = p->tmpl_name_buckets[h & (p->tmpl_name_nbuckets - 1)];
+         tm; tm = tm->name_next) {
+      if (tm->name_h != h || !tm->is_class || !tm->name || !tm->sym) continue;
+      if (cprime_eq_n(tm->name, name->text, name->len) && tm->name[name->len] == 0)
+        return tm->sym;
+    }
+  } else {
+    for (CprimeTmpl* tm = p->tmpls; tm; tm = tm->next) {
+      if (!tm->is_class || !tm->name || !tm->sym) continue;
+      if (cprime_eq_n(tm->name, name->text, name->len) && tm->name[name->len] == 0) {
+        return tm->sym;
+      }
     }
   }
   // A function body has `class_sym`/`cls` but no scope carrying `owner`, so the
@@ -1662,7 +1990,7 @@ static CprimeSym* cprime_find(CprimeP* p, const CprimeTok* name) {
       && p->class_sym->type
       && cprime_strip_cv(p->class_sym->type)->kind == CPRIME_TY_RECORD)
     return p->class_sym;
-  return cprime_class_member_named(p->class_sym, name);
+  return cprime_class_member_named(p, p->class_sym, name);
 }
 
 static CprimeSym* cprime_sym_new(CprimeP* p, cstr name, CprimeType* ty, u32 kind) {
@@ -1684,6 +2012,10 @@ static void cprime_declare(CprimeP* p, CprimeSym* y) {
   y->next = s->first;
   s->first = y;
   s->count++;
+  if (y->kind == CPRIME_SYM_USING) s->using_count++;
+  if (y->kind == CPRIME_SYM_NAMESPACE || (s->borrowed && s->ns_owner))
+    p->decl_scope_epoch++;
+  if (s->borrowed && s->ns_owner) cprime_ns_index_add(p, s, y);
   if (s->buckets) {
     if (s->count > s->nbuckets) cprime_scope_index(p, s, s->nbuckets * 2);
     else cprime_scope_index_add(s, y);
@@ -7009,13 +7341,23 @@ static cstr cprime_str2(CprimeP* p, cstr a, cstr b) {
 // (one struct, N data members) grew 3.4x per doubling.  A probe that hits is
 // confirmed against the chain, so a hash collision can only cost a walk - it can
 // never change the name.
+struct CprimeAsmName {
+  cstr name;
+  CprimeAsmName* next;
+};
+
+struct CprimeAsmSlot {
+  u32 h;       // nonzero when occupied
+  CprimeAsmName* names;
+};
+
 struct CprimeAsmSet {
-  u32* h;      // the hashes handed out (0 is an empty slot)
+  CprimeAsmSlot* slots;
   u32  cap;    // a power of two
   u32  n;
 };
 
-static void cprime_asm_set_init(CprimeAsmSet* s) { s->h = 0; s->cap = 0; s->n = 0; }
+static void cprime_asm_set_init(CprimeAsmSet* s) { s->slots = 0; s->cap = 0; s->n = 0; }
 
 static u32 cprime_asm_hash(cstr s) {
   u32 h = 2166136261u;
@@ -7023,40 +7365,57 @@ static u32 cprime_asm_hash(cstr s) {
   return h | 1u;
 }
 
-static int cprime_asm_set_has(CprimeAsmSet* s, u32 h) {
-  if (!s->h || !s->cap) return 0;
+static CprimeAsmSlot* cprime_asm_set_find(CprimeAsmSet* s, u32 h) {
+  if (!s->slots || !s->cap) return 0;
   u32 k = h & (s->cap - 1);
   for (;;) {
-    if (!s->h[k]) return 0;
-    if (s->h[k] == h) return 1;
+    if (!s->slots[k].h) return 0;
+    if (s->slots[k].h == h) return &s->slots[k];
     k = (k + 1) & (s->cap - 1);
   }
 }
 
-static void cprime_asm_set_add(CprimeP* p, CprimeAsmSet* s, u32 h) {
+static void cprime_asm_set_add(CprimeP* p, CprimeAsmSet* s, cstr name) {
+  u32 h = cprime_asm_hash(name);
   if (!s->cap || (s->n + 1) * 2 >= s->cap) {
     u32 cap = s->cap ? s->cap * 2 : 64;
-    u32* t = (u32*)cprime_alloc0(p->c->arena, (u64)cap * sizeof(u32), 8);
+    CprimeAsmSlot* t = (CprimeAsmSlot*)cprime_alloc0(
+        p->c->arena, (u64)cap * sizeof(CprimeAsmSlot), 8);
     if (!t) return;              // out of memory: the caller's walk still answers
     for (u32 i = 0; i < s->cap; i++) {
-      if (!s->h[i]) continue;
-      u32 k = s->h[i] & (cap - 1);
-      while (t[k]) k = (k + 1) & (cap - 1);
-      t[k] = s->h[i];
+      if (!s->slots[i].h) continue;
+      u32 k = s->slots[i].h & (cap - 1);
+      while (t[k].h) k = (k + 1) & (cap - 1);
+      t[k] = s->slots[i];
     }
-    s->h = t;
+    s->slots = t;
     s->cap = cap;
   }
   u32 k = h & (s->cap - 1);
-  while (s->h[k]) k = (k + 1) & (s->cap - 1);
-  s->h[k] = h;
+  while (s->slots[k].h) k = (k + 1) & (s->cap - 1);
+  CprimeAsmName* n = (CprimeAsmName*)cprime_alloc0(
+      p->c->arena, sizeof(CprimeAsmName), 8);
+  if (!n) return;
+  s->slots[k].h = h;
+  s->slots[k].names = n;
+  n->name = name;
+  n->next = 0;
   s->n++;
 }
 
 // The exact test: is any member's assembler name `want`?  `set`, when the class
 // body is being read, answers "no" without a walk; "maybe" is confirmed here.
 static int cprime_member_asm_taken(CprimeSym* head, cstr want, CprimeAsmSet* set) {
-  if (set && !cprime_asm_set_has(set, cprime_asm_hash(want))) return 0;
+  if (set) {
+    CprimeAsmSlot* slot = cprime_asm_set_find(set, cprime_asm_hash(want));
+    if (!slot) return 0;
+    for (CprimeAsmName* n = slot->names; n; n = n->next) {
+      if (str_eq(n->name, want)) return 1;
+    }
+    // Preserve the exact-name confirmation against the live list if the hash
+    // matched a name the set has not recorded (a collision, or a member that
+    // predates the set).
+  }
   for (CprimeSym* m = head; m; m = m->next) {
     if (m->asm_name && str_eq(m->asm_name, want)) return 1;
   }
@@ -7077,7 +7436,7 @@ static cstr cprime_member_asm_name(CprimeP* p, CprimeSym* head, cstr name, cstr 
   int taken = 0;
   taken = cprime_member_asm_taken(head, base, set);
   if (!taken) {
-    if (set) cprime_asm_set_add(p, set, cprime_asm_hash(base));
+    if (set) cprime_asm_set_add(p, set, base);
     return base;
   }
   u32 n = 2;
@@ -7097,7 +7456,7 @@ static cstr cprime_member_asm_name(CprimeP* p, CprimeSym* head, cstr name, cstr 
     if (!clash) {
       char* keep = (char*)cprime_alloc(p->c->arena, k + 1, 1);
       for (u32 i = 0; i <= k; i++) keep[i] = buf[i];
-      if (set) cprime_asm_set_add(p, set, cprime_asm_hash(keep));
+      if (set) cprime_asm_set_add(p, set, keep);
       return keep;
     }
     n++;
@@ -7410,6 +7769,8 @@ static CprimeScope* cprime_freeze_scope(CprimeP* p, CprimeScope* s) {
     c->parent = 0;
     c->first = cprime_clone_syms(p, q->first);
     c->frozen = 1;
+    for (CprimeSym* y = c->first; y; y = y->next)
+      if (y->kind == CPRIME_SYM_USING) c->using_count++;
     *tail = c;
     tail = &c->parent;
   }
@@ -7928,8 +8289,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
         mts->access = access;
         *mtail = mts;
         mtail = &mts->next;
-        mtm->next = p->tmpls;
-        p->tmpls = mtm;
+        cprime_tmpl_add(p, mtm);
         p->tmpl_env = saved_menv;
         first_decl = 0;
         continue;
@@ -8036,8 +8396,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
         p->scope = out;
         cprime_declare(p, fts);
         p->scope = keep_scope;
-        mtm->next = p->tmpls;
-        p->tmpls = mtm;
+        cprime_tmpl_add(p, mtm);
         p->tmpl_env = saved_menv;
         first_decl = 0;
         continue;
@@ -8102,8 +8461,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       *mtail = mts;
       mtail = &mts->next;
       ty->n_members++;
-      mtm->next = p->tmpls;
-      p->tmpls = mtm;
+      cprime_tmpl_add(p, mtm);
       first_decl = 0;
       continue;
     }
@@ -8996,6 +9354,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
   for (CprimeDefer* df = deferred; df; df = df->next) {
     *p->pend_defers_tail = df;
     p->pend_defers_tail = &df->next;
+    p->defer_generation++;
   }
 }
 
@@ -16132,6 +16491,7 @@ static CprimeType* cprime_declarator_1(CprimeP* p, CprimeType* ty, CprimeTypeDec
     cprime_scope_open(&ns_scope, p->scope);
     ns_scope.first = qual_cls->members;
     ns_scope.borrowed = 1;
+    ns_scope.ns_owner = qual_cls;
     p->scope = &ns_scope;
     ty = cprime_type_suffix(p, ty);
     p->scope = ns_scope.parent;
@@ -24721,7 +25081,9 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
         // already in the candidate set and returns this cached instance when it
         // actually wins.  A written template-argument list has the same rule.
         int is_duplicate_instance = 0;
-        for (CprimeTmplInstance* ti = p->tinsts; ti; ti = ti->next) {
+        u64 ap = (u64)add >> 4;
+        u32 ab = (u32)(ap ^ (ap >> 32)) & (CPRIME_TINST_BUCKETS - 1);
+        for (CprimeTmplInstance* ti = p->tinst_fn_buckets[ab]; ti; ti = ti->fn_hnext) {
           if (ti->fn != add || !ti->tm) continue;
           for (u32 aj = 0; aj < nall; aj++) {
             if (allc[aj]->kind == CPRIME_SYM_TEMPLATE
@@ -24891,16 +25253,30 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
   // for one argument type still be fine when it is never called.
   if (csym) {
     csym->used = 1;
-    for (CprimeTmplInstance* ti = p->tinsts; ti; ti = ti->next) {
-      if (ti->fn == csym
-          || (ti->fn && csym->asm_name && ti->fn->asm_name
-              && str_eq(ti->fn->asm_name, csym->asm_name)
-              && ti->fn->type && csym->type
-              && cprime_sig_type_same(ti->fn->type, csym->type))) {
-        if (ti->fn) ti->fn->used = 1;
-        ti->selected = 1;
-        break;
+    CprimeTmplInstance* selected = 0;
+    if (csym->asm_name && csym->asm_name[0]) {
+      u32 h = cprime_name_hash(csym->asm_name) | 1u;
+      for (CprimeTmplInstance* ti = p->tinst_name_buckets[h & (CPRIME_TINST_BUCKETS - 1)];
+           ti; ti = ti->name_hnext) {
+        if (ti->asm_h != h || !ti->fn || !ti->fn->asm_name) continue;
+        if (ti->fn == csym
+            || (str_eq(ti->fn->asm_name, csym->asm_name)
+                && ti->fn->type && csym->type
+                && cprime_sig_type_same(ti->fn->type, csym->type))) {
+          selected = ti;
+          break;
+        }
       }
+    } else {
+      u64 cp = (u64)csym >> 4;
+      u32 cb = (u32)(cp ^ (cp >> 32)) & (CPRIME_TINST_BUCKETS - 1);
+      for (CprimeTmplInstance* ti = p->tinst_fn_buckets[cb]; ti; ti = ti->fn_hnext) {
+        if (ti->fn == csym) { selected = ti; break; }
+      }
+    }
+    if (selected) {
+      if (selected->fn) selected->fn->used = 1;
+      selected->selected = 1;
     }
   }
   cprime_deduce_call_return(p, csym);
@@ -26454,7 +26830,10 @@ static CprimeSym* cprime_pick_binary_operator(CprimeP* p, cstr opname,
       // A concrete template instance already appended to the class is covered
       // by the primary template also present in this candidate set.
       int instance = 0;
-      for (CprimeTmplInstance* ti = p->tinsts; ti && !instance; ti = ti->next) {
+      u64 ap = (u64)add >> 4;
+      u32 ab = (u32)(ap ^ (ap >> 32)) & (CPRIME_TINST_BUCKETS - 1);
+      for (CprimeTmplInstance* ti = p->tinst_fn_buckets[ab];
+           ti && !instance; ti = ti->fn_hnext) {
         if (ti->fn != add) continue;
         for (u32 q = 0; q < nraw; q++)
           if (raw[q]->kind == CPRIME_SYM_TEMPLATE && raw[q]->tmpl == ti->tm) instance = 1;
@@ -27616,8 +27995,7 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
       generic_tm->outer = *p->tmpl_env;
       generic_tm->has_outer = 1;
     }
-    generic_tm->next = p->tmpls;
-    p->tmpls = generic_tm;
+    cprime_tmpl_add(p, generic_tm);
     op->tmpl = generic_tm;
   }
   *tail = op;
@@ -27670,6 +28048,7 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
     if (!p->pend_defers_tail) p->pend_defers_tail = &p->pend_defers;
     *p->pend_defers_tail = dd;
     p->pend_defers_tail = &dd->next;
+    p->defer_generation++;
   }
 
   tag->members = head;
@@ -27709,6 +28088,7 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
     if (!p->pend_defers_tail) p->pend_defers_tail = &p->pend_defers;
     *p->pend_defers_tail = df;
     p->pend_defers_tail = &df->next;
+    p->defer_generation++;
   }
   if (whole_initializer) {
     p->local_lambda_sym = object;
@@ -34528,6 +34908,7 @@ static int cprime_try_defaulted_member(CprimeP* p, CprimeSym* y, CprimeType* ft,
     if (!p->pend_defers_tail) p->pend_defers_tail = &p->pend_defers;
     *p->pend_defers_tail = df;
     p->pend_defers_tail = &df->next;
+    p->defer_generation++;
   }
   expect_punct(p, CPRIME_PP_SEMI,
                "expected ';' after a defaulted member definition");
@@ -36170,6 +36551,7 @@ static void cprime_linkage_namespace(CprimeP* p) {
   cprime_scope_open(inner, p->scope);
   inner->first = ns->members;
   inner->borrowed = 1;
+  inner->ns_owner = ns;
   int pushed = 0;
   if (p->ns_depth < 16) {
     p->ns_syms[p->ns_depth] = ns;
@@ -36178,6 +36560,7 @@ static void cprime_linkage_namespace(CprimeP* p) {
     pushed = 1;
   }
   p->scope = inner;
+  p->decl_scope_epoch++;
   while (!tk_punct(p, CPRIME_PP_RBRACE) && !tk_end(p)) {
     u32 before = p->at;
     if (eat_punct(p, CPRIME_PP_SEMI)) continue;
@@ -36199,6 +36582,7 @@ static void cprime_linkage_namespace(CprimeP* p) {
   }
   p->scope = inner->parent;
   if (pushed) p->ns_depth--;
+  p->decl_scope_epoch++;
 }
 
 static void cprime_global_declaration(CprimeP* p) {
@@ -36459,6 +36843,7 @@ static void cprime_global_declaration(CprimeP* p) {
           cprime_scope_open(&ns_scope, saved_scope);
           ns_scope.first = ns_owner->members;
           ns_scope.borrowed = 1;
+          ns_scope.ns_owner = ns_owner;
           p->scope = &ns_scope;
         }
       }
@@ -37683,13 +38068,13 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
     if (!p->pend_defers_tail) p->pend_defers_tail = &p->pend_defers;
     *p->pend_defers_tail = df;
     p->pend_defers_tail = &df->next;
+    p->defer_generation++;
     CprimeTmplInstance* ti = (CprimeTmplInstance*)cprime_alloc0(
         p->c->arena, sizeof(CprimeTmplInstance), 8);
     ti->tm = tm;
     for (u32 i = 0; i < 8; i++) ti->binds[i] = binds[i];
     ti->fn = fn;
-    ti->next = p->tinsts;
-    p->tinsts = ti;
+    cprime_tinst_add(p, ti);
     return fn;
   }
   CprimeTmplEnv* saved_env = p->tmpl_env;
@@ -37794,6 +38179,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
         if (!p->pend_defers_tail) p->pend_defers_tail = &p->pend_defers;
         *p->pend_defers_tail = df;
         p->pend_defers_tail = &df->next;
+        p->defer_generation++;
         if (fn->is_function_try) cprime_skip_function_try(p);
         else cprime_skip_braces(p);
       }
@@ -37810,8 +38196,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
   ti->tm = tm;
   for (u32 i = 0; i < 8; i++) ti->binds[i] = binds[i];
   ti->fn = fn;
-  ti->next = p->tinsts;
-  p->tinsts = ti;
+  cprime_tinst_add(p, ti);
   return fn;
 }
 
@@ -37922,8 +38307,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   ti->tm = tm;
   for (u32 i = 0; i < 8; i++) ti->binds[i] = binds[i];
   ti->fn = inst;
-  ti->next = p->tinsts;
-  p->tinsts = ti;
+  cprime_tinst_add(p, ti);
   if (!p->pending_tail) p->pending_tail = &p->pending;
   // Queue the body only when the declaration *had* one: `p->at` was left at the
   // body's `{` by the replay above, and a template *declared* without a body
@@ -38755,6 +39139,7 @@ static void cprime_out_of_line_def(CprimeP* p, CprimeType* cls, CprimeSym* tag,
   if (!p->pend_defers_tail) p->pend_defers_tail = &p->pend_defers;
   *p->pend_defers_tail = df;
   p->pend_defers_tail = &df->next;
+  p->defer_generation++;
 }
 
 // Replay one out-of-line *member template* definition against a class
@@ -39011,7 +39396,7 @@ static int cprime_complete_class_instance(CprimeP* p, CprimeType* ty) {
 // The scope a class's name was declared in: the file scope, or a namespace the
 // parser kept (the open namespaces outlive their closing brace, and the entries
 // are matched by name so a stale one cannot be mistaken for the answer).
-static CprimeScope* cprime_class_decl_scope(CprimeP* p, cstr name) {
+static CprimeScope* cprime_class_decl_scope_uncached(CprimeP* p, cstr name) {
   if (name && name[0]) {
     for (u32 i = 0; i < 16; i++) {
       if (p->ns_scopes[i] && cprime_scope_find_in(p->ns_scopes[i], name)) return p->ns_scopes[i];
@@ -39026,20 +39411,97 @@ static CprimeScope* cprime_class_decl_scope(CprimeP* p, cstr name) {
     // member list.  One level is enough for the shipped headers and the corpus;
     // a class two namespaces deep (`a::b::C`) still answers from the array when
     // that namespace is the most recent at its depth.
+    u32 h = cprime_name_hash(name) | 1u;
     for (CprimeSym* ns = p->file_scope.first; ns; ns = ns->next) {
       if (ns->kind != CPRIME_SYM_NAMESPACE || !ns->name || !ns->name[0]) continue;
-      for (CprimeSym* m = ns->members; m; m = m->next) {
-        if (!m->name || !str_eq(m->name, name)) continue;
+      if (cprime_ns_member_find(ns, name, h)) {
         CprimeScope* sc = (CprimeScope*)cprime_alloc0(p->c->arena, sizeof(CprimeScope), 8);
         if (!sc) return &p->file_scope;
         sc->first = ns->members;
         sc->borrowed = 1;
+        sc->ns_owner = ns;
         return sc;
       }
     }
     if (cprime_scope_find_in(&p->file_scope, name)) return &p->file_scope;
   }
   return &p->file_scope;
+}
+
+enum { CPRIME_DECL_SCOPE_BUCKETS = 256 };
+
+static CprimeScope* cprime_class_decl_scope(CprimeP* p, cstr name) {
+  if (!name || !name[0]) return &p->file_scope;
+  if (!p->decl_scope_buckets)
+    return cprime_class_decl_scope_uncached(p, name);
+  u32 b = cprime_name_hash(name) & (CPRIME_DECL_SCOPE_BUCKETS - 1);
+  CprimeDeclScopeCache* e = p->decl_scope_buckets[b];
+  while (e && !str_eq(e->name, name)) e = e->next;
+  if (e && e->epoch == p->decl_scope_epoch) return e->scope;
+  CprimeScope* sc = cprime_class_decl_scope_uncached(p, name);
+  if (!e) {
+    e = (CprimeDeclScopeCache*)cprime_alloc0(
+        p->c->arena, sizeof(CprimeDeclScopeCache), 8);
+    if (!e) return sc;
+    u64 n = cprime_len(name);
+    char* keep = (char*)cprime_alloc(p->c->arena, n + 1, 1);
+    if (!keep) return sc;
+    for (u64 i = 0; i <= n; i++) keep[i] = name[i];
+    e->name = keep;
+    e->next = p->decl_scope_buckets[b];
+    p->decl_scope_buckets[b] = e;
+  }
+  e->scope = sc;
+  e->epoch = p->decl_scope_epoch;
+  return sc;
+}
+
+static u32 cprime_defer_sibling_hash(CprimeDefer* d, int want_const) {
+  CprimeType* ft = d->fn->type;
+  u64 cls = (u64)d->cls;
+  u32 h = 2166136261u;
+  h = (h ^ (u32)cls) * 16777619u;
+  h = (h ^ (u32)(cls >> 32)) * 16777619u;
+  h = (h ^ d->fn->name_h) * 16777619u;
+  h = (h ^ ft->nparams) * 16777619u;
+  h = (h ^ (ft->variadic ? 1u : 0u)) * 16777619u;
+  h = (h ^ (want_const ? 1u : 0u)) * 16777619u;
+  return h;
+}
+
+static int cprime_defer_is_sibling(CprimeDefer* d, CprimeDefer* e) {
+  CprimeSym* s = e ? e->fn : 0;
+  if (!e || e->done || !s || s == d->fn || s->used) return 0;
+  if (e->cls != d->cls || !s->name || !str_eq(s->name, d->fn->name)
+      || !s->type || s->type->kind != CPRIME_TY_FUNC
+      || s->type->nparams != d->fn->type->nparams
+      || s->type->variadic != d->fn->type->variadic
+      || s->type->is_const_member == d->fn->type->is_const_member
+      || !s->asm_name || !d->fn->asm_name
+      || str_eq(s->asm_name, d->fn->asm_name))
+    return 0;
+  for (u32 q = 0; q < s->type->nparams; q++) {
+    if (!cprime_same_param(s->type->params[q], d->fn->type->params[q])) return 0;
+  }
+  return 1;
+}
+
+static CprimeSym* cprime_defer_find_sibling(CprimeDefer* d, CprimeDefer** list,
+                                            u32 n, const u32* head,
+                                            const u32* link, u32 cap) {
+  if (head && link && cap) {
+    u32 h = cprime_defer_sibling_hash(d, !d->fn->type->is_const_member);
+    for (u32 z = head[h & (cap - 1)]; z; z = link[z - 1]) {
+      CprimeDefer* e = list[z - 1];
+      if (cprime_defer_is_sibling(d, e)) return e->fn;
+    }
+    return 0;
+  }
+  for (u32 b = 0; b < n; b++) {
+    CprimeDefer* e = list[b];
+    if (cprime_defer_is_sibling(d, e)) return e->fn;
+  }
+  return 0;
 }
 
 // Emit the queued class-template member bodies whose member something used.
@@ -39067,13 +39529,45 @@ static int cprime_drain_class_defers(CprimeP* p) {
   // `Box<T>::twice`), so the queue is walked again until a pass emits nothing.
   u32 n = 0;
   for (CprimeDefer* d = q; d; d = d->next) n++;
+  u32 all_n = n;
+  CprimeDefer** all = (CprimeDefer**)cprime_alloc(
+      p->c->arena, (u64)(all_n + 1) * sizeof(CprimeDefer*), 8);
   CprimeDefer** list = (CprimeDefer**)cprime_alloc(p->c->arena, (u64)(n + 1) * sizeof(CprimeDefer*), 8);
-  if (!list) return any_emitted;
+  if (!all || !list) return any_emitted;
   u32 i = 0;
-  for (CprimeDefer* d = q; d; d = d->next) list[i++] = d;
+  for (CprimeDefer* d = q; d; d = d->next) all[i++] = d;
+  for (u32 k = 0; k < all_n; k++) list[k] = all[k];
   int emitted = 0;
-  u8* rel_used = 0;
+  u32 list_generation = p->defer_generation;
+  u32* rel_mark = 0;
   u32 rel_cap = 0;
+  u32 rel_generation = 0;
+  int clcpc = pp_lookup(p->pp, "clCPC", 5);
+  u32* sib_head = 0;
+  u32* sib_link = 0;
+  u32 sib_cap = 0;
+  if (clcpc && n > 1) {
+    sib_cap = 64;
+    while (sib_cap < n * 2) sib_cap *= 2;
+    sib_head = (u32*)cprime_alloc0(p->c->arena, (u64)sib_cap * sizeof(u32), 8);
+    sib_link = (u32*)cprime_alloc0(p->c->arena, (u64)n * sizeof(u32), 8);
+    if (!sib_head || !sib_link) {
+      sib_head = sib_link = 0;
+      sib_cap = 0;
+    } else {
+      for (u32 b = all_n; b-- > 0; ) {
+        CprimeDefer* e = all[b];
+        CprimeSym* s = e ? e->fn : 0;
+        if (!e || e->done || !s || !s->name || !s->type
+            || s->type->kind != CPRIME_TY_FUNC || !s->asm_name)
+          continue;
+        u32 h = cprime_defer_sibling_hash(e, s->type->is_const_member);
+        u32 slot = h & (sib_cap - 1);
+        sib_link[b] = sib_head[slot];
+        sib_head[slot] = b + 1;
+      }
+    }
+  }
   for (u32 pass = 0; pass <= n && !p->failed; pass++) {
     int pass_emitted = 0;
     // Resolve direct relocation uses first, then mirror the const/non-const
@@ -39084,20 +39578,31 @@ static int cprime_drain_class_defers(CprimeP* p) {
     if (p->obj->nsyms + 1 > rel_cap) {
       u32 cap = rel_cap ? rel_cap : 1024;
       while (cap < p->obj->nsyms + 1) cap *= 2;
-      rel_used = (u8*)cprime_alloc0(p->c->arena, cap, 1);
-      if (!rel_used) return any_emitted;
+      rel_mark = (u32*)cprime_alloc0(p->c->arena, (u64)cap * sizeof(u32), 8);
+      if (!rel_mark) return any_emitted;
       rel_cap = cap;
     }
-    for (u32 r = 0; r < rel_cap; r++) rel_used[r] = 0;
+    rel_generation++;
     for (u32 r = 0; r < p->obj->nrel; r++) {
       u32 si = p->obj->rel[r].sym;
-      if (si < rel_cap) rel_used[si] = 1;
+      if (si < rel_cap) rel_mark[si] = rel_generation;
     }
     for (u32 k = 0; k < n; k++) {
       CprimeDefer* d = list[k];
       if (d && !d->done && !d->fn->used && d->fn->asm_name) {
-        CprimeOutSym* os = cprime_obj_sym_find(p->obj, d->fn->asm_name);
-        if (os && os->index < rel_cap && rel_used[os->index]) d->fn->used = 1;
+        if (!d->fn_asm_h_ready) {
+          d->fn_asm_h = cprime_obj_hash(d->fn->asm_name);
+          d->fn_asm_h_ready = 1;
+        }
+        if (!d->obj_sym_checked
+            || (!d->obj_sym && d->obj_nsyms != p->obj->nsyms)) {
+          d->obj_sym = cprime_obj_sym_find_h(p->obj, d->fn->asm_name, d->fn_asm_h);
+          d->obj_nsyms = p->obj->nsyms;
+          d->obj_sym_checked = 1;
+        }
+        CprimeOutSym* os = d->obj_sym;
+        if (os && os->index < rel_cap && rel_mark[os->index] == rel_generation)
+          d->fn->used = 1;
       }
     }
     // CL's clCPC headers expose container member definitions only in provider
@@ -39107,16 +39612,20 @@ static int cprime_drain_class_defers(CprimeP* p) {
     // provider unit; otherwise the consumer's valid compilation produces a
     // symbol no object defines.  This stays lazy for ordinary builds and for
     // members whose body is not visible here.
-    if (pp_lookup(p->pp, "clCPC", 5)) {
+    if (clcpc) {
       for (u32 k = 0; k < n; k++) {
         CprimeDefer* d = list[k];
         CprimeSym* fn = d ? d->fn : 0;
         CprimeType* cls = d ? cprime_strip_cv(d->cls) : 0;
-        if (!fn || fn->defined || fn->used || !fn->is_ctor || !fn->type
+        if (d && d->move_checked) continue;
+        if (!fn || (fn->defined || fn->used) || !fn->is_ctor || !fn->type
             || fn->type->kind != CPRIME_TY_FUNC || fn->type->nparams != 1
             || !cls || cls->kind != CPRIME_TY_RECORD
-            || !(cls->flags & CPRIME_TF_COMPLETE) || cprime_ty_dependent(p, cls))
+            || cprime_ty_dependent(p, cls)) {
+          if (d) d->move_checked = 1;
           continue;
+        }
+        if (!(cls->flags & CPRIME_TF_COMPLETE)) continue;
         CprimeClassInstance* ci = cprime_cinst_by_type(p, cls);
         int dep = !ci;
         for (u32 q = 0; !dep && ci && q < ci->nargs && q < 8; q++) {
@@ -39129,17 +39638,21 @@ static int cprime_drain_class_defers(CprimeP* p) {
         if (dep) continue;
         CprimeType* param = cprime_strip_cv(fn->type->params[0]);
         if (!param || param->kind != CPRIME_TY_RREF || !param->base
-            || cprime_strip_cv(param->base) != cls)
+            || cprime_strip_cv(param->base) != cls) {
+          d->move_checked = 1;
           continue;
+        }
         fn->used = 1;
+        d->move_checked = 1;
       }
     }
-    if (pp_lookup(p->pp, "clCPC", 5)) {
+    if (clcpc) {
       for (u32 a = 0; a < n; a++) {
         CprimeDefer* d = list[a];
         if (!d || d->done || !d->fn->used || !d->cls_sym || !d->fn->name
             || !d->fn->type || d->fn->type->kind != CPRIME_TY_FUNC)
           continue;
+        if (d->sibling_generation == list_generation) continue;
         CprimeClassInstance* dci = cprime_cinst_by_type(p, d->cls);
         int dep = !dci || cprime_ty_dependent(p, d->cls);
         for (u32 q = 0; !dep && dci && q < dci->nargs && q < 8; q++) {
@@ -39150,29 +39663,10 @@ static int cprime_drain_class_defers(CprimeP* p) {
             dep = 1;
         }
         if (dep) continue;
-        for (u32 b = 0; b < n; b++) {
-          CprimeDefer* e = list[b];
-          CprimeSym* s = e ? e->fn : 0;
-          if (!e || e->done || !s || s == d->fn || s->used)
-            continue;
-          // The sibling is normally another defer in the same concrete class.
-          if (e->cls != d->cls || !s->name || !str_eq(s->name, d->fn->name)
-              || !s->type || s->type->kind != CPRIME_TY_FUNC
-              || s->type->nparams != d->fn->type->nparams
-              || s->type->variadic != d->fn->type->variadic
-              || s->type->is_const_member == d->fn->type->is_const_member
-              || !s->asm_name || !d->fn->asm_name
-              || str_eq(s->asm_name, d->fn->asm_name))
-            continue;
-          int same = 1;
-          for (u32 q = 0; q < s->type->nparams; q++) {
-            if (!cprime_same_param(s->type->params[q], d->fn->type->params[q])) {
-              same = 0;
-              break;
-            }
-          }
-          if (same) { s->used = 1; break; }
-        }
+        CprimeSym* sibling = cprime_defer_find_sibling(
+            d, all, all_n, sib_head, sib_link, sib_cap);
+        if (sibling) sibling->used = 1;
+        d->sibling_generation = list_generation;
       }
     }
     for (u32 k = 0; k < n && !p->failed; k++) {
@@ -39235,6 +39729,9 @@ static int cprime_drain_class_defers(CprimeP* p) {
       emitted = 1;
     }
     if (!pass_emitted) break;
+    u32 keep = 0;
+    for (u32 k = 0; k < n; k++) if (!list[k]->done) list[keep++] = list[k];
+    n = keep;
   }
     any_emitted |= emitted;
     // The bodies this pass did not need go back on the queue: a use can still
@@ -39688,6 +40185,13 @@ static void cprime_install_cl_runtime_names(CprimeP* p) {
 }
 
 static void cprime_parse_unit(CprimeP* p) {
+  p->decl_scope_buckets = (CprimeDeclScopeCache**)cprime_alloc0(
+      p->c->arena, (u64)CPRIME_DECL_SCOPE_BUCKETS * sizeof(CprimeDeclScopeCache*), 8);
+  p->decl_scope_epoch = 1;
+  p->tmpl_name_buckets = (CprimeTmpl**)cprime_alloc0(
+      p->c->arena, (u64)CPRIME_TMPL_NAME_BUCKETS * sizeof(CprimeTmpl*), 8);
+  p->tmpl_name_nbuckets = p->tmpl_name_buckets ? CPRIME_TMPL_NAME_BUCKETS : 0;
+  p->tmpl_name_count = 0;
   if (p->c_mode) {
     // C++ reserves `mutable`; C does not.  Windows-facing editor C code uses it
     // as a local buffer name, so normalize that spelling before parsing.
@@ -39728,6 +40232,7 @@ static void cprime_parse_unit(CprimeP* p) {
       p->ns_depth--;
       p->ns_syms[p->ns_depth]->members = p->scope->first;
       p->scope = p->ns_scopes[p->ns_depth]->parent;
+      p->decl_scope_epoch++;
       tk_next(p);
       continue;
     }
@@ -39781,10 +40286,12 @@ static void cprime_parse_unit(CprimeP* p) {
         // `namespace {}` block hands the same nodes to another scope object, so
         // this one must never index them.
         sc->borrowed = 1;
+        sc->ns_owner = ns;
         p->ns_syms[p->ns_depth] = ns;
         p->ns_scopes[p->ns_depth] = sc;
         p->ns_depth++;
         p->scope = sc;
+        p->decl_scope_epoch++;
       }
       tk_next(p);                      // '{'; the body runs in the unit loop
       continue;
@@ -40236,9 +40743,11 @@ static void cprime_parse_unit(CprimeP* p) {
               && (tm->body_start || !prior->tmpl->body_start)) {
             CprimeTmpl* keep = prior->tmpl;
             CprimeTmpl* next = keep->next;
+            CprimeTmpl* name_next = keep->name_next;
             *keep = *tm;
             keep->sym = prior;
             keep->next = next;
+            keep->name_next = name_next;
             continue;
           }
         }
@@ -40249,8 +40758,7 @@ static void cprime_parse_unit(CprimeP* p) {
                                      // template-template argument
         cprime_declare(p, cts);
         tm->frozen = cprime_freeze_scope(p, tm->scope);
-        tm->next = p->tmpls;
-        p->tmpls = tm;
+        cprime_tmpl_add(p, tm);
         continue;
       }
 
@@ -40547,8 +41055,7 @@ static void cprime_parse_unit(CprimeP* p) {
         as->tmpl = tm;
         cprime_declare(p, as);
         tm->frozen = cprime_freeze_scope(p, tm->scope);
-        tm->next = p->tmpls;
-        p->tmpls = tm;
+        cprime_tmpl_add(p, tm);
         continue;
       }
       // An explicit specialization of a *function* template:
@@ -40825,8 +41332,7 @@ static void cprime_parse_unit(CprimeP* p) {
         vs->tmpl = tm;
         cprime_declare(p, vs);
         tm->frozen = cprime_freeze_scope(p, tm->scope);
-        tm->next = p->tmpls;
-        p->tmpls = tm;
+        cprime_tmpl_add(p, tm);
         continue;
       }
       // An out-of-line member definition of a class template:
@@ -41002,8 +41508,7 @@ static void cprime_parse_unit(CprimeP* p) {
           vs2->tmpl = tm;
           cprime_declare(p, vs2);
           tm->frozen = cprime_freeze_scope(p, tm->scope);
-          tm->next = p->tmpls;
-          p->tmpls = tm;
+          cprime_tmpl_add(p, tm);
           p->tmpl_env = saved_env;
           continue;
         }
@@ -41105,8 +41610,7 @@ static void cprime_parse_unit(CprimeP* p) {
       ts->asm_name = cprime_qualified_name(p, tm->name, &sp);
       cprime_declare(p, ts);
       tm->frozen = cprime_freeze_scope(p, tm->scope);
-      tm->next = p->tmpls;
-      p->tmpls = tm;
+      cprime_tmpl_add(p, tm);
       continue;
     }
     if (tk_kw(p, CPRIME_KW_USING)) {
