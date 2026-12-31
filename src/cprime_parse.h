@@ -4810,7 +4810,9 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
       CprimeSym* conv_false = 0;
       CprimeSym* conv_true = 0;
       // With two different class types, [expr.cond] chooses a result class when
-      // exactly one arm converts to the other class.
+      // exactly one arm converts to the other class.  The same conversion rule
+      // applies when only one arm is a class and the other reaches it through a
+      // converting constructor (for example `flag ? "literal" : Text(...)`).
       if (a_result && e_result && a_result->kind == CPRIME_TY_RECORD
           && e_result->kind == CPRIME_TY_RECORD
           && cprime_strip_cv(a_result) != cprime_strip_cv(e_result)) {
@@ -4822,6 +4824,22 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
           rt = a_result;
           conv_false = false_to_true;
         } else if (true_to_false && !false_to_true) {
+          rt = e_result;
+          conv_true = true_to_false;
+        }
+      } else if (a_result && a_result->kind == CPRIME_TY_RECORD
+                 && (!e_result || e_result->kind != CPRIME_TY_RECORD)) {
+        CprimeSym* false_to_true =
+            cprime_find_conv_ctor(p, a_result, e_result, e.null_lit);
+        if (false_to_true) {
+          rt = a_result;
+          conv_false = false_to_true;
+        }
+      } else if (e_result && e_result->kind == CPRIME_TY_RECORD
+                 && (!a_result || a_result->kind != CPRIME_TY_RECORD)) {
+        CprimeSym* true_to_false =
+            cprime_find_conv_ctor(p, e_result, a_result, a.null_lit);
+        if (true_to_false) {
           rt = e_result;
           conv_true = true_to_false;
         }
@@ -18050,7 +18068,10 @@ static void gen_conv_ctor_call_slots(CprimeP* p, CprimeSym* ctor, CprimeSym* obj
     CprimeBuf* b = tbuf(p);
     CprimeType* pt = ft->params[0];
     int byref = (pt && (pt->kind == CPRIME_TY_LREF || pt->kind == CPRIME_TY_RREF));
-    int xmm = cprime_ty_is_float(cprime_strip_ref(pt));
+    CprimeType* pass_pt = pt ? cprime_strip_cv(cprime_strip_ref(pt)) : 0;
+    int xmm = cprime_ty_is_float(pass_pt);
+    int small_record = pass_pt && pass_pt->kind == CPRIME_TY_RECORD
+                       && pass_pt->size > 0 && pass_pt->size <= 8;
     cprime_obj_addr(p, obj, off);
     x_mov_rr(b, X_CX, X_AX);
     if (byref) {
@@ -18068,6 +18089,15 @@ static void gen_conv_ctor_call_slots(CprimeP* p, CprimeSym* ctor, CprimeSym* obj
         gen_load_temp(p, first_slot, 0, X_DX);
       else
         x_lea(b, X_DX, X_BP, (i32)cprime_temp_slot(p, first_slot));
+    }
+    else if (small_record) {
+      // The argument slot holds the record's address.  Microsoft x64 passes a
+      // 1/2/4/8-byte record itself in the positional register, so load its
+      // bytes rather than leaving the address in RDX.  Constructor templates
+      // taking a small lambda closure reach this shortcut.
+      gen_load_temp(p, first_slot, 0, X_AX);
+      x_mov_rm_sz(b, X_AX, X_AX, 0, pass_pt->size, 0);
+      x_mov_rr(b, X_DX, X_AX);
     }
     else if (xmm) gen_load_temp(p, first_slot, 1, 1);
     else gen_load_temp(p, first_slot, 0, X_DX);
@@ -27256,6 +27286,36 @@ static int cprime_selection_has_init(CprimeP* p) {
   return 0;
 }
 
+// A default lambda capture names only outer locals/parameters that the body
+// actually mentions.  Capturing every visible local made an unrelated large
+// object part of every closure: copying or destroying the closure then copied
+// or destroyed that object as well, corrupting aliased type-erased callbacks.
+// This lexical pre-scan is deliberately conservative (an occurrence in the
+// body is enough); explicit captures still decide shadowed and member names
+// when the body is replayed.
+static int cprime_lambda_body_mentions_name(CprimeP* p, u32 from, u32 to,
+                                            cstr name)
+{
+  if (!p || !name || !name[0]) return 0;
+  for (u32 i = from; i < to && i < p->pp->out.n; i++) {
+    const CprimeTok* t = &p->pp->out.v[i];
+    if (t->kind == CPRIME_TK_END) break;
+    if (t->kind != CPRIME_TK_IDENT) continue;
+    if (!cprime_eq_n(name, t->text, t->len)) continue;
+    const CprimeTok* prev = i > from ? &p->pp->out.v[i - 1] : 0;
+    const CprimeTok* next = i + 1 < to ? &p->pp->out.v[i + 1] : 0;
+    if (prev && prev->kind == CPRIME_TK_PUNCT
+        && (prev->id == CPRIME_PP_DOT || prev->id == CPRIME_PP_ARROW
+            || prev->id == CPRIME_PP_SCOPE))
+      continue;
+    if (next && next->kind == CPRIME_TK_PUNCT
+        && next->id == CPRIME_PP_SCOPE)
+      continue;
+    return 1;
+  }
+  return 0;
+}
+
 // A lambda is a closure: a class whose data members are the captures and whose
 // `operator()` is the body.  The body is replayed as a member function of that
 // class, so a captured name simply resolves to the closure's member - the same
@@ -27316,40 +27376,6 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
     }
   }
   expect_punct(p, CPRIME_PP_RBRACKET, "expected ']' in a lambda");
-
-  // `[=]` and `[&]` capture everything visible; explicit names are added too.
-  if (default_ref >= 0) {
-    // A default capture includes the implicit object parameter in a member
-    // function.  Store it as a closure member just like `[this]`.
-    if (p->cls && p->this_offset) capture_this = 1;
-    for (CprimeScope* s = p->scope; s && ncap < 32; s = s->parent) {
-      for (CprimeSym* y = s->first; y && ncap < 32; y = y->next) {
-        if (y->kind != CPRIME_SYM_LOCAL && y->kind != CPRIME_SYM_PARAM) continue;
-        if (!y->name || y->name[0] == '.') continue;
-        // The implicit object has pointer-by-value capture semantics even
-        // under `[&]`; it is appended separately below instead of inheriting
-        // the default reference mode.
-        if (str_eq(y->name, "this")) continue;
-        int seen = 0;
-        for (u32 i = 0; i < ncap; i++) if (str_eq(cap_name[i], y->name)) seen = 1;
-        if (seen) continue;
-        cap_name[ncap] = y->name;
-        cap_ref[ncap] = default_ref;
-        cap_init_from[ncap] = cap_init_to[ncap] = 0;
-        ncap++;
-      }
-    }
-  }
-  if (capture_this && ncap < 32) {
-    int seen = 0;
-    for (u32 i = 0; i < ncap; i++) if (str_eq(cap_name[i], "this")) seen = 1;
-    if (!seen) {
-      cap_name[ncap] = "this";
-      cap_ref[ncap] = 0;
-      cap_init_from[ncap] = cap_init_to[ncap] = 0;
-      ncap++;
-    }
-  }
 
   // A generic lambda's `auto` parameter is one deduced type parameter of the
   // closure's `operator()` member template.  The measured form is one `auto`
@@ -27426,6 +27452,43 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
   u32 body_start = p->at;
   cprime_skip_braces(p);
   u32 body_end = p->at;
+  // Default captures are decided now that the body span is known.  Only names
+  // used by that body join the closure; explicit names above stay as written.
+  if (default_ref >= 0) {
+    // Keep the implicit object parameter: an unqualified member name in the
+    // replayed body is an odr-use of `this` even though the token does not
+    // spell it.
+    if (p->cls && p->this_offset) capture_this = 1;
+    for (CprimeScope* s = p->scope; s && ncap < 32; s = s->parent) {
+      for (CprimeSym* y = s->first; y && ncap < 32; y = y->next) {
+        if (y->kind != CPRIME_SYM_LOCAL && y->kind != CPRIME_SYM_PARAM) continue;
+        if (!y->name || y->name[0] == '.') continue;
+        if (str_eq(y->name, "this")) continue;
+        if (!cprime_lambda_body_mentions_name(
+                p, body_start + 1, body_end > body_start ? body_end - 1 : body_start,
+                y->name))
+          continue;
+        int seen = 0;
+        for (u32 i = 0; i < ncap; i++)
+          if (str_eq(cap_name[i], y->name)) seen = 1;
+        if (seen) continue;
+        cap_name[ncap] = y->name;
+        cap_ref[ncap] = default_ref;
+        cap_init_from[ncap] = cap_init_to[ncap] = 0;
+        ncap++;
+      }
+    }
+  }
+  if (capture_this && ncap < 32) {
+    int seen = 0;
+    for (u32 i = 0; i < ncap; i++) if (str_eq(cap_name[i], "this")) seen = 1;
+    if (!seen) {
+      cap_name[ncap] = "this";
+      cap_ref[ncap] = 0;
+      cap_init_from[ncap] = cap_init_to[ncap] = 0;
+      ncap++;
+    }
+  }
   const CprimeTok* after_body = (body_end < p->pp->out.n) ? &p->pp->out.v[body_end] : 0;
   int whole_initializer = after_body && after_body->kind == CPRIME_TK_PUNCT
                           && (after_body->id == CPRIME_PP_SEMI
