@@ -34,8 +34,9 @@ Current evidence:
   `-Gate explore`, and `-Gate selfhost` pass. A user-provided Clang can also
   build cpc, with byte-identical objects through both host builds.
   `-Gate pedantic` is still owed and is not implemented in this checkout.
-- The CPrime census compiles 1607 of 2183 pass-tests and links 1519, with zero
-  timeouts and zero crashes.
+- The raw CPrime census has 2183 pass-test rows. The latest recorded run
+  compiles 1641 and counts 1552 links, with zero timeouts and zero crashes.
+  The C++17 applicability split is detailed under "C++17 coverage closure".
 - A direct `-c` sweep using each of CL's 171 manifest command lines compiles
   all 171 units (171/171) with zero failures and zero crashes.
 - The current CodeClip-selected Release x64 graph (70 translation units) builds
@@ -80,15 +81,244 @@ Complete these in order:
   produce the resource object and `common.lib`, consume import libraries, and
   produce `Model Viewer.exe` (current 70-unit clipped graph, driven by
   `Modes\PM.exe`).
-- [ ] Close the remaining C++17 census headroom: 576 compile rows and 664 link
-  rows below the 2183-row CPrime set, grouped by root diagnostic and protected
-  by the zero-loss floor.
+- [ ] Close the C++17 census headroom in the order under "C++17 coverage
+  closure": 521 C++17 compile rows remain, together with the link-emission,
+  resolution, evaluator, template, and library mechanisms that block them.
+  Keep every raw count and the zero-loss floor protected.
 - [ ] Finish G7.1 by routing compilation through the fused `cprime_stmt` pipeline,
   then make the complete `-Gate pedantic` tier pass.
 - [ ] Add a replacement acceptance gate that builds and launches CL's output
   under cprime, compares behavior with the CPrime-built program, and records
   compile time and output runtime. Keep `-Gate selfhost` green and refresh the
   checked-in `cpc.exe` through every compiler change.
+
+## C++17 coverage closure
+
+The raw CPrime conformance corpus contains 2183 pass-test rows. A literal
+"2183 links" is not the C++17 target: the tree contains compile-only tests,
+multi-source companions, and C++20 coroutine rows. The coverage goal is:
+
+- every C++17 translation unit compiles with `-c`;
+- every linkable C++17 test produces a complete program, including
+  `EXPECT_SOURCES` tests linked as one object set;
+- C++20 coroutine rows, compile-only rows, and platform-compile-only rows are
+  reported beside the C++17 columns, never silently removed from the raw
+  census.
+
+The current recorded reports show:
+
+- 22 rows carry `-fcoroutines`; 21 fail to compile and one passes. They are
+  C++20 and outside the C++17 target.
+- 59 rows are withheld from the raw link count by `-Gate explore`.
+- The raw columns are 1641 compiles and 1552 counted links.
+- On a C++17 basis, 1640 of 2161 rows compile and 521 remain.
+- The current non-excluded link set is 2124 rows: 1552 link and 572 remain.
+  Of those 572, 512 are compile failures and 60 compile but fail to link.
+  Some of the 60 are provider or entry-less rows whose metadata needs to be
+  corrected before they can be called link failures.
+
+The external CPrime tree is not part of this repository. Full `-Gate explore`
+requires it at the expected sibling path; focused sweeps can pass another root
+through `tools/cppcensus.ps1 -CasesRoot`. Do not update the goal image from a
+partial run.
+
+### 0. Make census accounting honest
+
+Do this before chasing numeric coverage.
+
+1. Make `gate_explore` in `tools/run.cpp` and `tools/cppcensus.ps1` parse the
+   same source metadata: `EXPECT_EXIT`, `EXPECT_STDOUT`, `EXPECT_COMPILE_ONLY`,
+   `EXPECT_COMPILE_ARGS`, and `EXPECT_SOURCES`.
+2. Report explicit buckets: C++17 compile, C++17 linkable, compile-only,
+   platform-compile-only, multi-source, and C++20 coroutine. Keep the raw
+   2183-row count and zero-loss baseline beside the applicable counts.
+3. For `EXPECT_SOURCES`, compile every listed source and link the resulting
+   objects as one program. Do not count a provider or companion translation
+   unit as a failed standalone link.
+4. Review entry-less rows that lack `EXPECT_COMPILE_ONLY` against the CPrime
+   test intent and add the missing metadata rather than inferring by filename.
+5. Add a `-Mode compile|link|run` switch to `tools/cppcensus.ps1` so one column
+   can be swept without running every program.
+6. Keep the first three columns of `build/explore-rows.tsv` stable for existing
+   readers and append classification metadata. Refresh `tools/status.c` and
+   `status.svg` only from a reviewed full run.
+
+Acceptance for this step is an explicit count for each bucket and no change to
+the raw zero-loss floor. Multi-source tests become link cases rather than
+compile-only notes.
+
+### 1. Close link-only emission failures
+
+Work from the recorded `cannot link:` symbols. Fix symbol emission before
+large parser work because each mechanism is independently testable in `-c`
+plus link-and-run form.
+
+1. **Static data and variable templates.** Audit
+   `cprime_inclass_static_storage`, `cprime_static_member_storage`,
+   `cprime_instance_member_def`, and `cprime_ool_data_capture_at` in
+   `src/cprime_parse.h`. Whenever a static data member or variable template is
+   ODR-used, its final assembler symbol must receive storage, even when an
+   earlier read folded to a constant. Cover in-class `static constexpr`,
+   inline static members, class-template static members, out-of-line
+   definitions seen after first use, and braced/cast initializers.
+2. **Implicit and defaulted special members.** Audit
+   `cprime_try_defaulted_member`, `gen_ctor`, `gen_ctor_overloads_at`, and the
+   implicit-body branches in `src/cprime_parse.h`. Selecting an implicit
+   constructor, destructor, or assignment operator must mark that exact symbol
+   used and queue a definition under its final assembler name. Cover prvalues,
+   placement new, exception objects, virtual destructors, and move-only types.
+3. **Late template definitions and specializations.** Audit
+   `cprime_instantiate_ex_1`, `cprime_instantiate_member_1`, and
+   `cprime_drain_instances`. Merge declaration-only instances with later
+   definitions by stable `asm_name`, not only by `CprimeTmpl *`, and propagate
+   `selected` to the merged instance. Cover forward declarations whose bodies
+   arrive later, member templates after incomplete arguments, explicit member
+   specializations, and variable-template values.
+4. **Closures and linkage.** Audit `gen_lambda` and the names assigned to
+   closure captures and call operators. Cover nested lambdas in template
+   instances, block-scope `extern`, hidden friends, unnamed namespaces, and
+   static local helpers.
+
+Every fix gets at least one reduced `tests/cpp` or `tests/cl` link-and-run case.
+When an emitted object still has an undefined symbol, trace it through
+`cprime_link_mark_live` rather than masking it in the linker.
+
+### 2. Close overload, conversion, and member lookup
+
+The recorded first diagnostics contain 30 `no overload matches this call`,
+15 `no function template or overload matches this call`, 14 class-to-target
+conversion failures, 11 missing members, eight ambiguities, and eight
+target-class conversion failures.
+
+1. Make `-why-expr` print every viable candidate's argument rows and the
+   elimination reason for rejected candidates. Start in `cprime_pick_overload`
+   and `cprime_rank_cand`; update decision goldens only after reviewing the
+   rows.
+2. Close user-defined conversion ranking through converting constructors and
+   conversion operators.
+3. Close derived-to-base, conditional-expression, reference-binding, cv
+   qualification, and class-to-target conversions.
+4. Close function-template deduction, partial ordering, and substitution
+   failure outside immediate context.
+5. Close dependent member lookup, `using` declarations, base lookup, and
+   `operator[]`.
+
+Use reduced cases derived from
+`test_const_template_assignment_preserves_implicit_copy`,
+`test_enum_integral_promotion_ranking`,
+`test_conversion_template_target_deduction`,
+`test_derived_argument_selects_converting_constructor_template`, and
+`test_tuple_apply`.
+
+### 3. Complete the constant evaluator
+
+The evaluator has 22 failed static assertions, 17 constant-expression
+diagnostics, seven unsupported constant operators, and multiple object,
+storage, member-call, `sizeof`, and `decltype` failures.
+
+1. Give value parameters concrete evaluator storage in `cprime_ce_body_call`.
+   Bind references and pointers to the referenced object address and propagate
+   the object type through return values. This removes the "has no storage to
+   name" and object-identity failures without weakening `static_assert`.
+2. Implement lvalue assignment, compound assignment, `++`/`--`, pointer
+   arithmetic, member pointers, reference members, and member calls in the
+   evaluator.
+3. Complete statement evaluation for declaration conditions, `for`
+   init/condition/increment clauses, range-for, `do`/`while`, and multiple
+   declarators.
+4. Use the unevaluated type paths for `sizeof`, `decltype`, and `noexcept`
+   instead of folding them as scalar expressions.
+5. Correct aggregate copies and temporaries only when they match the oracle.
+
+Start with fences for reference binding, parameter identity, aggregate
+parameter mutation, member-pointer assignment, and `constexpr` loop mutation.
+
+### 4. Complete template and declarator parsing
+
+`Templates` accounts for 267 of the current 542 raw compile failures. The
+recorded first diagnostics include 27 expected-expression errors, 25 missing
+semicolons, 15 unknown types, and 14 malformed declarators.
+
+1. Remove fixed template and call ceilings. `CprimeTmpl`, `CprimeTmplEnv`,
+   `CprimeClassInstance`, `CprimeFuncSpec`, `CprimeTmplInstance`, and
+   `CprimePending` use eight-entry arrays in `src/cprime_parse.h`; call setup
+   also has a 32-argument ceiling. Replace fixed arrays with arena-owned arrays
+   and capacity fields. Do not merely raise a constant.
+2. Implement out-of-class member class templates and fully qualified
+   template-id declarators.
+3. Close dependent member typedef chains, injected class names, alias-template
+   packs, default substitutions, and `using` pack expansion.
+4. Complete value-pack folds and dependent patterns in class-template bodies.
+5. Fix `>>` disambiguation, conversion/member-pointer declarators, and
+   function-pointer/template-argument ambiguities.
+6. Preserve the two-phase definition/instantiation boundary; do not fix a
+   lookup by widening a frozen scope indiscriminately.
+
+Start with declarators for declared member pointers, dependent member-pointer
+and value parameters, pack `using` declarations, variadic partial
+specialization, and a fold over more than 30 elements.
+
+### 5. Complete headers and remaining named mechanisms
+
+Implement missing declarations and behavior by header, not as test-specific
+stubs:
+
+- `<tuple>`: `apply`, `make_from_tuple`, `get` by type, and construction.
+- `<memory>`: `make_unique`, `shared_ptr[]`, and `launder`.
+- `<algorithm>`: `for_each_n`.
+- `<chrono>`: literal suffixes and mixed-period arithmetic.
+- `<charconv>`: floating `to_chars`.
+- `<optional>`: constexpr calls and copy constructibility.
+- `<map>`: node handles.
+- C and Windows headers: `UINT32_C`, `HUGE_VAL`, `_ftelli64`,
+  `ES_AWAYMODE_REQUIRED`, `<dbghelp.h>`, and the missing COM/shell names.
+
+Then close the named mechanisms in `compatibility.md`: deferred
+promise/packaged-task thread-exit completion, secondary-base deleting
+destructors, stream objects and extraction, and the remaining filesystem,
+locale, and regex overloads. Every added declaration gets compile-alone and
+behavior coverage. Run `-Gate lib` and keep the compatibility header list
+closed in both directions.
+
+### Verification loop
+
+Run compiler actions serially. Restore the sibling CPrime tree for full
+`-Gate explore`, or point focused sweeps at its features directory:
+
+```powershell
+.\cpc.exe -o build\cprime.exe src\cprime.c
+.\cpc.exe -o build\run.exe tools\run.cpp
+
+powershell -ExecutionPolicy Bypass -File tools\cppcensus.ps1 `
+  -CasesRoot 'C:\path\to\C++17Compatibility\tests\features' `
+  -Filter 'test_constexpr*'
+
+build\run.exe -Gate cpp
+build\run.exe -Gate templates
+build\run.exe -Gate why
+build\run.exe -Gate lib
+```
+
+After every compiler-source change, run serially:
+
+```powershell
+build\run.exe -Gate core
+build\run.exe -Gate explore
+build\run.exe -Gate selfhost
+```
+
+Run `-Gate clang` when Clang/lld is available. Refresh the checked-in
+`cpc.exe` with `tools\build-clang.ps1` after the compiler is green, then commit
+and push. Keep one mechanism per commit.
+
+The first three change sets are:
+
+1. Census classification and real multi-source linking in the runner/tools.
+2. Static-data and variable-template symbol emission.
+3. Constexpr object parameters and lvalue semantics.
+
+G7.1 and `-Gate pedantic` remain a separate track. They do not belong in the
+same change set as census correctness fixes.
 
 ## Phase 0 - Bootstrap and gate rig
 

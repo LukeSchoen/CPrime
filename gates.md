@@ -46,13 +46,23 @@ stdout with the row's `EXPECT_EXIT`/`EXPECT_STDOUT` metadata:
 
 ```text
 powershell -File tools\cppcensus.ps1
+powershell -File tools\cppcensus.ps1 -CasesRoot 'C:\path\to\C++17Compatibility\tests\features'
 powershell -File tools\cppcensus.ps1 -Filter 'test_filesystem*'
 ```
 
 Rows carrying `-fcoroutines` are C++20 and reported separately. Rows requiring a
 link library outside the kernel32-only contract are compile-checked and marked
-`platform-compile-only`; multi-source rows are marked until object-set linking
-is exposed by the cprime command line.
+`platform-compile-only`. Multi-source rows are currently marked and skipped;
+the coverage-closure accounting requires compiling every source in
+`EXPECT_SOURCES` and linking the resulting object set as one program.
+
+The raw `-Gate explore` columns retain all 2183 pass-test rows. Its link column
+currently withholds 59 named entry-less or multi-source rows from the
+numerator, but it does not yet split the denominator into linkability buckets.
+A link percentage is only a C++17 target when its denominator contains
+linkable C++17 rows; compile-only and C++20 rows may not be used to lower or
+inflate that target. The accounting change and its exact buckets are specified
+in `plan.md` under "C++17 coverage closure".
 
 ## Commands
 
@@ -180,6 +190,22 @@ size; `-Gate list` prints the implemented command list.
 `-Gate core` includes G2.5. `-Gate clang` is an optional host-toolchain gate
 because it depends on a user-provided Clang/lld installation; it also verifies
 the checked-in Clang/lld `cpc.exe`.
+
+The raw G8.2 floor remains mandatory while coverage work proceeds. When the
+coverage-closure accounting lands, the gate must also report and protect:
+
+- C++17 compilation over every C++17 translation unit, including compile-only
+  and multi-source sources;
+- C++17 linking over every linkable single-source case and every
+  `EXPECT_SOURCES` object set;
+- separate totals for compile-only, platform-compile-only, skipped, C++20
+  coroutine, timeout, and crash rows;
+- the unchanged raw 2183-row census and the zero-loss floors.
+
+A provider translation unit is not a failed standalone link. A multi-source
+case passes only when every listed source compiles and the object set links
+into a program. No accounting change may remove an in-scope C++17 source from
+the compile column.
 
 ### G9 - payload and API
 

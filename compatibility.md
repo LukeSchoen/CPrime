@@ -95,9 +95,25 @@ The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
 
 ## Current measured coverage
 
-The current census has 2183 CPrime pass-test rows. The current measurement is
-1641 compiles and 1552 links, with zero timeouts and zero crashes. The retained
-zero-loss baseline is:
+The raw census has 2183 CPrime pass-test rows. The latest recorded raw
+measurement is 1641 compiles and 1552 counted links, with zero timeouts and zero
+crashes. Those raw columns mix several test kinds:
+
+- 22 rows carry `-fcoroutines`; 21 do not compile and one passes. They are
+  C++20, outside the C++17 target.
+- 59 rows are withheld from the link count: compile-only cases, platform-only
+  cases, multi-source companions, and coroutine rows.
+
+After those classifications, the current coverage is:
+
+- C++17 compilation: 1640 of 2161 rows, with 521 remaining.
+- Link set not withheld from the raw link count: 1552 of 2124 rows, with 572
+  remaining. Of those, 512 are compile failures and 60 compile but fail to
+  link. Some of the 60 are provider or entry-less cases whose metadata still
+  needs correction before they belong in the link denominator.
+
+The ordered work to close these columns is in `plan.md` under "C++17 coverage
+closure". The retained zero-loss baseline is:
 
 - compile column: 1471 translation units.
 - link column: 1378 complete programs.
@@ -105,10 +121,12 @@ zero-loss baseline is:
 - crashes: 0.
 - entry-less census exclusions: 59, named by `-Gate explore`.
 
-Neither column may decrease. `-Gate explore` is the source of current per-file
-results; no run history is kept. `tools/cppcensus.ps1` additionally executes
-runnable pass rows and compares `EXPECT_EXIT`/`EXPECT_STDOUT`. C++20 coroutine
-rows and kernel32-incompatible platform-link rows are classified explicitly.
+Neither raw column may decrease. `-Gate explore` is the source of current
+per-file results; no run history is kept. `tools/cppcensus.ps1` additionally
+executes runnable pass rows and compares `EXPECT_EXIT`/`EXPECT_STDOUT`. C++20
+coroutine rows and kernel32-incompatible platform-link rows are classified
+explicitly. The next accounting change gives the compile and link columns
+stable C++17 denominators and links multi-source cases as object sets.
 
 ## Current CL replacement probe
 
@@ -124,7 +142,8 @@ fenced cases under `tests/cl` remain the normal regression surface.
 
 ## C++17 work still visible in the census
 
-The largest current first-diagnostic groups are:
+The closure order and implementation surfaces are in `plan.md`. The largest
+current first-diagnostic groups are:
 
 - 30: no overload matches a call.
 - 30: expected `;` after a declaration.
@@ -149,6 +168,16 @@ The largest current first-diagnostic groups are:
 - 6: `sizeof` of an expression is not constant here.
 - 5: unresolved `decltype`.
 - 5: template arguments do not name a function.
+
+The recorded link diagnostics that are not missing entry points group into:
+
+- static-data members and variable-template values with no emitted storage;
+- implicitly defined constructors, destructors, and assignment operators whose
+  selected symbols are not defined;
+- template instances and explicit member specializations whose bodies arrive
+  after the first use;
+- closure capture and call-operator symbols;
+- block-extern, hidden-friend, and unnamed-namespace linkage symbols.
 
 Named narrow gaps still requiring dedicated mechanisms and fences include:
 
