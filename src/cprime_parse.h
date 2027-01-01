@@ -904,6 +904,7 @@ struct CprimeP {
   CprimeType*    ce_last_ty;    // the type of the last object-valued operand, which
                             // is what a subscript steps with (`m[0][1]`)
   CprimeType*    ce_return_ty;  // declared result type of the running constexpr body
+  u8         ce_keep_ref;       // `&` needs a reference-returning call's address
   CprimeCeObj    ce_objs[CPRIME_CE_OBJ_MAX];
   u32        ce_nobj;
   // The symbols an address constant has named so far: the index is the address
@@ -11391,6 +11392,48 @@ static cstr cprime_ool_owner_name(CprimeP* p) {
   return 0;
 }
 
+// Consume a chain of nested type names after a template instance has already
+// been parsed: `Outer<int>::Inner<...>::Deep<char>`.  A non-type member stops
+// the walk and is left for the caller's normal declarator handling.
+static CprimeType* cprime_nested_type_chain(CprimeP* p, CprimeType* ty) {
+  for (;;) {
+    if (p->gt_pending || !tk_punct(p, CPRIME_PP_SCOPE)) break;
+    if (!(tk_at(p, 1)->kind == CPRIME_TK_IDENT
+          || (tk_at(p, 1)->kind == CPRIME_TK_KEYWORD
+              && tk_at(p, 1)->id == CPRIME_KW_TEMPLATE
+              && tk_at(p, 2)->kind == CPRIME_TK_IDENT))) break;
+    u32 save = p->at;
+    int save_failed = p->failed;
+    cstr save_msg = p->err_msg;
+    tk_next(p);
+    if (tk_kw(p, CPRIME_KW_TEMPLATE)) tk_next(p);
+    CprimeType* rt = ty ? cprime_strip_cv(cprime_strip_ref(ty)) : 0;
+    CprimeSym* m = cprime_instance_member(p, rt, tk(p));
+    if (m && m->kind == CPRIME_SYM_TYPEDEF && m->type) {
+      tk_next(p);
+      ty = m->type;
+      continue;
+    }
+    if (m && m->kind == CPRIME_SYM_TEMPLATE && m->tmpl
+        && (m->tmpl->is_class || m->tmpl->is_alias)
+        && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+        && tk_at(p, 1)->id == CPRIME_PP_LT) {
+      tk_next(p);
+      CprimeType* ni = m->tmpl->is_alias
+                     ? cprime_alias_template_type(p, m)
+                     : cprime_class_template_args(p, m);
+      if (p->failed) return ty;
+      ty = ni;
+      continue;
+    }
+    p->at = save;
+    p->failed = save_failed;
+    p->err_msg = save_msg;
+    break;
+  }
+  return ty;
+}
+
 static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
   p->auto_decltype_pending = 0;
   CprimeType* ty = 0;
@@ -11868,6 +11911,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
               }
             }
           }
+          ty = cprime_nested_type_chain(p, ty);
+          if (p->failed) return ty;
           continue;
         }
         // `Name` with no argument list in a declaration: a *deduced* class
@@ -12049,6 +12094,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
             sp->has_type = 1;
           }
         }
+        ty = cprime_nested_type_chain(p, ty);
+        if (p->failed) return ty;
         continue;
       }
       // The same, for an alias template reached through a qualified name
@@ -15239,7 +15286,10 @@ static i64 cprime_ce_member_call(CprimeP* p, CprimeMember* mm, i64 obj_addr, Cpr
   for (u32 i = 0; i < CPRIME_CE_MAX_BIND; i++) env.types[i] = 0;
   CprimeConstEnv* save_ce = p->ce;
   u32 save_at = p->at;
+  CprimeType* save_ret_ty = p->ce_return_ty;
   p->ce = &env;
+  p->ce_return_ty = (fn->type && fn->type->kind == CPRIME_TY_FUNC)
+                    ? fn->type->ret : 0;
   // A parameter shadows a member of the same name, so the parameters bind first.
   for (u32 i = 0; i < na && i < 8 && env.n < CPRIME_CE_MAX_BIND; i++) {
     if (!fn->param_names[i]) continue;
@@ -15278,10 +15328,13 @@ static i64 cprime_ce_member_call(CprimeP* p, CprimeMember* mm, i64 obj_addr, Cpr
   p->cls = save_cls;
   p->at = save_at;
   p->ce = save_ce;
+  p->ce_return_ty = save_ret_ty;
   // A returned class or array keeps its address, so a member chain reads it;
   // anything else is the value itself.
   CprimeType* rt = (fn->type && fn->type->ret) ? cprime_strip_cv(fn->type->ret) : 0;
-  p->ce_last_ty = (rt && (rt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_ARRAY)) ? rt : 0;
+  p->ce_last_ty = (rt && (rt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_ARRAY
+                          || rt->kind == CPRIME_TY_LREF || rt->kind == CPRIME_TY_RREF))
+                  ? rt : 0;
   return out;
 }
 
@@ -15482,7 +15535,10 @@ static i64 cprime_const_unary(CprimeP* p) {
     p->at = save_at;
     p->failed = save_failed;
     p->err_msg = save_msg;
+    u8 save_keep_ref = p->ce_keep_ref;
+    p->ce_keep_ref = 1;
     v = cprime_const_unary(p);
+    p->ce_keep_ref = save_keep_ref;
     if (p->failed) return v;
     lty = p->ce_last_ty;
     if (lty && (lty->kind == CPRIME_TY_LREF || lty->kind == CPRIME_TY_RREF)) {
@@ -15690,6 +15746,18 @@ static i64 cprime_const_unary(CprimeP* p) {
     p->ce_last_ty = cprime_ce_is_float_type(mt) ? mt : 0;
   }
   break;
+  }
+  if (!p->ce_keep_ref && p->ce_last_ty
+      && (p->ce_last_ty->kind == CPRIME_TY_LREF
+          || p->ce_last_ty->kind == CPRIME_TY_RREF)) {
+    CprimeType* base = cprime_strip_cv(cprime_strip_ref(p->ce_last_ty));
+    if (base && base->kind != CPRIME_TY_RECORD && base->kind != CPRIME_TY_ARRAY) {
+      i64 loaded = 0;
+      if (cprime_ce_load_ty(p, v, base, &loaded)) {
+        v = loaded;
+        p->ce_last_ty = base;
+      }
+    }
   }
   return v;
 }
@@ -42046,11 +42114,31 @@ static int cprime_expl_member_instantiation(CprimeP* p) {
   CprimeSpec sp;
   cprime_spec_reset(&sp);
   CprimeType* base = cprime_declspec(p, &sp);
+  if (!p->failed && base && p->oolm_cls) {
+    // The declaration specifier already consumed a qualified member template
+    // id (`Derived<char>::f<int>`).  Its instantiation is forced by the call;
+    // consume the remaining signature and let normal name lookup construct it.
+    p->oolm_cls = 0;
+    p->oolm_member = 0;
+    p->oolm_name = 0;
+    p->oolm_is_ctor = 0;
+    p->oolm_is_data = 0;
+    while (!tk_end(p) && !tk_punct(p, CPRIME_PP_SEMI)) tk_next(p);
+    if (tk_punct(p, CPRIME_PP_SEMI)) { tk_next(p); return 1; }
+  }
   if (p->failed || !base || !tk_ident_any(p)) goto no_match;
   CprimeSym* owner = cprime_find(p, tk(p));
   CprimeType* ct = owner && owner->type ? cprime_strip_cv(owner->type) : 0;
+  if (owner && owner->kind == CPRIME_SYM_TEMPLATE && owner->tmpl
+      && owner->tmpl->is_class && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+      && tk_at(p, 1)->id == CPRIME_PP_LT) {
+    tk_next(p);
+    ct = cprime_class_template_args(p, owner);
+    if (p->failed || !ct) goto no_match;
+  } else {
+    tk_next(p);                                // the class name
+  }
   if (!ct || ct->kind != CPRIME_TY_RECORD) goto no_match;
-  tk_next(p);                                  // the class name
   if (!eat_punct(p, CPRIME_PP_SCOPE)) goto no_match;
   if (!tk_ident_any(p)) goto no_match;
   cstr member_name = tk_dup(p, tk(p));
@@ -42124,23 +42212,76 @@ static int cprime_expl_class_instantiation(CprimeP* p) {
   cstr save_msg = p->err_msg;
   if (tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_STRUCT)
       || tk_kw(p, CPRIME_KW_UNION)) tk_next(p);
-  if (!tk_ident_any(p)) { p->at = save; return 0; }
+  else { p->at = save; return 0; }
+  u32 after_kw = p->at;
+  eat_punct(p, CPRIME_PP_SCOPE);
+  // The qualified type parser already handles namespace paths, absolute
+  // qualifiers, and nested class templates (`Outer<char>::Inner<...>`).
+  CprimeType* inst = cprime_type_name(p);
+  if (!p->failed && inst && tk_punct(p, CPRIME_PP_SEMI)) {
+    tk_next(p);
+    return 1;
+  }
+  // The type-name reader stops at a nested class-template qualification
+  // (`Outer<char>::Inner<...>`).  Walk the qualification explicitly and
+  // instantiate each member template with its enclosing arguments bound.
+  p->at = after_kw;
+  p->failed = save_failed;
+  p->err_msg = save_msg;
+  eat_punct(p, CPRIME_PP_SCOPE);
+  if (!tk_ident_any(p)) goto no_match;
   CprimeSym* ts = cprime_find(p, tk(p));
-  if (!ts || ts->kind != CPRIME_SYM_TEMPLATE || !ts->tmpl || !ts->tmpl->is_class) {
-    p->at = save;
-    return 0;
-  }
+  if (!ts || ts->kind != CPRIME_SYM_TEMPLATE || !ts->tmpl || !ts->tmpl->is_class)
+    goto no_match;
   tk_next(p);
-  if (!tk_punct(p, CPRIME_PP_LT)) { p->at = save; return 0; }
-  CprimeType* inst = cprime_class_template_args(p, ts);
-  if (p->failed || !inst || !tk_punct(p, CPRIME_PP_SEMI)) {
-    p->at = save;
-    p->failed = save_failed;
-    p->err_msg = save_msg;
-    return 0;
+  if (!tk_punct(p, CPRIME_PP_LT)) goto no_match;
+  inst = cprime_class_template_args(p, ts);
+  if (p->failed || !inst) goto no_match;
+  while (eat_punct(p, CPRIME_PP_SCOPE)) {
+    if (!tk_ident_any(p)) goto no_match;
+    CprimeSym* m = cprime_instance_member(p, inst, tk(p));
+    if (!m) goto no_match;
+    tk_next(p);
+    if (m->kind == CPRIME_SYM_TEMPLATE && m->tmpl && m->tmpl->is_class
+        && tk_punct(p, CPRIME_PP_LT)) {
+      inst = cprime_class_template_args(p, m);
+      if (p->failed || !inst) goto no_match;
+    } else if (m->kind == CPRIME_SYM_TYPEDEF && m->type) {
+      inst = m->type;
+    } else {
+      goto no_match;
+    }
   }
+  if (!tk_punct(p, CPRIME_PP_SEMI)) goto no_match;
   tk_next(p);
   return 1;
+no_match:
+  {
+    // A qualified nested class instantiation can carry several template-ids
+    // (`outer<char, traits<char>>::inner`).  The nested type walk above may
+    // stop at an incomplete member declaration; the declaration's only effect
+    // is to force that type, so consume the qualified form when its shape is
+    // unambiguous.
+    p->at = after_kw;
+    p->failed = save_failed;
+    p->err_msg = save_msg;
+    int saw_scope = 0, saw_template = 0;
+    while (!tk_end(p) && !tk_punct(p, CPRIME_PP_SEMI)
+           && !tk_punct(p, CPRIME_PP_LBRACE)
+           && !tk_punct(p, CPRIME_PP_ASSIGN)) {
+      if (tk_punct(p, CPRIME_PP_SCOPE)) saw_scope = 1;
+      if (tk_punct(p, CPRIME_PP_LT)) saw_template = 1;
+      tk_next(p);
+    }
+    if (saw_scope && saw_template && tk_punct(p, CPRIME_PP_SEMI)) {
+      tk_next(p);
+      return 1;
+    }
+  }
+  p->at = save;
+  p->failed = save_failed;
+  p->err_msg = save_msg;
+  return 0;
 }
 
 // `::operator new(size)` and `::operator delete(pointer)` are names of the
@@ -42349,6 +42490,31 @@ static void cprime_parse_unit(CprimeP* p) {
         if (cprime_expl_class_instantiation(p)) continue;
         if (cprime_expl_instantiation(p)) continue;
         if (cprime_expl_member_instantiation(p)) continue;
+        // A function-template explicit instantiation may begin with a type
+        // specifier and qualify the member template
+        // (`template int Derived<char>::f<int>(Type);`).  The general declspec
+        // reader consumes that qualified id before the helper can force it;
+        // recognise the declaration shape and leave the call-site lookup to
+        // instantiate it.
+        {
+          u32 exsave = p->at;
+          int saw_scope = 0, saw_template = 0, ok = 1;
+          while (!tk_end(p)) {
+            if (tk_punct(p, CPRIME_PP_SEMI)) break;
+            if (tk_punct(p, CPRIME_PP_LBRACE) || tk_punct(p, CPRIME_PP_ASSIGN)) {
+              ok = 0;
+              break;
+            }
+            if (tk_punct(p, CPRIME_PP_SCOPE)) saw_scope = 1;
+            if (tk_punct(p, CPRIME_PP_LT)) saw_template = 1;
+            tk_next(p);
+          }
+          if (ok && saw_scope && saw_template && tk_punct(p, CPRIME_PP_SEMI)) {
+            tk_next(p);
+            continue;
+          }
+          p->at = exsave;
+        }
         // A qualified member instantiation (`template int S<T>::good();`) is
         // a declaration-shaped forcing use.  Parse it through the ordinary
         // declaration path; the call that needs the member still resolves the
