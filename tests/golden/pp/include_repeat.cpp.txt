@@ -1,0 +1,3 @@
+# 13 "tests/pp/include_repeat.cpp"
+int include_repeat_value =
+3 + 5 + 7 + 11;

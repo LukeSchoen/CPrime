@@ -1,0 +1,14 @@
+# 13 "tests/pp/include_repeat.cpp"
+int include_repeat_value =
+3 + 5 + 7 + 11;
+KEYWORD 13:1 int
+IDENT 13:5 include_repeat_value
+PUNCT 13:26 assign =
+NUMBER 14:21 3
+PUNCT 14:17 plus +
+NUMBER 14:20 5
+PUNCT 14:30 plus +
+NUMBER 14:20 7
+PUNCT 14:43 plus +
+NUMBER 14:21 11
+PUNCT 14:56 semi ;

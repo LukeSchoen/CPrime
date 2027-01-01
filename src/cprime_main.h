@@ -1928,6 +1928,7 @@ static u32 cprime_run_batch(cstr path, int keep_going, int markers) {
   char* p = (char*)file.data;
   u32 result = CPRIME_OK;
   u32 batch_job = 0;
+  cprime_source_cache_on = 1;
   while (*p) {
     while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') p++;
     if (!*p) break;
@@ -1984,6 +1985,7 @@ static u32 cprime_run_batch(cstr path, int keep_going, int markers) {
     cprime_arena_free(&job_arena);
     if (job_result != CPRIME_OK && !keep_going) break;
   }
+  cprime_source_cache_on = 0;
   VirtualFree(file.data, 0, CPRIME_MEM_RELEASE);
   return result;
 }

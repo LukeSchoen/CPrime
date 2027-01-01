@@ -1359,7 +1359,7 @@ static u32 pp_add_file(Pp* pp, cstr name) {
   return id;
 }
 
-static void pp_file(Pp* pp, cstr key, cstr display);
+static void pp_file(Pp* pp, cstr key, cstr display, CprimeBytes* loaded);
 
 // The spelling of a header name: a string literal, or the tokens between < >.
 static int pp_header_name(Pp* pp, PpTok* line, char* out, u64 cap, int* angled) {
@@ -1384,26 +1384,235 @@ static int pp_header_name(Pp* pp, PpTok* line, char* out, u64 cap, int* angled) 
   return 0;
 }
 
-static int pp_find_include(Pp* pp, cstr name, int angled, char* out, u64 cap) {
+enum { CPRIME_FILE_CACHE_BUCKETS = 16384 };
+enum { CPRIME_INCLUDE_CACHE_BUCKETS = 4096 };
+
+struct CprimeCachedFile {
+  cstr path;
+  u8* data;
+  u64 len, cap;
+  CprimeCachedFile* next;
+};
+
+struct CprimeFileCache {
+  int ready;
+  CprimeArena arena;
+  CprimeCachedFile* buckets[CPRIME_FILE_CACHE_BUCKETS];
+  struct PpIncludeMemo* includes[CPRIME_INCLUDE_CACHE_BUCKETS];
+};
+
+static CprimeFileCache cprime_file_cache;
+static int cprime_source_cache_on = 0;
+
+static int pp_read_file_direct(Pp* pp, cstr path, CprimeBytes* out) {
+  out->data = 0;
+  out->len = 0;
+  out->cap = 0;
+  handle h = CreateFileA(path, CPRIME_ACCESS_READ, CPRIME_SHARE_READ, 0,
+                         CPRIME_OPEN_EXISTING, CPRIME_ATTR_NORMAL, 0);
+  if ((u64)h == CPRIME_INVALID_HANDLE) return 0;
+  i64 size = 0;
+  if (!GetFileSizeEx(h, &size) || size < 0) { CloseHandle(h); return 0; }
+  u64 cap = (u64)size + 1;
+  u8* mem = (u8*)cprime_alloc(pp->arena, cap, 1);
+  if (!mem) { CloseHandle(h); return 0; }
+  u64 done = 0;
+  while (done < (u64)size) {
+    u32 got = 0;
+    u32 want = (u32)(((u64)size - done) > 0x40000000ull
+                       ? 0x40000000ull : ((u64)size - done));
+    if (!ReadFile(h, mem + done, want, &got, 0) || got == 0) break;
+    done += got;
+  }
+  CloseHandle(h);
+  mem[done] = 0;
+  out->data = mem;
+  out->len = done;
+  out->cap = cap;
+  return 1;
+}
+
+static u32 cprime_file_path_hash(cstr path) {
+  u32 h = 2166136261u;
+  for (u64 i = 0; path[i]; i++) {
+    h ^= (u8)path[i];
+    h *= 16777619u;
+  }
+  return h | 1u;
+}
+
+// A batch compiles hundreds of TUs against the same immutable headers.  Cache
+// the source bytes for the lifetime of this process.  This is an I/O cache for
+// one invocation of the compiler, not a persisted or cross-run compile cache;
+// every unique path is still opened and read afresh in the process.
+static int pp_read_file(Pp* pp, cstr path, CprimeBytes* out) {
+  if (!cprime_source_cache_on) return pp_read_file_direct(pp, path, out);
+  out->data = 0;
+  out->len = 0;
+  out->cap = 0;
+  if (!cprime_file_cache.ready) {
+    cprime_arena_init(&cprime_file_cache.arena, 64 * 1024);
+    cprime_file_cache.ready = 1;
+  }
+  u32 bucket = cprime_file_path_hash(path) & (CPRIME_FILE_CACHE_BUCKETS - 1);
+  CprimeCachedFile* cache = cprime_file_cache.buckets[bucket];
+  while (cache) {
+    if (cprime_eq(cache->path, path)) {
+      if (!cache->data) {
+        return 0;
+      }
+      out->data = cache->data;
+      out->len = cache->len;
+      out->cap = cache->cap;
+      return 1;
+    }
+    cache = cache->next;
+  }
+  handle h = CreateFileA(path, CPRIME_ACCESS_READ, CPRIME_SHARE_READ, 0,
+                         CPRIME_OPEN_EXISTING, CPRIME_ATTR_NORMAL, 0);
+  if ((u64)h == CPRIME_INVALID_HANDLE) {
+    if (!cache) {
+      cache = (CprimeCachedFile*)cprime_alloc0(
+          &cprime_file_cache.arena, sizeof(CprimeCachedFile), 8);
+      u64 pn = cprime_len(path);
+      char* keep = (char*)cprime_alloc(&cprime_file_cache.arena, pn + 1, 1);
+      if (cache && keep) {
+        for (u64 i = 0; i <= pn; i++) keep[i] = path[i];
+        cache->path = keep;
+        cache->next = cprime_file_cache.buckets[bucket];
+        cprime_file_cache.buckets[bucket] = cache;
+      }
+    }
+    return 0;
+  }
+  i64 size = 0;
+  if (!GetFileSizeEx(h, &size) || size < 0) { CloseHandle(h); return 0; }
+  u64 cap = (u64)size + 1;
+  CprimeArena* store = cprime_file_cache.ready ? &cprime_file_cache.arena : pp->arena;
+  u8* mem = (u8*)cprime_alloc(store, cap, 1);
+  if (!mem && store != pp->arena) mem = (u8*)cprime_alloc(pp->arena, cap, 1);
+  if (!mem) { CloseHandle(h); return 0; }
+  u64 done = 0;
+  while (done < (u64)size) {
+    u32 got = 0;
+    u32 want = (u32)(((u64)size - done) > 0x40000000ull
+                       ? 0x40000000ull : ((u64)size - done));
+    if (!ReadFile(h, mem + done, want, &got, 0) || got == 0) break;
+    done += got;
+  }
+  CloseHandle(h);
+  mem[done] = 0;
+  out->data = mem;
+  out->len = done;
+  out->cap = cap;
+  if (store == &cprime_file_cache.arena) {
+    if (!cache) {
+      cache = (CprimeCachedFile*)cprime_alloc0(
+          &cprime_file_cache.arena, sizeof(CprimeCachedFile), 8);
+      u64 pn = cprime_len(path);
+      char* keep = (char*)cprime_alloc(&cprime_file_cache.arena, pn + 1, 1);
+      if (cache && keep) {
+        for (u64 i = 0; i <= pn; i++) keep[i] = path[i];
+        cache->path = keep;
+        cache->next = cprime_file_cache.buckets[bucket];
+        cprime_file_cache.buckets[bucket] = cache;
+      } else {
+        cache = 0;
+      }
+    }
+    if (cache) {
+      cache->data = mem;
+      cache->len = done;
+      cache->cap = cap;
+    }
+  }
+  return 1;
+}
+
+struct PpIncludeMemo {
+  cstr name, source_dir, path;
+  u32 hash;
+  u8 angled, found;
+  PpIncludeMemo* next;
+};
+
+static u32 pp_include_memo_hash(cstr name, cstr source_dir, int angled) {
+  u32 h = 2166136261u;
+  for (u64 i = 0; name[i]; i++) { h ^= (u8)name[i]; h *= 16777619u; }
+  h ^= (u32)(angled ? 1 : 0);
+  h *= 16777619u;
+  for (u64 i = 0; source_dir[i]; i++) {
+    h ^= (u8)source_dir[i];
+    h *= 16777619u;
+  }
+  return h | 1u;
+}
+
+static PpIncludeMemo* pp_include_memo_find(cstr name, cstr source_dir, int angled) {
+  if (!cprime_file_cache.ready) return 0;
+  u32 h = pp_include_memo_hash(name, source_dir, angled);
+  for (PpIncludeMemo* e = cprime_file_cache.includes[
+           h & (CPRIME_INCLUDE_CACHE_BUCKETS - 1)];
+       e; e = e->next) {
+    if (e->hash != h || e->angled != (u8)(angled ? 1 : 0)) continue;
+    if (cprime_eq(e->name, name) && cprime_eq(e->source_dir, source_dir)) return e;
+  }
+  return 0;
+}
+
+static PpIncludeMemo* pp_include_memo_save(cstr name, cstr source_dir,
+                                           int angled, cstr path, int found) {
+  if (!cprime_file_cache.ready) return 0;
+  PpIncludeMemo* e = pp_include_memo_find(name, source_dir, angled);
+  if (!e) {
+    e = (PpIncludeMemo*)cprime_alloc0(
+        &cprime_file_cache.arena, sizeof(PpIncludeMemo), 8);
+    if (!e) return 0;
+    u64 nn = cprime_len(name), dn = cprime_len(source_dir);
+    char* name_copy = (char*)cprime_alloc(&cprime_file_cache.arena, nn + 1, 1);
+    char* dir_copy = (char*)cprime_alloc(&cprime_file_cache.arena, dn + 1, 1);
+    if (!name_copy || !dir_copy) return 0;
+    for (u64 i = 0; i <= nn; i++) name_copy[i] = name[i];
+    for (u64 i = 0; i <= dn; i++) dir_copy[i] = source_dir[i];
+    e->name = name_copy;
+    e->source_dir = dir_copy;
+    e->angled = (u8)(angled ? 1 : 0);
+    e->hash = pp_include_memo_hash(name, source_dir, angled);
+    u32 bucket = e->hash & (CPRIME_INCLUDE_CACHE_BUCKETS - 1);
+    e->next = cprime_file_cache.includes[bucket];
+    cprime_file_cache.includes[bucket] = e;
+  }
+  e->found = (u8)(found ? 1 : 0);
+  if (!e->path || found) {
+    u64 pn = cprime_len(path);
+    char* path_copy = (char*)cprime_alloc(
+        &cprime_file_cache.arena, pn + 1, 1);
+    if (!path_copy) return 0;
+    for (u64 i = 0; i <= pn; i++) path_copy[i] = path[i];
+    e->path = path_copy;
+  }
+  return e;
+}
+
+static int pp_find_include(Pp* pp, cstr name, int angled, char* out, u64 cap,
+                           CprimeBytes* loaded) {
+  loaded->data = 0;
+  loaded->len = 0;
+  loaded->cap = 0;
   if (!angled) {
     char dir[512];
     cstr cur = pp->cur_file < pp->nfiles ? pp->files[pp->cur_file].key : "";
     if (!cur) cur = pp->cur_file < pp->nfiles ? pp->files[pp->cur_file].name : "";
     cprime_path_dir(cur, dir, sizeof(dir));
     cprime_path_join(dir, name, out, cap);
-    CprimeBytes b;
-    if (cprime_read_file(out, &b)) return 1;
+    if (pp_read_file(pp, out, loaded)) return 1;
   }
   for (u32 i = 0; i < pp->ninc_dirs; i++) {
     cprime_path_join(pp->inc_dirs[i], name, out, cap);
-    CprimeBytes b;
-    if (cprime_read_file(out, &b)) return 1;
+    if (pp_read_file(pp, out, loaded)) return 1;
   }
   cprime_path_join(".", name, out, cap);
-  {
-    CprimeBytes b;
-    if (cprime_read_file(out, &b)) return 1;
-  }
+  if (pp_read_file(pp, out, loaded)) return 1;
   return 0;
 }
 
@@ -1540,8 +1749,32 @@ static void pp_do_include(Pp* pp, PpTok* rest) {
       return;
     }
   }
+  char source_dir[512];
+  source_dir[0] = 0;
+  if (!angled && pp->cur_file < pp->nfiles) {
+    cstr cur = pp->files[pp->cur_file].key;
+    if (!cur) cur = pp->files[pp->cur_file].name;
+    cprime_path_dir(cur, source_dir, sizeof(source_dir));
+  }
+  PpIncludeMemo* memo = pp_include_memo_find(name, source_dir, angled);
   char path[512];
-  if (!pp_find_include(pp, name, angled, path, sizeof(path))) {
+  CprimeBytes loaded;
+  loaded.data = 0;
+  loaded.len = 0;
+  loaded.cap = 0;
+  int found = 0;
+  if (memo && memo->found) {
+    u64 pn = cprime_len(memo->path);
+    if (pn < sizeof(path)) {
+      for (u64 i = 0; i <= pn; i++) path[i] = memo->path[i];
+      found = pp_read_file(pp, path, &loaded);
+    }
+  }
+  if (!found && !(memo && !memo->found)) {
+    found = pp_find_include(pp, name, angled, path, sizeof(path), &loaded);
+    pp_include_memo_save(name, source_dir, angled, path, found);
+  }
+  if (!found) {
     // Name the header.  An angled include used to report `<...>`, which told a
     // reader nothing; the census over CPrime's tree needs to say *which* headers
     // are missing, because that list is the difference between "cprime lacks a
@@ -1556,7 +1789,7 @@ static void pp_do_include(Pp* pp, PpTok* rest) {
     pp_error(pp, "CPRIME0018", ibuf, rest ? rest->t.line : 0, rest ? rest->t.col : 0);
     return;
   }
-  pp_file(pp, path, name);
+  pp_file(pp, path, name, &loaded);
 }
 
 // `#pragma comment(lib, path)` is the MSVC spelling of a default library in
@@ -1742,7 +1975,17 @@ static void pp_directive(Pp* pp, PpTok* line) {
 
 // --- processing one file ---------------------------------------------------
 
-static void pp_file(Pp* pp, cstr key, cstr display) {
+static void pp_file(Pp* pp, cstr key, cstr display, CprimeBytes* loaded) {
+  CprimeBytes src;
+  src.data = 0;
+  src.len = 0;
+  src.cap = 0;
+  if (loaded && loaded->data) {
+    src = *loaded;
+    loaded->data = 0;
+    loaded->len = 0;
+    loaded->cap = 0;
+  }
   if (pp->err.set) return;
   if (pp->include_depth >= CPRIME_PP_MAX_DEPTH) {
     pp_error(pp, "CPRIME0027", "#include nested too deeply", 0, 0);
@@ -1764,15 +2007,11 @@ static void pp_file(Pp* pp, cstr key, cstr display) {
   for (u64 i = 0; i <= key_len; i++) key_copy[i] = key[i];
   pp->files[id].key = key_copy;
 
-  CprimeBytes src;
-  src.data = 0;
-  src.len = 0;
-  src.cap = 0;
   if (pp->given && pp->given_name && key == pp->given_name) {
     src.data = (u8*)pp->given;              // a string compile: the buffer *is* the file
     src.len = pp->given_len;
     src.cap = pp->given_len;
-  } else if (!cprime_read_file(key, &src)) {
+  } else if (!src.data && !pp_read_file(pp, key, &src)) {
     pp_error(pp, "CPRIME0018", "cannot read file", 0, 0);
     return;
   }
@@ -2139,17 +2378,17 @@ static int pp_run_with_forced(Pp* pp, cstr path, cstr* forced, u32 nforced) {
     pp->given = prelude;
     pp->given_len = sizeof(prelude) - 1;
     pp->given_name = prelude_name;
-    pp_file(pp, prelude_name, prelude_name);
+    pp_file(pp, prelude_name, prelude_name, 0);
     pp->given = saved_given;
     pp->given_len = saved_len;
     pp->given_name = saved_name;
     if (pp->err.set) return 0;
   }
   for (u32 i = 0; i < nforced; i++) {
-    pp_file(pp, forced[i], forced[i]);
+    pp_file(pp, forced[i], forced[i], 0);
     if (pp->err.set) return 0;
   }
-  pp_file(pp, path, path);
+  pp_file(pp, path, path, 0);
   if (pp->err.set) return 0;
   CprimeTok end;
   end.text = "";

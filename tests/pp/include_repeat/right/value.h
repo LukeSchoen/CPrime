@@ -1,0 +1,1 @@
+#define RIGHT_VALUE 11

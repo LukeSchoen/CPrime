@@ -12,6 +12,7 @@
 // a single VirtualAlloc, so growth costs one syscall and never copies.
 
 enum { CPRIME_ARENA_CHUNK = 1 << 20 };   // 1 MiB per chunk
+enum { CPRIME_ARENA_RECENT = 4 };
 
 // One run's ceiling on compiler memory, in bytes.  Every chunk is a fresh
 // VirtualAlloc and nothing here ever frees, so the only bound on a mechanism
@@ -47,11 +48,12 @@ struct CprimeArena {
   u64           total;  // bytes handed out, the memory number the gates want
   u64           chunks;
   int           failed; // an allocation gave up; the caller diagnoses once
-  // The most recent membership hit.  Name lookup asks about the same small set
-  // of template-parameter spellings repeatedly, so this turns the common answer
-  // into one range check instead of walking every arena chunk.
-  const u8*     recent_base;
-  u64           recent_cap;
+  // Recent membership hits.  Name lookup asks about the same small set of
+  // template-parameter spellings repeatedly, so this turns the common answer
+  // into a few range checks instead of walking every arena chunk.
+  const u8*     recent_base[CPRIME_ARENA_RECENT];
+  u64           recent_cap[CPRIME_ARENA_RECENT];
+  u32           recent_next;
 };
 
 static CprimeArenaChunk* cprime_arena_chunk_new_min(u64 bytes, u64 min) {
@@ -92,8 +94,11 @@ static void cprime_arena_free(CprimeArena* a) {
   a->total = 0;
   a->chunks = 0;
   a->failed = 0;
-  a->recent_base = 0;
-  a->recent_cap = 0;
+  for (u32 i = 0; i < CPRIME_ARENA_RECENT; i++) {
+    a->recent_base[i] = 0;
+    a->recent_cap[i] = 0;
+  }
+  a->recent_next = 0;
 }
 
 static void cprime_arena_init(CprimeArena* a, u64 bytes) {
@@ -106,8 +111,11 @@ static void cprime_arena_init(CprimeArena* a, u64 bytes) {
   a->total = 0;
   a->chunks = a->head ? 1 : 0;
   a->failed = a->head ? 0 : 1;
-  a->recent_base = 0;
-  a->recent_cap = 0;
+  for (u32 i = 0; i < CPRIME_ARENA_RECENT; i++) {
+    a->recent_base[i] = 0;
+    a->recent_cap[i] = 0;
+  }
+  a->recent_next = 0;
 }
 
 // align must be a power of two.  Returns 0 when the operating system refuses a
@@ -150,15 +158,17 @@ static int cprime_arena_full(const CprimeArena* a) {
 static int cprime_arena_contains(CprimeArena* a, const void* p) {
   if (!a || !p) return 0;
   u64 at = (u64)p;
-  if (a->recent_base) {
-    u64 recent = (u64)a->recent_base;
-    if (at >= recent && at < recent + a->recent_cap) return 1;
+  for (u32 i = 0; i < CPRIME_ARENA_RECENT; i++) {
+    if (!a->recent_base[i]) continue;
+    u64 recent = (u64)a->recent_base[i];
+    if (at >= recent && at < recent + a->recent_cap[i]) return 1;
   }
   for (CprimeArenaChunk* c = a->head; c; c = c->next) {
     u64 base = (u64)c->base;
     if (at >= base && at < base + c->cap) {
-      a->recent_base = c->base;
-      a->recent_cap = c->cap;
+      u32 slot = a->recent_next++ & (CPRIME_ARENA_RECENT - 1);
+      a->recent_base[slot] = c->base;
+      a->recent_cap[slot] = c->cap;
       return 1;
     }
   }

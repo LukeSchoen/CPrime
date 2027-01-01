@@ -171,6 +171,7 @@ struct CprimeReloc {
   u32 kind;
   u32 section;     // the section the relocation lives in
   u32 sym;         // index into the module's symbol table
+  u32 epoch;       // append epoch; lets defer draining skip old uses
   i64 addend;
 };
 
@@ -261,6 +262,7 @@ struct CprimeObj {
   CprimeReloc*   rel;
   u32        nrel;
   u32        rel_cap;
+  u32        rel_epoch;       // increments whenever a relocation is appended
 
   CprimeArchiveEntry** archive_hash;
   CprimeArchiveEquiv** archive_equiv_hash;
@@ -284,6 +286,7 @@ static void cprime_obj_init(CprimeObj* o, CprimeArena* a) {
   o->rel = (CprimeReloc*)cprime_alloc(a, 4096 * sizeof(CprimeReloc), 8);
   o->nrel = 0;
   o->rel_cap = 4096;
+  o->rel_epoch = 0;
   o->archive_hash = 0;
   o->archive_equiv_hash = 0;
   o->archive_files = 0;
@@ -438,10 +441,12 @@ static void cprime_obj_reloc_add(CprimeObj* o, u64 at, u32 kind, u32 section, u3
     o->rel_cap = cap;
   }
   CprimeReloc* r = &o->rel[o->nrel++];
+  o->rel_epoch++;
   r->at = at;
   r->kind = kind;
   r->section = section;
   r->sym = sym;
+  r->epoch = o->rel_epoch;
   r->addend = addend;
 }
 
