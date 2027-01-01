@@ -9291,6 +9291,9 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       mtail = &y->next;
       ty->n_members++;
       if (dt->kind == CPRIME_TY_FUNC) {
+        // A declaration carries the constexpr property even when its definition
+        // is supplied out of line later and attached to this same symbol.
+        if (sp.is_constexpr) y->is_constexpr_fn = 1;
         if (eat_kw(p, CPRIME_KW_TRY)) y->is_function_try = 1;
         if (tk_punct(p, CPRIME_PP_LBRACE)) {
           CprimeDefer* df = (CprimeDefer*)cprime_alloc0(p->c->arena, sizeof(CprimeDefer), 8);
@@ -12864,6 +12867,25 @@ static i64 cprime_ce_body_invoke(CprimeP* p, cstr* params, CprimeType* fty,
       env.n++;
       continue;
     }
+    if (pt && (pt->kind == CPRIME_TY_RECORD || pt->kind == CPRIME_TY_ARRAY)) {
+      // A by-value class parameter is a distinct object.  Copy the caller's
+      // constant representation into evaluator storage so callee mutations do
+      // not write back to the argument object.
+      i64 dst = cprime_ce_alloc(p, pt, 1);
+      if (p->failed) return 0;
+      u32 nb = pt->size < CPRIME_CE_MEM_CAP ? pt->size : CPRIME_CE_MEM_CAP;
+      for (u32 k = 0; k < nb; k++) {
+        i64 byte = 0;
+        if (!cprime_ce_load_ty(p, args[i] + (i64)k, &p->c->t_uchar, &byte))
+          return 0;
+        cprime_ce_store_ty(p, dst + (i64)k, &p->c->t_uchar, byte);
+      }
+      env.names[env.n] = params[i];
+      env.vals[env.n] = dst;
+      env.types[env.n] = pt;
+      env.n++;
+      continue;
+    }
     env.names[env.n] = params[i];
     env.vals[env.n] = args[i];
     env.n++;
@@ -14588,8 +14610,9 @@ if (t->kind == CPRIME_TK_IDENT) {
 static int cprime_ce_path_member(CprimeP* p, i64* a, CprimeType** bt, u32* bit_off,
                              u32* bit_wid) {
   if (!tk_ident_any(p)) { cprime_perr(p, "expected a member name"); return 0; }
-  CprimeType* rt = *bt ? cprime_strip_cv(*bt) : cprime_ce_type_at(p, *a);
-  rt = rt ? cprime_strip_cv(rt) : 0;
+  CprimeType* rt = *bt ? cprime_strip_cv(cprime_strip_ref(*bt))
+                       : cprime_ce_type_at(p, *a);
+  rt = rt ? cprime_strip_cv(cprime_strip_ref(rt)) : 0;
   if (!rt || rt->kind != CPRIME_TY_RECORD) {
     cprime_perr(p, "this constant has no such member");
     return 0;
@@ -14631,7 +14654,8 @@ static int cprime_ce_lvalue_path_bits(CprimeP* p, i64* a, CprimeType** bt, u32* 
       i64 idx = cprime_const_expr(p);
       expect_punct(p, CPRIME_PP_RBRACKET, "expected ']'");
       if (p->failed) return 0;
-      CprimeType* ast = *bt ? cprime_strip_cv(*bt) : cprime_ce_type_at(p, *a);
+      CprimeType* ast = *bt ? cprime_strip_cv(cprime_strip_ref(*bt))
+                            : cprime_ce_type_at(p, *a);
       ast = ast ? cprime_strip_cv(ast) : 0;
       if (!ast || ast->kind != CPRIME_TY_ARRAY || !ast->base) {
         cprime_perr(p, "this constant is not indexable");
@@ -15541,7 +15565,7 @@ static i64 cprime_const_unary(CprimeP* p) {
     expect_punct(p, CPRIME_PP_RBRACKET, "expected ']'");
     if (p->failed) return v;
     p->ce_last_ty = save_ty;
-    CprimeType* ast = cur ? cprime_strip_cv(cur) : 0;
+    CprimeType* ast = cur ? cprime_strip_cv(cprime_strip_ref(cur)) : 0;
     if (!ast || ast->kind != CPRIME_TY_ARRAY || !ast->base) {
       cprime_perr(p, "a subscripted name in a constant expression is not an array");
       return 0;
@@ -15573,7 +15597,7 @@ static i64 cprime_const_unary(CprimeP* p) {
     int arrow = tk_punct(p, CPRIME_PP_ARROW);
     CprimeType* cur = p->ce_last_ty;
     if (!cur) cur = cprime_ce_type_at(p, v);
-    cur = cur ? cprime_strip_cv(cur) : 0;
+    cur = cur ? cprime_strip_cv(cprime_strip_ref(cur)) : 0;
     if (arrow) {
       if (cur && cur->kind == CPRIME_TY_PTR) {
         i64 target = 0;
@@ -15582,7 +15606,7 @@ static i64 cprime_const_unary(CprimeP* p) {
           return 0;
         }
         v = target;
-        cur = cprime_strip_cv(cur->base);
+        cur = cprime_strip_cv(cprime_strip_ref(cur->base));
       } else if (!cur) {
         // A pointer *variable* was already read by the name path, so `v` is the
         // pointee's address and the object record there names its type.  Ask the
@@ -36809,8 +36833,17 @@ static void cprime_define_out_of_line(CprimeP* p, CprimeType* ret, CprimeSpec* s
   }
   if (is_ctor) ft->ret = &p->c->t_void;
   // Attach to the declaration this definition matches, by signature.
-  (void)member;
   CprimeSym* y = cprime_find_member_sig(cls_sym, name, ft);
+  if (!y && member && member->is_member && member->type
+      && member->type->kind == CPRIME_TY_FUNC
+      && member->type->nparams == ft->nparams
+      && member->type->is_const_member == ft->is_const_member) {
+    u32 same_name = 0;
+    for (CprimeSym* q = cls_sym->members; q; q = q->next)
+      if (q->is_member && q->name && str_eq(q->name, name)
+          && q->type && q->type->kind == CPRIME_TY_FUNC) same_name++;
+    if (same_name == 1) y = member;
+  }
   if (!y) {
     y = cprime_sym_new(p, name, ft, CPRIME_SYM_MEMBER);
     y->asm_name = cprime_member_asm_name(p, cls_sym->members, name, cls->pfx, 0);
@@ -36870,7 +36903,10 @@ static void cprime_define_out_of_line(CprimeP* p, CprimeType* ret, CprimeSpec* s
     expect_punct(p, CPRIME_PP_SEMI, "expected a body for this member definition");
     return;
   }
-  if (sp->is_constexpr) y->fbody_start = p->at;
+  // The declaration may be the only spelling that wrote `constexpr`; an
+  // out-of-line definition still supplies the body the evaluator must retain.
+  u32 out_body_start = p->at;
+  if (sp->is_constexpr || y->is_constexpr_fn) y->fbody_start = out_body_start;
   // The body runs with the class in scope, exactly as an in-class body does.
   CprimeScope* saved_scope = p->scope;
   CprimeSym* saved_class = p->class_sym;
@@ -36878,7 +36914,29 @@ static void cprime_define_out_of_line(CprimeP* p, CprimeType* ret, CprimeSpec* s
   p->class_sym = cls_sym;
   p->cls = cls;
   cprime_function_body(p, y, ft, 1);
-  if (sp->is_constexpr) y->fbody_end = p->at;
+  if (y->is_constexpr_fn) y->fbody_end = p->at;
+  // The lookup through a typedef-like class name and the class layout's tag
+  // can be distinct symbol nodes.  Mirror the definition body onto every
+  // same-signature declaration in the type's own member list so constant
+  // evaluation sees the body that code generation already linked.
+  CprimeSym* type_cls_sym = cls ? cls->def : 0;
+  if (type_cls_sym && type_cls_sym != cls_sym) {
+    for (CprimeSym* q = type_cls_sym->members; q; q = q->next) {
+      if (!q->name || !name || !str_eq(q->name, name) || !q->type
+          || q->type->kind != CPRIME_TY_FUNC
+          || q->type->nparams != ft->nparams
+          || q->type->is_const_member != ft->is_const_member) continue;
+      int same = 1;
+      for (u32 k = 0; k < ft->nparams; k++)
+        if (!cprime_same_param(q->type->params[k], ft->params[k])) { same = 0; break; }
+      if (!same) continue;
+      if (y->is_constexpr_fn) q->is_constexpr_fn = 1;
+      if (y->fbody_start) {
+        q->fbody_start = y->fbody_start;
+        q->fbody_end = y->fbody_end;
+      }
+    }
+  }
   p->scope = saved_scope;
   p->class_sym = saved_class;
   p->cls = saved_cls;
@@ -38728,7 +38786,11 @@ static void cprime_global_declaration(CprimeP* p) {
           // buckets are waiting on.
           p->cls = owner_cls ? owner_cls->type : 0;
           p->class_sym = owner_cls;
+          if (sp.is_constexpr) member->is_constexpr_fn = 1;
+          u32 member_body_at = p->at;
+          if (member->is_constexpr_fn) member->fbody_start = member_body_at;
           cprime_function_body(p, member, member->type, 0);
+          if (member->is_constexpr_fn) member->fbody_end = p->at;
           p->cls = saved_cls;
           p->class_sym = saved_class;
           return;
