@@ -77,10 +77,12 @@ claiming it.
 4. After each coherent milestone, run a compile/link census subset or full
    census as appropriate, update `compatibility.md`, `plan.md`, and status
    measures only when warranted, and commit/push the green change.
-5. Finish with `-Gate core`, `-Gate explore`, `-Gate selfhost`, `-Gate clang`,
-   available library/pedantic gates, the full compatibility census, and a
-   dependency-certified 171-TU non-unity CPC OT build. Report compiler sizes,
-   before/after census counts, build timing, commits, and push status.
+5. Finish with `-Gate core`, `-Gate explore`, `-Gate selfhost`, the full
+   compatibility census, and a dependency-certified 171-TU non-unity CPC OT
+   build. Run `-Gate clang`, library/pedantic host gates, or any other
+   non-CPrime toolchain only when the user explicitly requests it in the
+   current turn. Report compiler sizes, before/after census counts, build
+   timing, commits, and push status.
 
 Do not stop at a partial count. Continue selecting and fixing verified
 mechanisms until the C++17 compile and link sets are complete or a single

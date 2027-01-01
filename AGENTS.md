@@ -5,6 +5,16 @@ built as one translation unit with no IR, borrowed compiler source, or host
 runtime. The target is the C++17 language and library CPrime accepts, with faster
 compilation and a self-host fixpoint.
 
+## HARD BAN: NON-CPRIME TOOLCHAINS
+
+Never invoke Clang, lld, `tools/build-clang.ps1`, a host-compiler build script,
+or any other non-CPrime compiler, linker, or toolchain unless the user
+explicitly requests that exact action in the current turn. Never spend C++17
+compatibility work on host-toolchain setup, installation, investigation, or
+speed detours. Build the compiler with the existing CPrime binary and
+self-host bootstrap only. This rule overrides every host-toolchain or
+host-built-binary instruction elsewhere in this repository.
+
 ## Source of truth
 
 - `plan.md`: current phases and completion conditions.
@@ -36,13 +46,12 @@ project history.
   or census work, not by inspection alone.
 - Run compiler and gate commands serially.
 - After compiler-source changes, run the affected tests, `-Gate core`,
-  `-Gate explore`, and `-Gate selfhost`; also run `-Gate pedantic`,
-  `-Gate clang`, and `-Gate lib` when those host-toolchain checks are
-  available.
-- Keep the checked-in `cpc.exe` current. After compiler-source changes pass the
-  gates, rebuild it with `tools/build-clang.ps1` using Clang/lld and include it
-  in the same commit. `-Gate clang` verifies its host-build marker, self object,
-  round trip, and speed.
+  `-Gate explore`, and `-Gate selfhost`. Run host-toolchain checks such as
+  `-Gate pedantic`, `-Gate clang`, and `-Gate lib` only when the user explicitly
+  requests them in the current turn.
+- Do not rebuild the checked-in `cpc.exe` with Clang/lld unless the user
+  explicitly requests it in the current turn. After compiler-source changes,
+  use the CPrime self-host bootstrap instead.
 - Keep a green cycle committed and pushed. After work is green, commit it and
   push `main` to `origin/main`; before handoff, verify the working tree is clean
   and the branch is synced. If work cannot proceed, name the single blocker
@@ -57,13 +66,9 @@ Run from this directory:
 .\cpc.exe -o build\run.exe tools\run.cpp
 ```
 
-The checked-in `cpc.exe` is a Clang/lld build. To rebuild it with a
-user-provided Clang and lld:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\build-clang.ps1 `
-  -Clang C:\LLVM\bin\clang.exe -LldLink C:\LLVM\bin\lld-link.exe -Out cpc.exe
-```
+The checked-in `cpc.exe` was produced by a Clang/lld build. Do not rebuild it
+with Clang/lld under the hard ban above; that historical build command is not
+authorization to use a non-CPrime toolchain.
 
 The authoritative build and library commands are in
 `baseline/bootstrap.txt`.

@@ -613,7 +613,7 @@ static int gate_calibrate() {
 // --- G2.1: the C behaviour gate --------------------------------------------
 
 struct CCase { char path[512]; char name[256]; };
-static CCase g_c_cases[256];
+static CCase g_c_cases[512];
 static u32   g_c_ncases;
 
 static void c_walk(cstr dir) {
@@ -626,7 +626,7 @@ static void c_walk(cstr dir) {
   for (;;) {
     if (!(fd.attrs & CPRIME_ATTR_DIRECTORY)
         && (cprime_path_has_ext(fd.name, ".c") || cprime_path_has_ext(fd.name, ".cpp"))
-        && g_c_ncases < 256) {
+        && g_c_ncases < 512) {
       char path[512];
       cprime_copy(path, sizeof(path), dir);
       cprime_append(path, sizeof(path), "/");
