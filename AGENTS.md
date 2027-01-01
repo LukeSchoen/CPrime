@@ -52,6 +52,14 @@ project history.
 - Do not rebuild the checked-in `cpc.exe` with Clang/lld unless the user
   explicitly requests it in the current turn. After compiler-source changes,
   use the CPrime self-host bootstrap instead.
+- **HARD RULE: PUSH REQUIRES A CURRENT STATUS IMAGE.** Never commit or push a
+  change that affects any tracked goal measure while `status.svg` still shows
+  older census, link, CL, or gate results. Before every such push, refresh the
+  measures from a reviewed serial census/gate run, update the constants at the
+  top of `tools/status.c`, build `build\status.exe` with CPrime, run it to
+  regenerate `status.svg`, and include both `tools/status.c` and `status.svg`
+  in the same commit. A push with a stale status image is incomplete work and
+  must not be handed back.
 - Keep a green cycle committed and pushed. After work is green, commit it and
   push `main` to `origin/main`; before handoff, verify the working tree is clean
   and the branch is synced. If work cannot proceed, name the single blocker

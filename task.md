@@ -76,7 +76,11 @@ claiming it.
    run the focused rows and the affected existing `tests/cpp` cases.
 4. After each coherent milestone, run a compile/link census subset or full
    census as appropriate, update `compatibility.md`, `plan.md`, and status
-   measures only when warranted, and commit/push the green change.
+   measures only when warranted, and commit/push the green change. A push that
+   changes any tracked measure is forbidden while `status.svg` is stale:
+   update the measures at the top of `tools/status.c`, regenerate `status.svg`
+   with the CPrime-built `build\status.exe`, and include both in the same
+   commit.
 5. Finish with `-Gate core`, `-Gate explore`, `-Gate selfhost`, the full
    compatibility census, and a dependency-certified 171-TU non-unity CPC OT
    build. Run `-Gate clang`, library/pedantic host gates, or any other
