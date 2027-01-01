@@ -9903,9 +9903,10 @@ static void cprime_base_clause_list(CprimeP* p, CprimeType* ty) {
     else if (tk_kw(p, CPRIME_KW_PROTECTED)) { access = 1; tk_next(p); }
     else if (tk_kw(p, CPRIME_KW_PRIVATE)) { access = 0; tk_next(p); }
     if (eat_kw(p, CPRIME_KW_VIRTUAL)) is_virtual = 1;
-    CprimeSpec bsp;
-    cprime_spec_reset(&bsp);
-    CprimeType* bt = cprime_declspec(p, &bsp);
+    CprimeScope* saved_base_scope = p->scope;
+    if (eat_punct(p, CPRIME_PP_SCOPE)) p->scope = &p->file_scope;
+    CprimeType* bt = cprime_type_name(p);
+    p->scope = saved_base_scope;
     if (p->failed) return;
     cprime_record_add_base(p, ty, bt, is_virtual, access);
     if (!eat_punct(p, CPRIME_PP_COMMA)) break;
@@ -40558,7 +40559,16 @@ static CprimeType* cprime_class_specialize(CprimeP* p, CprimeSym* ts, CprimeType
     // `<__cpc_hash>`).  Reuse the defined instance instead of rejecting the
     // translation unit; there is only one type the arguments can name.
     if (same) {
-      if (tk_punct(p, CPRIME_PP_LBRACE)) cprime_skip_braces(p);
+      if (tk_punct(p, CPRIME_PP_LBRACE)) {
+        if (!(ci->ty->flags & CPRIME_TF_COMPLETE) && ci->ty->def) {
+          tk_next(p);                   // enter the body
+          cprime_record_body(p, ci->ty, ci->ty->def, tm->is_union ? 0 : 1,
+                             ci->ty->def->name);
+          if (p->failed) return 0;
+        } else {
+          cprime_skip_braces(p);
+        }
+      }
       if (tk_punct(p, CPRIME_PP_SEMI)) tk_next(p);
       return ci->ty;
     }
@@ -40572,10 +40582,16 @@ static CprimeType* cprime_class_specialize(CprimeP* p, CprimeSym* ts, CprimeType
   ty->def = tag;
   // An explicit specialization may name a base too: `template <> struct X<int> : B {}`.
   if (tk_punct(p, CPRIME_PP_COLON)) cprime_base_clause(p, ty);
-  expect_punct(p, CPRIME_PP_LBRACE, "expected '{' in a specialization");
-  if (p->failed) return 0;
-  cprime_record_body(p, ty, tag, tm->is_union ? 0 : 1, inst_name);
-  if (p->failed) return 0;
+  // A specialization may first be declared without a body and completed by a
+  // later definition; cache the incomplete type so that later body reuses it.
+  if (tk_punct(p, CPRIME_PP_SEMI)) {
+    tk_next(p);
+  } else {
+    expect_punct(p, CPRIME_PP_LBRACE, "expected '{' in a specialization");
+    if (p->failed) return 0;
+    cprime_record_body(p, ty, tag, tm->is_union ? 0 : 1, inst_name);
+    if (p->failed) return 0;
+  }
   // A *lazy* instance - a trait's operand - is deliberately **not** registered:
   // its body is never read, and caching it would hand a later real use of the
   // same specialization a type with no members at all.
