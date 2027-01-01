@@ -42,6 +42,33 @@ class map {
   typedef const value_type& const_reference;
   typedef size_t           size_type;
 
+  class node_type {
+   public:
+    node_type() : n_(0) {}
+    node_type(const node_type&) = delete;
+    node_type(node_type&& other) : n_(other.n_) { other.n_ = 0; }
+    node_type& operator=(node_type&& other) {
+      if (this != &other) {
+        if (n_) delete n_;
+        n_ = other.n_;
+        other.n_ = 0;
+      }
+      return *this;
+    }
+    ~node_type() { if (n_) delete n_; }
+    bool empty() const { return n_ == 0; }
+    explicit operator bool() const { return n_ != 0; }
+    key_type& key() { return n_->value.first; }
+    const key_type& key() const { return n_->value.first; }
+    T& mapped() { return n_->value.second; }
+    const T& mapped() const { return n_->value.second; }
+
+   private:
+    friend class map;
+    node_type(node* n) : n_(n) {}
+    node* n_;
+  };
+
   class cprime_iterator {
    public:
     cprime_iterator() : n_(0), t_(0) {}
@@ -105,6 +132,45 @@ class map {
     node* n = insert_node(v.first);
     n->value.second = v.second;
     return pair<iterator, bool>(iterator(n, this), true);
+  }
+
+  pair<iterator, bool> insert(node_type&& handle) {
+    if (!handle.n_) return pair<iterator, bool>(end(), false);
+    node* found = locate(handle.n_->value.first);
+    if (found) return pair<iterator, bool>(iterator(found, this), false);
+    node* n = insert_node(handle.n_->value.first);
+    n->value.second = handle.n_->value.second;
+    delete handle.n_;
+    handle.n_ = 0;
+    return pair<iterator, bool>(iterator(n, this), true);
+  }
+
+  template <class... Args>
+  pair<iterator, bool> try_emplace(const key_type& k, Args&&... args) {
+    node* found = locate(k);
+    if (found) return pair<iterator, bool>(iterator(found, this), false);
+    node* n = insert_node(k);
+    n->value.second = T(static_cast<Args&&>(args)...);
+    return pair<iterator, bool>(iterator(n, this), true);
+  }
+
+  template <class M>
+  pair<iterator, bool> insert_or_assign(const key_type& k, M&& value) {
+    node* found = locate(k);
+    if (found) {
+      found->value.second = static_cast<M&&>(value);
+      return pair<iterator, bool>(iterator(found, this), false);
+    }
+    node* n = insert_node(k);
+    n->value.second = static_cast<M&&>(value);
+    return pair<iterator, bool>(iterator(n, this), true);
+  }
+
+  node_type extract(const key_type& k) {
+    node* n = locate(k);
+    if (!n) return node_type();
+    detach_node(n);
+    return node_type(n);
   }
 
   iterator find(const key_type& k) const { return iterator(locate(k), this); }
@@ -270,6 +336,17 @@ class map {
     if (n->p) { if (n->p->l == n) n->p->l = 0; else n->p->r = 0; }
     else root_ = 0;
     delete n;
+    size_--;
+  }
+
+  void detach_node(node* n) {
+    while (n->l || n->r) {
+      if (!n->r || (n->l && n->l->pri > n->r->pri)) rotate_right(n);
+      else rotate_left(n);
+    }
+    if (n->p) { if (n->p->l == n) n->p->l = 0; else n->p->r = 0; }
+    else root_ = 0;
+    n->l = n->r = n->p = 0;
     size_--;
   }
 

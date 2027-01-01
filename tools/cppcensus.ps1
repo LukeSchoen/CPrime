@@ -65,7 +65,11 @@ function Invoke-Bounded([string]$file, [string[]]$arguments) {
   }) -join ' '
   $process = [Diagnostics.Process]::new()
   $process.StartInfo = $start
-  [void]$process.Start()
+  try {
+    [void]$process.Start()
+  } catch {
+    return @{ Exit = 126; Stdout = ''; Stderr = $_.Exception.Message }
+  }
   $outTask = $process.StandardOutput.ReadToEndAsync()
   $errTask = $process.StandardError.ReadToEndAsync()
   if (-not $process.WaitForExit($TimeoutMs)) {

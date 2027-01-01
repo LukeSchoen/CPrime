@@ -101,6 +101,27 @@ compile-only and C++20 rows may not be used to lower or inflate that target.
 run. `-Calibrate` rewrites `baseline/rig.txt`; `-CountLines` reports source
 size; `-Gate list` prints the implemented command list.
 
+For the fast change loop, `-Gate cpp <substring>` runs only C++ behavior cases
+whose filename contains that substring (for example `constexpr`, `aggregate`,
+or `member_pointer`). Run the focused category plus the affected compatibility
+rows for each edit. Reserve the unfiltered `-Gate cpp`, `-Gate core`,
+`-Gate explore`, and `-Gate selfhost` commands for milestone checks.
+
+Keep test tiers separate while iterating:
+
+- language and library regressions use filtered `-Gate cpp` plus matching
+  `cppcensus.ps1 -Filter` rows;
+- diagnostic work adds `-Gate diagnostics` or the focused `reject` rows;
+- ABI work adds the affected `-Gate abi` cases;
+- template work adds filtered template cases before a coherent
+  `-Gate templates` milestone run;
+- shipped-header work uses its focused header case and selects host library or
+  pedantic checks only when `AGENTS.md` permits them.
+
+Do not rerun unrelated test tiers after a local edit. Replace a test that is
+too slow for the per-edit path rather than repeatedly charging it to every
+cycle.
+
 ## Pass conditions
 
 ### G0 - build

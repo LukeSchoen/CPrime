@@ -29,7 +29,8 @@ extern "C" unsigned long GetActiveProcessorCount(unsigned short);
 namespace std {
 
 namespace this_thread {
-void sleep_for(const chrono::microseconds& d);
+template <class Rep, class Period>
+void sleep_for(const chrono::duration<Rep, Period>& d);
 void yield();
 }  // namespace this_thread
 
@@ -189,8 +190,10 @@ inline thread::id get_id() {
   return thread::id((unsigned long long)GetCurrentThreadId());
 }
 
-inline void sleep_for(const chrono::microseconds& d) {
-  long long us = (long long)d.count();
+template <class Rep, class Period>
+inline void sleep_for(const chrono::duration<Rep, Period>& d) {
+  long long us = ((long long)d.count() * (long long)Period::num * 1000000LL)
+                 / (long long)Period::den;
   if (us <= 0) return;
   // `Sleep` takes milliseconds and rounds *up*, which is what the standard asks
   // of a sleep_for: it may sleep longer, never less.

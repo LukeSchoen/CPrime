@@ -40,9 +40,14 @@ truth rather than these historical figures.
   checks, or introduce cross-run caches.
 - Keep one coherent mechanism per change. Add a reduced regression for every
   mechanism fixed. Use focused subsets while iterating; do not repeatedly run
-  the slow full suite.
-- Run compiler commands serially. After compiler changes, refresh the
-  Clang/lld-built `cpc.exe` and include it in the same commit.
+  the slow full suite. Use `build\run.exe -Gate cpp <substring>` for the owning
+  behavior lane and compatibility `-Filter` cases for the affected feature;
+  choose diagnostics/pedantic, ABI, template, or library checks according to
+  the mechanism. Reserve broad gates for green milestones and replace tests
+  that are too slow for this loop.
+- Run compiler commands serially. Rebuild with the existing `cpc.exe` and the
+  CPrime bootstrap described in `AGENTS.md`; never refresh the checked-in
+  compiler with Clang/lld unless the user explicitly requests that exact action.
 
 ## Recovered state from the failed remote run
 

@@ -43,6 +43,10 @@ class allocator {
   typedef const T&       const_reference;
   typedef size_t         size_type;
   typedef ptrdiff_t      difference_type;
+  template <class U>
+  struct rebind {
+    typedef allocator<U> other;
+  };
 
   allocator() {}
 
@@ -151,9 +155,54 @@ class unique_ptr {
   T* ptr_;
 };
 
+template <class T>
+class unique_ptr<T[]> {
+ public:
+  unique_ptr() : ptr_(0) {}
+  unique_ptr(T* p) : ptr_(p) {}
+  unique_ptr(unique_ptr&& o) : ptr_(o.ptr_) { o.ptr_ = 0; }
+  ~unique_ptr() { delete[] ptr_; }
+
+  unique_ptr(const unique_ptr&) = delete;
+  unique_ptr& operator=(const unique_ptr&) = delete;
+
+  unique_ptr& operator=(unique_ptr&& o) {
+    if (this != &o) {
+      delete[] ptr_;
+      ptr_ = o.ptr_;
+      o.ptr_ = 0;
+    }
+    return *this;
+  }
+
+  T* get() const { return ptr_; }
+  T& operator[](size_t i) const { return ptr_[i]; }
+  explicit operator bool() const { return ptr_ != 0; }
+
+ private:
+  T* ptr_;
+};
+
+template <class T>
+struct make_unique_helper {
+  typedef unique_ptr<T> type;
+  template <class... Args>
+  static type make(Args&&... args) {
+    return type(new T(std::forward<Args>(args)...));
+  }
+};
+
+template <class T>
+struct make_unique_helper<T[]> {
+  typedef unique_ptr<T[]> type;
+  static type make(size_t n) {
+    return type(new T[n]);
+  }
+};
+
 template <class T, class... Args>
-unique_ptr<T> make_unique(Args&&... args) {
-  return unique_ptr<T>(new T(std::forward<Args>(args)...));
+typename make_unique_helper<T>::type make_unique(Args&&... args) {
+  return make_unique_helper<T>::make(std::forward<Args>(args)...);
 }
 
 // The control block: the object and the number of `shared_ptr`s that own it.
@@ -174,6 +223,35 @@ class shared_ctrl {
     refs_ = refs_ - 1;
     if (refs_ == 0) {
       delete obj_;
+      obj_ = 0;
+      if (weak_ == 0) delete this;
+    }
+  }
+  void release_weak() {
+    weak_ = weak_ - 1;
+    if (weak_ == 0 && refs_ == 0) delete this;
+  }
+
+ private:
+  T* obj_;
+  int refs_;
+  int weak_;
+};
+
+template <class T>
+class shared_array_ctrl {
+ public:
+  shared_array_ctrl(T* p) : obj_(p), refs_(1), weak_(0) {}
+  ~shared_array_ctrl() { delete[] obj_; }
+  T* object() const { return obj_; }
+  int strong_count() const { return refs_; }
+  int use_count() const { return refs_; }
+  void add() { refs_ = refs_ + 1; }
+  void add_weak() { weak_ = weak_ + 1; }
+  void release_strong() {
+    refs_ = refs_ - 1;
+    if (refs_ == 0) {
+      delete[] obj_;
       obj_ = 0;
       if (weak_ == 0) delete this;
     }
@@ -268,6 +346,67 @@ class shared_ptr {
 
   T* ptr_;
   shared_ctrl<T>* ctrl_;
+};
+
+template <class T>
+class shared_ptr<T[]> {
+ public:
+  shared_ptr() : ptr_(0), ctrl_(0) {}
+  explicit shared_ptr(T* p)
+      : ptr_(p), ctrl_(p ? new shared_array_ctrl<T>(p) : 0) {}
+  shared_ptr(const shared_ptr& o) : ptr_(o.ptr_), ctrl_(o.ctrl_) {
+    if (ctrl_) ctrl_->add();
+  }
+  shared_ptr(shared_ptr&& o) : ptr_(o.ptr_), ctrl_(o.ctrl_) {
+    o.ptr_ = 0;
+    o.ctrl_ = 0;
+  }
+  ~shared_ptr() { release(); }
+
+  shared_ptr& operator=(const shared_ptr& o) {
+    if (this != &o) {
+      release();
+      ptr_ = o.ptr_;
+      ctrl_ = o.ctrl_;
+      if (ctrl_) ctrl_->add();
+    }
+    return *this;
+  }
+
+  shared_ptr& operator=(shared_ptr&& o) {
+    if (this != &o) {
+      release();
+      ptr_ = o.ptr_;
+      ctrl_ = o.ctrl_;
+      o.ptr_ = 0;
+      o.ctrl_ = 0;
+    }
+    return *this;
+  }
+
+  T* get() const { return ptr_; }
+  T& operator[](size_t i) const { return ptr_[i]; }
+  explicit operator bool() const { return ptr_ != 0; }
+  int use_count() const { return ctrl_ ? ctrl_->use_count() : 0; }
+  bool unique() const { return use_count() == 1; }
+  shared_array_ctrl<T>* control() const { return ctrl_; }
+
+  void reset() { release(); }
+  void reset(T* p) {
+    release();
+    ptr_ = p;
+    ctrl_ = p ? new shared_array_ctrl<T>(p) : 0;
+  }
+
+ private:
+  void release() {
+    if (ctrl_) ctrl_->release_strong();
+    ptr_ = 0;
+    ctrl_ = 0;
+  }
+
+  T* ptr_;
+  shared_array_ctrl<T>* ctrl_;
 };
 
 template <class T>

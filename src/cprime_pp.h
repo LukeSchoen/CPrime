@@ -40,7 +40,8 @@ struct PpTok {
 enum {
   CPRIME_PP_BI_NONE = 0, CPRIME_PP_BI_LINE, CPRIME_PP_BI_FILE, CPRIME_PP_BI_COUNTER,
   CPRIME_PP_BI_DATE, CPRIME_PP_BI_TIME, CPRIME_PP_BI_INCLUDE_LEVEL, CPRIME_PP_BI_TIMESTAMP,
-  CPRIME_PP_BI_HAS_ATTRIBUTE
+  CPRIME_PP_BI_HAS_ATTRIBUTE, CPRIME_PP_BI_HAS_BUILTIN,
+  CPRIME_PP_BI_HAS_FEATURE, CPRIME_PP_BI_HAS_EXTENSION
 };
 
 struct CprimeMacro {
@@ -381,6 +382,99 @@ static void pp_define_builtin_func(Pp* pp, cstr name, u32 kind) {
 static int pp_is_ident(const PpTok* t, cstr s) {
   if (t->t.kind != CPRIME_TK_IDENT) return 0;
   return cprime_eq_n(t->t.text, s, t->t.len) && s[t->t.len] == 0;
+}
+
+static int pp_query_name_eq(const CprimeTok* t, cstr s, int strip_underscores) {
+  if (!t || !s || (t->kind != CPRIME_TK_IDENT && t->kind != CPRIME_TK_KEYWORD))
+    return 0;
+  u32 lo = 0, hi = t->len;
+  if (strip_underscores) {
+    while (lo + 1 < hi && t->text[lo] == '_') lo++;
+    while (hi > lo + 1 && t->text[hi - 1] == '_') hi--;
+  }
+  return hi - lo == cprime_len(s) && cprime_eq_n(t->text + lo, s, hi - lo);
+}
+
+static void pp_query_names(PpTok* arg, const CprimeTok** first,
+                           const CprimeTok** last) {
+  *first = 0;
+  *last = 0;
+  for (; arg; arg = arg->next) {
+    const CprimeTok* t = &arg->t;
+    if (t->kind != CPRIME_TK_IDENT && t->kind != CPRIME_TK_KEYWORD) continue;
+    if (!*first) *first = t;
+    *last = t;
+  }
+}
+
+static int pp_has_attribute_query(PpTok* arg) {
+  const CprimeTok* first = 0, *last = 0;
+  pp_query_names(arg, &first, &last);
+  if (!last) return 0;
+  if (first != last
+      && !pp_query_name_eq(first, "gnu", 1)
+      && !pp_query_name_eq(first, "clang", 1))
+    return 0;
+  static const cstr supported[] = {
+    "aligned", "always_inline", "deprecated", "format", "malloc",
+    "noinline", "noreturn", "nothrow", "packed", "unused", "used",
+    "warn_unused_result"
+  };
+  for (u32 i = 0; i < sizeof(supported) / sizeof(supported[0]); i++)
+    if (pp_query_name_eq(last, supported[i], 1)) return 1;
+  return 0;
+}
+
+static int pp_has_builtin_query(Pp* pp, PpTok* arg) {
+  const CprimeTok* first = 0, *last = 0;
+  pp_query_names(arg, &first, &last);
+  if (!last || first != last) return 0;
+  int cpp = pp_lookup(pp, "__cplusplus", 11) != 0;
+  static const cstr common[] = {
+    "__builtin_va_start", "__builtin_va_arg", "__builtin_va_end",
+    "__builtin_expect", "__builtin_abs", "abs", "__builtin_object_size",
+    "__sync_synchronize", "__builtin_trap", "__builtin_alloca",
+    "__builtin_unreachable"
+  };
+  for (u32 i = 0; i < sizeof(common) / sizeof(common[0]); i++)
+    if (pp_query_name_eq(last, common[i], 0)) return 1;
+  if (pp_query_name_eq(last, "__builtin_types_compatible_p", 0)) return !cpp;
+  if (!cpp) return 0;
+  static const cstr cxx[] = {
+    "__is_pod", "__is_same", "__is_same_as", "__has_trivial_assign",
+    "__has_nothrow_assign", "__has_trivial_destructor", "__remove_cvref",
+    "__underlying_type", "__builtin_addressof", "__builtin_launder",
+    "__builtin_is_constant_evaluated"
+  };
+  for (u32 i = 0; i < sizeof(cxx) / sizeof(cxx[0]); i++)
+    if (pp_query_name_eq(last, cxx[i], 0)) return 1;
+  return 0;
+}
+
+static int pp_has_feature_query(Pp* pp, PpTok* arg, int extension) {
+  const CprimeTok* first = 0, *last = 0;
+  pp_query_names(arg, &first, &last);
+  if (!last) return 0;
+  int cpp = pp_lookup(pp, "__cplusplus", 11) != 0;
+  if (pp_query_name_eq(last, "tls", 1)
+      || pp_query_name_eq(last, "enumerator_attributes", 1)
+      || pp_query_name_eq(last, "attribute_deprecated_with_message", 1))
+    return 1;
+  if (extension && (pp_query_name_eq(last, "attribute_unavailable_with_message", 1)
+                    || pp_query_name_eq(last, "gnu_asm_goto_with_outputs", 1)))
+    return 1;
+  if (!cpp) return 0;
+  if (pp_query_name_eq(last, "cxx_exceptions", 1))
+    return pp_lookup(pp, "__cpp_exceptions", 16) != 0;
+  if (pp_query_name_eq(last, "cxx_rtti", 1))
+    return pp_lookup(pp, "__cpp_rtti", 10) != 0;
+  if (pp_query_name_eq(last, "cxx_lambdas", 1)
+      || pp_query_name_eq(last, "cxx_binary_literals", 1)
+      || pp_query_name_eq(last, "cxx_variadic_templates", 1)
+      || pp_query_name_eq(last, "cxx_generic_lambdas", 1)
+      || pp_query_name_eq(last, "cxx_alias_templates", 1))
+    return 1;
+  return 0;
 }
 
 // --- the expansion core ----------------------------------------------------
@@ -743,26 +837,15 @@ static int pp_try_expand(Pp* pp, PpTok** link) {
         return 0;
       }
       u64 value = 0;
-      if (m->builtin == CPRIME_PP_BI_HAS_ATTRIBUTE) {
-        PpTok* arg = nargs ? pp_arg_expanded(pp, args[0]) : 0;
-        static const cstr supported[] = {
-          "aligned", "always_inline", "deprecated", "format", "malloc",
-          "noinline", "noreturn", "nothrow", "packed", "unused", "used",
-          "warn_unused_result"
-        };
-        if (arg && arg->t.kind == CPRIME_TK_IDENT) {
-          u32 lo = 0, hi = arg->t.len;
-          while (lo + 1 < hi && arg->t.text[lo] == '_') lo++;
-          while (hi > lo + 1 && arg->t.text[hi - 1] == '_') hi--;
-          for (u32 i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
-            u32 n = (u32)cprime_len(supported[i]);
-            if (hi - lo == n && cprime_eq_n(arg->t.text + lo, supported[i], n)) {
-              value = 1;
-              break;
-            }
-          }
-        }
-      }
+      PpTok* arg = nargs ? pp_arg_expanded(pp, args[0]) : 0;
+      if (m->builtin == CPRIME_PP_BI_HAS_ATTRIBUTE)
+        value = pp_has_attribute_query(arg) ? 1 : 0;
+      else if (m->builtin == CPRIME_PP_BI_HAS_BUILTIN)
+        value = pp_has_builtin_query(pp, arg) ? 1 : 0;
+      else if (m->builtin == CPRIME_PP_BI_HAS_FEATURE)
+        value = pp_has_feature_query(pp, arg, 0) ? 1 : 0;
+      else if (m->builtin == CPRIME_PP_BI_HAS_EXTENSION)
+        value = pp_has_feature_query(pp, arg, 1) ? 1 : 0;
       CprimeTok gen;
       gen.id = 0;
       gen.flags = 0;
@@ -2259,6 +2342,9 @@ static void pp_init(Pp* pp, CprimeArena* arena) {
   pp_define_builtin(pp, "__TIME__", CPRIME_PP_BI_TIME);
   pp_define_builtin(pp, "__INCLUDE_LEVEL__", CPRIME_PP_BI_INCLUDE_LEVEL);
   pp_define_builtin_func(pp, "__has_attribute", CPRIME_PP_BI_HAS_ATTRIBUTE);
+  pp_define_builtin_func(pp, "__has_builtin", CPRIME_PP_BI_HAS_BUILTIN);
+  pp_define_builtin_func(pp, "__has_feature", CPRIME_PP_BI_HAS_FEATURE);
+  pp_define_builtin_func(pp, "__has_extension", CPRIME_PP_BI_HAS_EXTENSION);
   // The eight predefined *type* macros, with the exact expansions read off
   // cpc's own `-E` (probes `build/mgr-pp.cpp`, `build/mgr-pp2.cpp`).  cpc does
   // **not** define `__INTMAX_TYPE__`, `__UINTMAX_TYPE__`, `__INT8_TYPE__`,

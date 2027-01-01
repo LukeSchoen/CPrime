@@ -9,6 +9,7 @@
 #define CPRIME_TYPEINFO
 
 #include <exception>
+#include <cstddef>
 
 namespace std {
 
@@ -18,6 +19,7 @@ class type_info {
   bool operator==(const type_info& o) const { return name_ == o.name_; }
   bool operator!=(const type_info& o) const { return name_ != o.name_; }
   bool before(const type_info& o) const { return name_ < o.name_; }
+  size_t hash_code() const { return (size_t)name_; }
 
  private:
   const char* name_;

@@ -45,6 +45,7 @@ typedef void* HMONITOR;
 typedef void* HMODULE;
 typedef void* HINSTANCE;
 typedef void* HWND;
+typedef void* HIMC;
 typedef void* HDC;
 typedef void* HGDIOBJ;
 typedef void* HKEY;
@@ -169,6 +170,11 @@ typedef unsigned long (*LPTHREAD_START_ROUTINE)(void*);
 #define FILE_END 2
 #define PAGE_READONLY 0x02
 #define PAGE_READWRITE 0x04
+#define PAGE_NOACCESS 0x01
+#define MEM_COMMIT 0x00001000UL
+#define MEM_RESERVE 0x00002000UL
+#define MEM_RELEASE 0x00008000UL
+#define ES_AWAYMODE_REQUIRED 0x00000040L
 #define FILE_MAP_READ 0x0004
 #define FILE_MAP_WRITE 0x0002
 #define INFINITE 0xFFFFFFFFUL
@@ -419,6 +425,9 @@ extern "C" void GetSystemTimePreciseAsFileTime(FILETIME*);
 extern "C" void GetLocalTime(SYSTEMTIME*);
 extern "C" BOOL FileTimeToSystemTime(const FILETIME*, SYSTEMTIME*);
 extern "C" void GetSystemInfo(SYSTEM_INFO*);
+extern "C" void* VirtualAlloc(void*, unsigned long long, unsigned long, unsigned long);
+extern "C" int VirtualFree(void*, unsigned long long, unsigned long);
+extern "C" int VirtualProtect(void*, unsigned long long, unsigned long, unsigned long*);
 extern "C" HANDLE OpenProcess(DWORD, BOOL, DWORD);
 extern "C" DWORD GetCurrentProcessId(void);
 extern "C" DWORD GetCurrentDirectoryA(DWORD, char*);
@@ -607,6 +616,20 @@ typedef HICON HCURSOR;
 
 typedef struct tagPOINT { LONG x; LONG y; } POINT;
 typedef struct tagRECT { LONG left; LONG top; LONG right; LONG bottom; } RECT, *LPRECT;
+typedef struct tagCOMPOSITIONFORM {
+  DWORD dwStyle;
+  POINT ptCurrentPos;
+  RECT rcArea;
+} COMPOSITIONFORM, *LPCOMPOSITIONFORM;
+typedef struct tagCANDIDATEFORM {
+  DWORD dwIndex;
+  DWORD dwStyle;
+  POINT ptCurrentPos;
+  RECT rcArea;
+} CANDIDATEFORM, *LPCANDIDATEFORM;
+extern "C" HIMC WINAPI ImmCreateContext(void);
+extern "C" BOOL WINAPI ImmDestroyContext(HIMC context);
+extern "C" HIMC WINAPI ImmAssociateContext(HWND window, HIMC context);
 typedef struct _COORD { SHORT X; SHORT Y; } COORD;
 typedef struct _SMALL_RECT {
   SHORT Left;

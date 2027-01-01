@@ -185,6 +185,15 @@ static u32 cprime_link_resolve(CprimeLink* k, cstr* missing_name) {
     // _localtime64_s.
     else if (cprime_eq(lookup, "localtime_s")) alias = "_localtime64_s";
     else if (cprime_eq(lookup, "gmtime_s")) alias = "_gmtime64_s";
+    // MSVC names these x86/x64 interlocked intrinsics with a leading
+    // underscore; kernel32 publishes the same operations under the API
+    // spelling used by the Windows headers.
+    else if (cprime_eq(lookup, "_InterlockedExchangeAdd"))
+      alias = "InterlockedExchangeAdd";
+    else if (cprime_eq(lookup, "_InterlockedIncrement"))
+      alias = "InterlockedIncrement";
+    else if (cprime_eq(lookup, "_InterlockedDecrement"))
+      alias = "InterlockedDecrement";
     // On Windows x64 `long double` is `double`: the C ABI and result of
     // sqrtl are therefore identical to sqrt, which msvcrt exports.
     else if (cprime_eq(lookup, "sqrtl")) alias = "sqrt";

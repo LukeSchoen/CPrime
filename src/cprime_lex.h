@@ -792,6 +792,16 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
         if (eq) { matched = k_punct[r].id; mlen = len; break; }
       }
     }
+    // [lex.pptoken]/3: `<::` is `<` followed by `::` unless it is the
+    // beginning of `<:::` or `<::>`; longest-punctuator matching must not
+    // consume the `<:` digraph inside `Template<::Global>`.
+    if (matched == CPRIME_PP_LBRACKET_DG && mlen == 2
+        && start + 2 < L.n && L.s[start + 2] == ':'
+        && (start + 3 >= L.n
+            || (L.s[start + 3] != ':' && L.s[start + 3] != '>'))) {
+      matched = CPRIME_PP_LT;
+      mlen = 1;
+    }
     if (matched) {
       // No splice can be inside a punctuator (the scan matches the table's
       // spelling byte for byte), so the cursor and the column move directly -

@@ -47,6 +47,8 @@ struct CprimeSym {
   // has to be reachable from the symbol ([except.spec]/9).
   u8          is_defaulted;
   u8          is_defaulted_first; // `= default` on its first declaration
+  u8          is_using_import;    // copied into a scope by a using-directive
+  u8          blocks_adl;         // a block-scope function declaration suppresses ADL
   // A *tag* symbol: the name a class, union or enum is introduced by.  It is
   // what the *elaborated* specifier `struct Name` must find ([basic.lookup.elab]),
   // even when a typedef of the same name was declared later and therefore sits
@@ -246,6 +248,10 @@ struct CprimeVal {
   // was read as a plain variable, so code that needs to store back to it can use
   // the variable's own place instead of keeping the address in a temporary.
   CprimeSym*  home;
+  // The undeclared address of an overloaded function set.  Unary `&` turns the
+  // value into a function pointer, but the target type may still be needed to
+  // select one member of the set ([over.over]/4).
+  CprimeSym*  overload_sym;
 };
 
 // A value is cleared at the top of every primary - tens of thousands of times
@@ -257,7 +263,8 @@ struct CprimeVal {
   (v)->bitfield = 0, (v)->bit_off = 0, (v)->bit_width = 0, \
   (v)->has_const = 0, (v)->cval = 0, (v)->cst = 0, \
   (v)->rv = 0, (v)->prv = 0, (v)->lval_arg = 0, (v)->null_lit = 0, \
-  (v)->cond = 0, (v)->cond_cc = 0, (v)->addr_base = 0, (v)->home = 0))
+  (v)->cond = 0, (v)->cond_cc = 0, (v)->addr_base = 0, (v)->home = 0, \
+  (v)->overload_sym = 0))
 
 // The declaration specifiers and the result of a declarator, both needed by the
 // type parser and the expression parser.
@@ -267,6 +274,7 @@ struct CprimeSpec {
   int is_clink;                 // extern "C": the name is not namespaced
   int is_cpplink;               // extern "C++": overrides an enclosing C linkage
   int is_const, is_volatile, is_unsigned, is_signed;
+  int is_const_explicit;
   int is_auto;
   int is_decltype_auto;
   int has_type;
@@ -288,6 +296,7 @@ static void cprime_spec_reset(CprimeSpec* s) {
   s->is_clink = 0;
   s->is_cpplink = 0;
   s->is_const = s->is_volatile = s->is_unsigned = s->is_signed = 0;
+  s->is_const_explicit = 0;
   s->is_auto = 0;
   s->is_decltype_auto = 0;
   s->has_type = 0;
@@ -311,6 +320,12 @@ struct CprimeOutOfLine {
   CprimeOutOfLine* next;
 };
 
+// Template argument lists are unbounded in the language.  Keep one explicit
+// compiler budget here rather than silently truncating the older eight-slot
+// tables (which also made the 110-parameter mp11-style alias template lose
+// every parameter after the eighth).
+enum { CPRIME_TPL_MAX = 128 };
+
 // An out-of-line definition of a *member template* of a class template:
 // `template <class T> template <class U> Ret C<T>::f(args) { ... }`.  The
 // declaration has two parameter lists - the class's and the member's - so it
@@ -325,6 +340,10 @@ struct CprimeOutOfLineTmpl {
   u32              end;       // past the body's `}` or the `;`
   cstr             name;      // the member's name
   CprimeTmpl*          inner;     // the member template's own parameter list
+  CprimeType*          pat[CPRIME_TPL_MAX];     // nested class-template partial pattern
+  u8               npat;
+  u8               is_partial;
+  u8               is_union;
   CprimeOutOfLineTmpl* next;
 };
 
@@ -358,8 +377,8 @@ struct CprimePendingInit {
 
 struct CprimeTmplEnv {
   CprimeTmpl* tm;
-  cstr    names[8];
-  CprimeType* types[8];
+  cstr    names[CPRIME_TPL_MAX];
+  CprimeType* types[CPRIME_TPL_MAX];
   u32     n;
 };
 
@@ -429,12 +448,12 @@ struct CprimeOolData {
 struct CprimeTmpl {
   cstr    name;
   u32     nparams;
-  cstr    pnames[8];
-  CprimeType* ph[8];          // the placeholder type standing for each parameter
-  u8      is_value[8];    // parameter i is a non-type (value) parameter
-  u8      is_pack[8];     // parameter i is a parameter *pack* (`class... Ts`)
-  u8      has_default[8]; // parameter i has a default argument
-  CprimeType* def[8];         // that default: a type, or an NTVAL for a value
+  cstr    pnames[CPRIME_TPL_MAX];
+  CprimeType* ph[CPRIME_TPL_MAX];          // the placeholder type standing for each parameter
+  u8      is_value[CPRIME_TPL_MAX];    // parameter i is a non-type (value) parameter
+  u8      is_pack[CPRIME_TPL_MAX];     // parameter i is a parameter *pack* (`class... Ts`)
+  u8      has_default[CPRIME_TPL_MAX]; // parameter i has a default argument
+  CprimeType* def[CPRIME_TPL_MAX];         // that default: a type, or an NTVAL for a value
   // A *type* parameter's default is also kept as the token span it was written
   // in.  A default that names an earlier parameter (`class Traits =
   // char_traits<CharT>`) is materialised at the declaration with that
@@ -446,7 +465,7 @@ struct CprimeTmpl {
   // alias template's body and a variable template's initializer already use.
   // Zero when there are no tokens to replay (a template template parameter's
   // default names a symbol, which is already concrete).
-  u32     def_start[8];
+  u32     def_start[CPRIME_TPL_MAX];
   u32     start, end;     // the declaration's token span
   CprimeType* pattern;        // the function type with placeholders: the signature
   cstr    fparams[64];    // a function template's parameter *names*, so a
@@ -455,6 +474,7 @@ struct CprimeTmpl {
   u8      is_class;
   u8      is_alias;               // an *alias* template: `using Ptr = T*`
   u8      is_union;
+  u8      is_class_keyword;       // `class` defaults bases private; struct public
   // The template's *own* symbol: `X<Box>` names the argument through it, and a
   // template-template parameter deduced from an argument binds to it
   // (`template<template<class> class V, class T> int f(const V<T>&)` called with
@@ -508,7 +528,7 @@ enum { CPRIME_TINST_BUCKETS = 1024 };
 
 struct CprimeClassInstance {
   CprimeTmpl*          tm;
-  CprimeType*          args[8];
+  CprimeType*          args[CPRIME_TPL_MAX];
   // How many of those arguments the entry was registered with.  The walk used
   // to compare only `i < nargs` entries, so an entry with *more* arguments
   // matched a lookup that wrote fewer: `is_constructible<P>` (one written
@@ -567,7 +587,7 @@ static u32 cprime_cinst_ty_bucket(CprimeType* ty) {
 struct CprimePartialSpec {
   CprimeSym*         prim;        // the primary template's symbol
   CprimeTmpl*        tm;          // this partial's own parameters and placeholders
-  CprimeType*        pat[8];
+  CprimeType*        pat[CPRIME_TPL_MAX];
   u32            n;
   u32            head_start;  // the token after the name (`:` or `{`)
   u32            body_start;  // just after the `{`
@@ -583,7 +603,7 @@ struct CprimePartialSpec {
 // primary template's `fspec`.
 struct CprimeFuncSpec {
   CprimeTmpl*     prim;        // the primary function template
-  CprimeType*     args[8];     // the written argument list (types, or NTVALs)
+  CprimeType*     args[CPRIME_TPL_MAX];     // the written argument list (types, or NTVALs)
   u32         n;
   CprimeSym*      fn;          // the specialized function that was built
   CprimeFuncSpec* next;
@@ -591,7 +611,7 @@ struct CprimeFuncSpec {
 
 struct CprimeTmplInstance {
   CprimeTmpl*         tm;
-  CprimeType*         binds[8];
+  CprimeType*         binds[CPRIME_TPL_MAX];
   CprimeSym*          fn;
   u8              selected; // chosen by overload resolution, not merely built
   u32             asm_h;
@@ -607,7 +627,8 @@ struct CprimeTmplInstance {
 struct CprimePending {
   CprimeSym*    fn;
   CprimeTmpl*   tm;
-  CprimeType*   binds[8];
+  CprimeType*   binds[CPRIME_TPL_MAX];
+  CprimeTmplEnv* env;     // captured outer class-template + inner parameters
   u32       body_at;      // the '{' of the captured body
   u32       depth;        // deferred body's template nesting depth
   CprimePending* next;
@@ -812,6 +833,16 @@ struct CprimeP {
   // ranking selects it.  Its automatically deduced return type is never needed
   // for ranking, so the body must not be probed here.
   int        defer_return_probe;
+  // The argument values of the call currently instantiating a function
+  // template.  A function template or overload-set argument cannot be deduced
+  // from an opaque function type; once the other arguments bind the target's
+  // parameters, the callee's concrete parameter type selects the specialization
+  // or overload ([temp.deduct.call], [over.over]).
+  CprimeVal* call_bind_vals;
+  CprimeSym* last_init_list_backing;
+  CprimeType* last_init_list_elem;
+  u64        last_init_list_count;
+  int        lambda_immediate;
   CprimeSym**    fz_buf;        // scratch for cprime_clone_syms: the live scope chain
   u32        fz_cap;
   CprimePending* pending;       // instance bodies waiting to be emitted
@@ -833,8 +864,8 @@ struct CprimeP {
   // `__is_base_of(X<int>, X<int>)` true.
   u8         lazy_class;
   u32        lazy_n;
-  cstr       lazy_names[8];
-  CprimeType*    lazy_types[8];
+  cstr       lazy_names[CPRIME_TPL_MAX];
+  CprimeType*    lazy_types[CPRIME_TPL_MAX];
   // String-literal runs, interned by their **bytes**: equal literals share one
   // object, which is what makes their addresses compare equal and their
   // relocation bases cancel - `__FILE__ - __FILE__` and
@@ -891,6 +922,8 @@ struct CprimeP {
   int        want_lvalue_result; // a reference initializer must retain its home
   CprimeClosureMemo* closure_memos;
   int        auto_decltype_pending;
+  int        declspec_constexpr_only; // `constexpr` supplied the const, so a
+                                      // function return must not retain it
   int        ref_exact;     // matching a class partial pattern: a reference
                             // pattern matches only that kind of reference
   int        deduce_keep_ref; // structural signature deduction keeps refs
@@ -904,6 +937,8 @@ struct CprimeP {
   CprimeType*    ce_last_ty;    // the type of the last object-valued operand, which
                             // is what a subscript steps with (`m[0][1]`)
   CprimeType*    ce_return_ty;  // declared result type of the running constexpr body
+  i64        ce_mp_this;        // object bound by `.*`/`->*`, awaiting the call
+  CprimeType*    ce_mp_type;    // record type of that bound object
   u8         ce_keep_ref;       // `&` needs a reference-returning call's address
   CprimeCeObj    ce_objs[CPRIME_CE_OBJ_MAX];
   u32        ce_nobj;
@@ -1052,7 +1087,7 @@ struct CprimeP {
   // The name is what carries them, but only the call knows the argument types,
   // so the list is parked here between the primary expression and the call and
   // then seeds the substitution the deduction fills in (M2).
-  CprimeType*    ex_args[8];
+  CprimeType*    ex_args[CPRIME_TPL_MAX];
   u32        ex_n;
   int        ex_have;     // a template-argument list was *written*, even if empty
   int        addr_template_operand; // unary `&` expects a template-id
@@ -1068,6 +1103,7 @@ struct CprimeP {
   CprimeSym*     q_owner;
   int        q_qualified;   // the primary used a `::` qualifier
   int        q_global;      // the primary explicitly named the global scope
+  int        call_no_adl;   // the call being emitted used a qualified name
 };
 
 // Add one instantiation to the cache and to the index that finds it again.
@@ -1607,7 +1643,7 @@ static void cprime_op_name(u32 punct_id, char* buf, u32 cap) {
 // instantiation is replayed.
 static CprimeType* cprime_tmpl_env_type(CprimeP* p, const CprimeTok* t) {
   if (!p->tmpl_env) return 0;
-  for (u32 i = 0; i < p->tmpl_env->n && i < 8; i++) {
+  for (u32 i = 0; i < p->tmpl_env->n && i < CPRIME_TPL_MAX; i++) {
     cstr n = p->tmpl_env->names[i];
     if (!n || !cprime_arena_contains(p->c->arena, n)) continue;
     if (cprime_eq_n(n, t->text, t->len) && n[t->len] == 0) return p->tmpl_env->types[i];
@@ -1724,7 +1760,7 @@ static int cprime_is_pack_ph(CprimeP* p, CprimeType* pt) {
   // `const Ts...` qualifies the *element* pattern, so the name to compare is the
   // unqualified placeholder.
   pt = cprime_strip_cv(pt);
-  for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
     if (!tm->is_pack[i]) continue;
     if (tm->ph[i] == pt) return 1;
     // Identity is the fast path; the name is the same question asked of a copy
@@ -1742,6 +1778,10 @@ static int cprime_is_pack_ph(CprimeP* p, CprimeType* pt) {
 // *template*, which is what `is_tmpl_ph` marks.
 static cstr cprime_tmpl_unnamed(CprimeP* p);
 static CprimeSym* cprime_find(CprimeP* p, const CprimeTok* name);
+static CprimeSym* cprime_ns_lookup(CprimeSym* ns, cstr name, int depth);
+static CprimeSym* cprime_class_member_deep(CprimeType* cls, cstr name, int depth);
+static u32 cprime_gather_owner_overloads(CprimeSym* owner, cstr name,
+                                         CprimeSym** out, u32 cap);
 static int cprime_read_tmpl_param(CprimeP* p, CprimeTmpl* tm, CprimeTmplEnv* env) {
   tk_next(p);                                    // `template`
   if (!eat_punct(p, CPRIME_PP_LT)) { cprime_perr(p, "expected '<' in a template parameter"); return 0; }
@@ -1781,13 +1821,13 @@ static int cprime_read_tmpl_param(CprimeP* p, CprimeTmpl* tm, CprimeTmplEnv* env
   tph->name = tpn;
   tph->is_tmpl_ph = 1;
   tph->tmpl_arity = arity;
-  if (tm->nparams < 8) {
+  if (tm->nparams < CPRIME_TPL_MAX) {
     tm->pnames[tm->nparams] = tpn;
     tm->ph[tm->nparams] = tph;
     tm->is_pack[tm->nparams] = (u8)pack;
   }
   tm->nparams++;
-  if (env && env->n < 8) { env->names[env->n] = tpn; env->types[env->n] = tph; env->n++; }
+  if (env && env->n < CPRIME_TPL_MAX) { env->names[env->n] = tpn; env->types[env->n] = tph; env->n++; }
   if (eat_punct(p, CPRIME_PP_ASSIGN)) {
     // A default template argument: `template <template <class> class T = Box>`.
     CprimeSym* dy = tk_ident_any(p) ? cprime_find(p, tk(p)) : 0;
@@ -1805,8 +1845,10 @@ static int cprime_read_tmpl_param(CprimeP* p, CprimeTmpl* tm, CprimeTmplEnv* env
       dt->name = dy->name;
       dt->tmpl_sym = dy;
       dt->flags = CPRIME_TF_COMPLETE;
-      tm->has_default[tm->nparams - 1] = 1;
-      tm->def[tm->nparams - 1] = dt;
+      if (tm->nparams - 1 < CPRIME_TPL_MAX) {
+        tm->has_default[tm->nparams - 1] = 1;
+        tm->def[tm->nparams - 1] = dt;
+      }
     } else {
       cprime_perr(p, "a template template parameter needs a template as its default");
       return 0;
@@ -1966,6 +2008,76 @@ static CprimeSym* cprime_scope_find_tok_h(CprimeScope* s, const CprimeTok* name,
   return 0;
 }
 
+static int cprime_sym_is_type_entity(CprimeSym* y) {
+  if (!y || y->kind == CPRIME_SYM_ENUMCONST) return 0;
+  return y && (y->kind == CPRIME_SYM_TYPEDEF || y->is_tag
+               || y->is_type_member
+               || (y->tmpl && (y->tmpl->is_class || y->tmpl->is_alias)));
+}
+
+static CprimeSym* cprime_class_find_tag_member(CprimeP* p, CprimeType* cls,
+                                               cstr name, u32 depth) {
+  cls = cprime_strip_cv(cls);
+  if (!cls || cls->kind != CPRIME_TY_RECORD || depth > 16) return 0;
+  cprime_complete_class_instance(p, cls);
+  if (p->failed) return 0;
+  if (cls->def) {
+    for (CprimeSym* m = cls->def->members; m; m = m->next) {
+      if (m->name && str_eq(m->name, name) && cprime_sym_is_type_entity(m))
+        return m;
+    }
+  }
+  for (u32 i = 0; i < cls->nbases; i++) {
+    CprimeSym* f = cprime_class_find_tag_member(p, cls->bases[i].ty, name, depth + 1);
+    if (f) return f;
+  }
+  return 0;
+}
+
+// C++ keeps type names and ordinary names in one declaration region while their
+// lookup contexts select the matching entity.  A using-declaration can import
+// both a tag and a function/variable with one spelling; choose the role the
+// caller is asking for instead of declaration order.
+static CprimeSym* cprime_scope_find_tok_role(CprimeScope* s,
+                                             const CprimeTok* name, u32 h,
+                                             int want_type) {
+  cstr text = name->text;
+  u32 len = name->len;
+  if (s->frozen_buckets) {
+    for (CprimeMemberEntry* e = s->frozen_buckets[
+             h & (s->frozen_nbuckets - 1)];
+         e; e = e->next) {
+      CprimeSym* y = e->sym;
+      if (!y || y->name_h != h || !y->name) continue;
+      if (cprime_eq_n(y->name, text, len) && y->name[len] == 0
+          && cprime_sym_is_type_entity(y) == want_type)
+        return y;
+    }
+    return 0;
+  }
+  if (s->buckets) {
+    for (CprimeSym* y = s->buckets[h & (s->nbuckets - 1)];
+         y; y = y->hnext) {
+      if (!y->name || y->name_h != h) continue;
+      if (cprime_eq_n(y->name, text, len) && y->name[len] == 0
+          && cprime_sym_is_type_entity(y) == want_type)
+        return y;
+    }
+    return 0;
+  }
+  if (s->borrowed && s->ns_owner && s->ns_owner->member_buckets) {
+    CprimeSym* y = cprime_ns_member_find_tok(s->ns_owner, name, h);
+    return y && cprime_sym_is_type_entity(y) == want_type ? y : 0;
+  }
+  for (CprimeSym* y = s->first; y; y = y->next) {
+    if (!y->name || y->name_h != h) continue;
+    if (cprime_eq_n(y->name, text, len) && y->name[len] == 0
+        && cprime_sym_is_type_entity(y) == want_type)
+      return y;
+  }
+  return 0;
+}
+
 // A member of `cls` spelled `name`, or 0.  The one probe both the scope-chain
 // step and the final `class_sym` fallback below use.
 // The same walk as `cprime_instance_member`, but for *name lookup*: a base's own
@@ -2068,7 +2180,10 @@ static int cprime_scope_has_imported(CprimeScope* s, CprimeSym* src) {
   for (CprimeSym* q = s ? s->first : 0; q; q = q->next) {
     if (!q->name || !src || !src->name || !str_eq(q->name, src->name)) continue;
     for (CprimeSym* c = q; c; c = c->ovl) {
-      if (src->tmpl && c->tmpl == src->tmpl) return 1;
+      if (src->tmpl || c->tmpl) {
+        if (src->tmpl && c->tmpl && src->tmpl == c->tmpl) return 1;
+        continue;
+      }
       if (src->asm_name && c->asm_name
           && str_eq(src->asm_name, c->asm_name)) return 1;
       if (!src->asm_name && !c->asm_name && c->kind == src->kind
@@ -2083,6 +2198,10 @@ static CprimeSym* cprime_find(CprimeP* p, const CprimeTok* name) {
   u32 empty_h = cprime_name_hash("") | 1u;
   for (CprimeScope* s = p->scope; s; s = s->parent) {
     CprimeSym* y = cprime_scope_find_tok_h(s, name, h);
+    CprimeSym* typed = cprime_scope_find_tok_role(s, name, h, 1);
+    if (typed) y = typed;
+    if (!y && s->borrowed && s->ns_owner)
+      y = cprime_ns_lookup(s->ns_owner, tk_dup(p, name), 0);
     if (y) {
       if (y->tmpl && y->tmpl->is_class && y->tmpl->sym) y = y->tmpl->sym;
       return y;
@@ -2116,6 +2235,9 @@ static CprimeSym* cprime_find(CprimeP* p, const CprimeTok* name) {
   }
   {
     CprimeSym* y = cprime_scope_find_tok_h(&p->file_scope, name, h);
+    CprimeSym* typed = cprime_scope_find_tok_role(
+        &p->file_scope, name, h, 1);
+    if (typed) y = typed;
     if (y) {
       if (y->tmpl && y->tmpl->is_class && y->tmpl->sym) y = y->tmpl->sym;
       return y;
@@ -2208,6 +2330,213 @@ static void cprime_declare_func(CprimeP* p, CprimeSym* y) {
   cprime_declare(p, y);
 }
 
+// The left-hand side of `name::member` is looked up among namespaces and types.
+// Ordinary values, local parameters, and parameter-pack carriers do not hide
+// that entity.  A real template-parameter type remains the head, because it
+// participates in dependent lookup.
+static CprimeSym* cprime_qualified_head_for(CprimeP* p, const CprimeTok* t,
+                                            CprimeSym* current) {
+  if (!p || !t || t < p->pp->out.v
+      || t + 1 >= p->pp->out.v + p->pp->out.n)
+    return current;
+  if (!(t[1].kind == CPRIME_TK_PUNCT && t[1].id == CPRIME_PP_SCOPE))
+    return current;
+  if (cprime_tmpl_env_type(p, t)) return current;
+  if (current && !(current->type && current->type->is_tpack)
+      && (current->kind == CPRIME_SYM_NAMESPACE
+          || current->kind == CPRIME_SYM_TYPEDEF
+          || current->kind == CPRIME_SYM_TEMPLATE))
+    return current;
+  for (CprimeScope* s = p->scope; s; s = s->parent) {
+    for (CprimeSym* q = s->first; q; q = q->next) {
+      if (!q->name || !cprime_eq_n(q->name, t->text, t->len)
+          || q->name[t->len] != 0)
+        continue;
+      if (q->type && q->type->is_tpack) continue;
+      if (q->kind == CPRIME_SYM_NAMESPACE || q->kind == CPRIME_SYM_TYPEDEF
+          || q->kind == CPRIME_SYM_TEMPLATE)
+        return q;
+    }
+  }
+  return current;
+}
+
+// Import a namespace nominated by a using-directive ([namespace.udir]).
+// Inline (and unnamed) child namespaces contribute their members as members of
+// their enclosing namespace, so the import walks that relation recursively.
+// Each copy is still a declaration in the destination scope, which is what lets
+// lookup, overload gathering, templates, tags and variables all see one view.
+static void cprime_import_using_namespace(CprimeP* p, CprimeSym* ns, u32 depth,
+                                           int skip_hidden) {
+  if (!p || !ns || ns->kind != CPRIME_SYM_NAMESPACE || depth > 8) return;
+  for (CprimeSym* child = ns->members; child; child = child->next) {
+    if (child->kind != CPRIME_SYM_NAMESPACE) continue;
+    if (child->is_inline || !child->name || !child->name[0])
+      cprime_import_using_namespace(p, child, depth + 1, skip_hidden);
+  }
+  for (CprimeSym* m = ns->members; m; m = m->next) {
+    if (m->kind == CPRIME_SYM_NAMESPACE
+        && (!m->name || !m->name[0]))
+      continue;
+    for (CprimeSym* src = m; src; src = src->ovl) {
+      if (src->kind == CPRIME_SYM_TYPEDEF && src->name) {
+        int has_template = 0;
+        for (CprimeSym* alt = ns->members; alt; alt = alt->next) {
+          if (alt->kind != CPRIME_SYM_TEMPLATE || !alt->name
+              || !str_eq(alt->name, src->name)) continue;
+          has_template = 1;
+          break;
+        }
+        if (has_template) continue;
+      }
+      if (cprime_scope_has_imported(p->scope, src)) continue;
+      if (skip_hidden && src->name) {
+        CprimeSym* existing = cprime_scope_find_in(p->scope, src->name);
+        if (existing && !existing->is_using_import) continue;
+        int shadowed = 0;
+        for (CprimeScope* qs = p->scope ? p->scope->parent : 0;
+             qs && !existing; qs = qs->parent) {
+          if (cprime_scope_find_in(qs, src->name)) { shadowed = 1; break; }
+        }
+        if (shadowed) continue;
+      }
+      CprimeSym* copy = cprime_sym_new(p, src->name, src->type, src->kind);
+      copy->asm_name = src->asm_name;
+      copy->tmpl = src->tmpl;
+      copy->is_member = src->is_member;
+      copy->access = src->access;
+      copy->section = src->section;
+      copy->offset = src->offset;
+      copy->defined = src->defined;
+      copy->is_static = src->is_static;
+      copy->is_extern = src->is_extern;
+      if (!src->tmpl) copy->members = src->members;
+      copy->is_inline = src->is_inline;
+      copy->is_tag = src->is_tag;
+      copy->is_type_member = src->is_type_member;
+      copy->own_cls = src->own_cls;
+      copy->is_using_import = 1;
+      if (copy->kind == CPRIME_SYM_FUNC) cprime_declare_func(p, copy);
+      else cprime_declare(p, copy);
+    }
+  }
+}
+
+// A block-scope `using ns::name;` or `using ::name;` imports the named entity.
+// Functions and function templates arrive as the complete overload family of
+// the declaration the last qualifier named, not just the first representative.
+static int cprime_block_using_declaration(CprimeP* p) {
+  int leading_global = eat_punct(p, CPRIME_PP_SCOPE);
+  if (!leading_global
+      && !(tk_ident_any(p) && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+           && tk_at(p, 1)->id == CPRIME_PP_SCOPE))
+    return 0;
+  if (!tk_ident_any(p)) { cprime_perr(p, "expected a name after '::'"); return 1; }
+  cstr part = tk_dup(p, tk(p));
+  tk_next(p);
+  CprimeSym* cur = 0;
+  if (leading_global) {
+    cur = cprime_scope_find_in(&p->file_scope, part);
+  } else {
+    for (CprimeScope* s = p->scope; s && !cur; s = s->parent) {
+      cur = cprime_scope_find_in(s, part);
+      if (!cur && s->borrowed && s->ns_owner)
+        cur = cprime_ns_lookup(s->ns_owner, part, 0);
+    }
+    if (!cur) cur = cprime_scope_find_in(&p->file_scope, part);
+  }
+  cstr final_name = part;
+  CprimeSym* owner = 0;
+  while (eat_punct(p, CPRIME_PP_SCOPE)) {
+    if (tk_kw(p, CPRIME_KW_OPERATOR)) { cprime_perr(p, "operator using-declarations are not built yet"); return 1; }
+    if (!tk_ident_any(p)) { cprime_perr(p, "expected a name after '::'"); return 1; }
+    part = tk_dup(p, tk(p));
+    tk_next(p);
+    CprimeSym* next = 0;
+    if (cur && cur->kind == CPRIME_SYM_NAMESPACE)
+      next = cprime_ns_lookup(cur, part, 0);
+    else if (cur && cur->type && cprime_strip_cv(cur->type)->kind == CPRIME_TY_RECORD)
+      next = cprime_class_member_deep(cprime_strip_cv(cur->type), part, 0);
+    owner = cur;
+    cur = next;
+    final_name = part;
+  }
+  if (!cur) return 1;
+  CprimeSym* srcs[128];
+  u32 nsrc = 0;
+  if (owner) {
+    // A using-declaration imports every entity of that name, not just one
+    // overload representative: the tag/variable and the function family with
+    // the same spelling coexist in their respective lookup contexts.
+    for (CprimeSym* m = owner->members; m && nsrc < 128; m = m->next) {
+      if (!m->name || !str_eq(m->name, final_name)) continue;
+      srcs[nsrc++] = m;
+      if (m->kind == CPRIME_SYM_FUNC)
+        for (CprimeSym* o = m->ovl; o && nsrc < 128; o = o->ovl)
+          srcs[nsrc++] = o;
+    }
+  }
+  if (!nsrc) {
+    srcs[nsrc++] = cur;
+    for (CprimeSym* o = cur->ovl; o && nsrc < 128; o = o->ovl) srcs[nsrc++] = o;
+  }
+  for (u32 i = 0; i < nsrc; i++) {
+    CprimeSym* src = srcs[i];
+    if (!src || !src->name || !str_eq(src->name, final_name)
+        || cprime_scope_has_imported(p->scope, src))
+      continue;
+    CprimeSym* existing = cprime_scope_find_in(p->scope, src->name);
+    if (existing && !existing->is_using_import) continue;
+    CprimeSym* copy = cprime_sym_new(p, src->name, src->type, src->kind);
+    copy->asm_name = src->asm_name;
+    copy->tmpl = src->tmpl;
+    copy->is_member = src->is_member;
+    copy->access = src->access;
+    copy->section = src->section;
+    copy->offset = src->offset;
+    copy->defined = src->defined;
+    copy->is_static = src->is_static;
+    copy->is_extern = src->is_extern;
+    if (!src->tmpl) copy->members = src->members;
+    copy->is_inline = src->is_inline;
+    copy->is_tag = src->is_tag;
+    copy->is_type_member = src->is_type_member;
+    copy->own_cls = src->own_cls;
+    copy->is_using_import = 1;
+    if (copy->kind == CPRIME_SYM_FUNC) cprime_declare_func(p, copy);
+    else cprime_declare(p, copy);
+  }
+  return 1;
+}
+
+// The innermost non-inline namespace recorded in a class's qualified prefix.
+// This gives anonymous records - whose source name is empty but whose typedef
+// and members still belong to a namespace - the same ADL set as named classes.
+static CprimeSym* cprime_adl_namespace_from_prefix(CprimeP* p, cstr prefix) {
+  if (!p || !prefix || !prefix[0]) return 0;
+  CprimeSym* best = 0;
+  CprimeSym* cur = 0;
+  for (cstr q = prefix; *q;) {
+    char part[128];
+    u32 k = 0;
+    while (*q && *q != '$' && k + 1 < sizeof(part)) part[k++] = *q++;
+    part[k] = 0;
+    if (*q == '$') q++;
+    if (!part[0]) break;
+    if (!cur) {
+      for (CprimeScope* s = p->scope; s && !cur; s = s->parent)
+        cur = cprime_scope_find_in(s, part);
+      if (!cur) cur = cprime_scope_find_in(&p->file_scope, part);
+    } else {
+      cur = cprime_ns_lookup(cur, part, 0);
+    }
+    if (!cur || cur->kind != CPRIME_SYM_NAMESPACE) break;
+    if (cur->is_inline) break;
+    best = cur;
+  }
+  return best;
+}
+
 // Two types that are the *same type* for signature purposes, with the one
 // wrapper the arena does not intern compared structurally.
 //
@@ -2251,7 +2580,7 @@ static int cprime_sig_type_same(CprimeType* x, CprimeType* y) {
       // the cv/ref qualifiers are what tell two member function types apart, so
       // a pointer written around one of them is not the same pointer.
       if ((x->is_noexcept ? 1 : 0) != (y->is_noexcept ? 1 : 0)) return 0;
-      if ((x->is_ref_qualified ? 1 : 0) != (y->is_ref_qualified ? 1 : 0)) return 0;
+      if (x->is_ref_qualified != y->is_ref_qualified) return 0;
       if ((x->is_const_member ? 1 : 0) != (y->is_const_member ? 1 : 0)) return 0;
       if (!cprime_sig_type_same(x->ret, y->ret)) return 0;
       for (u32 i = 0; i < x->nparams && i < 32; i++) {
@@ -2814,6 +3143,7 @@ static CprimeSym* cprime_find_conv_op(CprimeP* p, CprimeType* cls, cstr nm) {
 
 // Whether `cls` (or one of its bases) converts to exactly `to` through a
 // conversion operator.
+static CprimeType* cprime_strip_ref(CprimeType* t);
 static int cprime_has_conv_to(CprimeP* p, CprimeType* cls, CprimeType* to) {
   cls = cprime_strip_cv(cls);
   if (!cls || cls->kind != CPRIME_TY_RECORD) return 0;
@@ -2829,6 +3159,10 @@ static int cprime_has_conv_to(CprimeP* p, CprimeType* cls, CprimeType* to) {
       CprimeType* tt = to;
       if (tt->kind == CPRIME_TY_LREF || tt->kind == CPRIME_TY_RREF) tt = tt->base;
       if (cprime_strip_cv(ct) == cprime_strip_cv(tt)) return 1;
+      if (cprime_strip_cv(tt)->kind == CPRIME_TY_BOOL
+          && (cprime_strip_cv(ct)->kind == CPRIME_TY_PTR
+              || cprime_strip_cv(ct)->kind == CPRIME_TY_MEMBERPTR))
+        return 1;
     }
     if (!cls->def->member_buckets) {
       for (CprimeSym* m = cls->def->members; m; m = m->next) {
@@ -2838,6 +3172,10 @@ static int cprime_has_conv_to(CprimeP* p, CprimeType* cls, CprimeType* to) {
         CprimeType* tt = to;
         if (tt->kind == CPRIME_TY_LREF || tt->kind == CPRIME_TY_RREF) tt = tt->base;
         if (cprime_strip_cv(ct) == cprime_strip_cv(tt)) return 1;
+        if (cprime_strip_cv(tt)->kind == CPRIME_TY_BOOL
+            && (cprime_strip_cv(ct)->kind == CPRIME_TY_PTR
+                || cprime_strip_cv(ct)->kind == CPRIME_TY_MEMBERPTR))
+          return 1;
       }
     }
   }
@@ -2848,7 +3186,6 @@ static int cprime_has_conv_to(CprimeP* p, CprimeType* cls, CprimeType* to) {
     return cprime_has_conv_to(p, cls->base, to);
   return 0;
 }
-
 
 // The same question with the types a conversion is written in: an object, a
 // pointer to one, or a reference to one.  Returns 1 and stores the byte
@@ -2864,6 +3201,8 @@ static int cprime_conv_base_adjust(CprimeType* from, CprimeType* to, u32* out) {
 }
 
 static cstr cprime_type_info_sym(CprimeP* p, CprimeType* t);
+static cstr cprime_anon_asm_name(CprimeP* p, cstr stem, u32 serial);
+static int cprime_types_same(CprimeType* a, CprimeType* b);
 
 // A conversion through a virtual base cannot use the offset stored on the
 // source class: that offset is relative to a complete object of the source
@@ -2894,20 +3233,42 @@ static int cprime_conv_needs_virtual(CprimeType* from, CprimeType* to, u32* out,
   return 0;
 }
 
+// `to` is `from` or lies on a base path of `from` whose every edge is public.
+// Dynamic-cast access is checked on the subclass side of a conversion, while
+// private bases of the most-derived complete object stop cross-casts.
+static int cprime_public_base_of(CprimeP* p, CprimeType* from, CprimeType* to, u32 depth) {
+  from = cprime_strip_cv(from);
+  to = cprime_strip_cv(to);
+  if (from && to && cprime_types_same(from, to)) return 1;
+  if (from && to && from->name && to->name && str_eq(from->name, to->name)) return 1;
+  if (!from || !to || depth > 16
+      || from->kind != CPRIME_TY_RECORD || to->kind != CPRIME_TY_RECORD) return 0;
+  for (u32 i = 0; i < from->nbases; i++) {
+    if (from->bases[i].access != 2) continue;
+    CprimeType* b = cprime_strip_cv(from->bases[i].ty);
+    if (cprime_public_base_of(p, b, to, depth + 1)) return 1;
+  }
+  return 0;
+}
+
 // RAX holds an address in `from`; adjust it to the `to` subobject named by the
 // object's dynamic RTTI table, or jump to `miss`.  Each table row is
 // `{type_info*, complete_offset}`, so subtracting the source row's offset and
 // adding the target row's offset also implements a cross-cast.
-static void cprime_emit_rtti_adjust(CprimeP* p, CprimeType* from, CprimeType* to, u32 miss) {
+static void cprime_emit_rtti_adjust(CprimeP* p, CprimeType* from, CprimeType* to,
+                                    u32 miss, int direct_public) {
   CprimeBuf* b = tbuf(p);
   u32 l_loop = x_label(p->fn);
   u32 l_not_source = x_label(p->fn);
+  u32 l_source_seen = x_label(p->fn);
+  u32 l_nonzero = x_label(p->fn);
   u32 l_not_target = x_label(p->fn);
   u32 l_hit = x_label(p->fn);
   u32 l_advance = x_label(p->fn);
+  int to_void = to && cprime_strip_cv(to)->kind == CPRIME_TY_VOID;
   cstr fti = cprime_type_info_sym(p, cprime_strip_cv(from));
-  cstr tti = cprime_type_info_sym(p, cprime_strip_cv(to));
-  if (!fti || !tti) { x_jmp_label(p->obj, p->fn, miss); return; }
+  cstr tti = to_void ? 0 : cprime_type_info_sym(p, cprime_strip_cv(to));
+  if (!fti || (!to_void && !tti)) { x_jmp_label(p->obj, p->fn, miss); return; }
   x_mov_rr(b, X_CX, X_AX);
   x_mov_rm(b, X_8, X_AX, 0);
   x_test_rr(b, X_8, X_8);
@@ -2916,26 +3277,48 @@ static void cprime_emit_rtti_adjust(CprimeP* p, CprimeType* from, CprimeType* to
   x_test_rr(b, X_8, X_8);
   x_jcc_label(p->obj, p->fn, XC_E, miss);
   x_lea_sym(p->obj, X_9, cprime_sym_index(p, fti), 0);
-  x_lea_sym(p->obj, X_10, cprime_sym_index(p, tti), 0);
+  if (!to_void) x_lea_sym(p->obj, X_10, cprime_sym_index(p, tti), 0);
   x_mov_ri(b, X_11, ~(u64)0);
-  x_mov_ri(b, X_DX, ~(u64)0);
+  x_mov_ri(b, X_12, 0);
+  if (to_void) x_mov_ri(b, X_DX, 0);
+  else x_mov_ri(b, X_DX, ~(u64)0);
   x_bind(p->obj, p->fn, l_loop);
   x_mov_rm(b, X_13, X_8, 0);
   x_test_rr(b, X_13, X_13);
+  x_jcc_label(p->obj, p->fn, XC_NE, l_nonzero);
+  x_cmp_ri(b, X_11, -1);
   x_jcc_label(p->obj, p->fn, XC_E, miss);
+  if (!to_void) {
+    x_cmp_ri(b, X_DX, -1);
+    x_jcc_label(p->obj, p->fn, XC_E, miss);
+  }
+  x_jmp_label(p->obj, p->fn, l_hit);
+  x_bind(p->obj, p->fn, l_nonzero);
   x_cmp_rr(b, X_13, X_9);
   x_jcc_label(p->obj, p->fn, XC_NE, l_not_source);
-  x_mov_rm(b, X_11, X_8, 8);
+  x_cmp_ri(b, X_12, 0);
+  x_jcc_label(p->obj, p->fn, XC_NE, l_source_seen);
+  x_mov_rm(b, X_14, X_8, 8);
+  x_and_ri(b, X_14, 0x3fffffff);
+  x_mov_rr(b, X_11, X_14);
+  x_mov_ri(b, X_12, 1);
+  if (to_void) x_jmp_label(p->obj, p->fn, l_hit);
+  x_bind(p->obj, p->fn, l_source_seen);
   x_bind(p->obj, p->fn, l_not_source);
   x_cmp_rr(b, X_13, X_10);
   x_jcc_label(p->obj, p->fn, XC_NE, l_not_target);
-  x_mov_rm(b, X_DX, X_8, 8);
-  x_bind(p->obj, p->fn, l_not_target);
-  x_cmp_ri(b, X_11, -1);
-  x_jcc_label(p->obj, p->fn, XC_E, l_advance);
+  x_mov_rm(b, X_14, X_8, 8);
+  if (!direct_public) {
+    x_mov_rr(b, X_13, X_14);
+    x_and_ri(b, X_13, (i32)0xC0000000u);
+    x_test_rr(b, X_13, X_13);
+    x_jcc_label(p->obj, p->fn, XC_NE, l_advance);
+  }
   x_cmp_ri(b, X_DX, -1);
-  x_jcc_label(p->obj, p->fn, XC_E, l_advance);
-  x_jmp_label(p->obj, p->fn, l_hit);
+  x_jcc_label(p->obj, p->fn, XC_NE, miss);
+  x_mov_rr(b, X_DX, X_14);
+  x_and_ri(b, X_DX, 0x3fffffff);
+  x_bind(p->obj, p->fn, l_not_target);
   x_bind(p->obj, p->fn, l_advance);
   x_add_ri(b, X_8, 16);
   x_jmp_label(p->obj, p->fn, l_loop);
@@ -3080,6 +3463,11 @@ static int cprime_need_null_ptr(CprimeP* p, CprimeVal* v, CprimeType* to) {
   return 0;
 }
 
+static CprimeSym* cprime_select_function_target(CprimeP* p, CprimeType* target,
+                                                CprimeVal* arg);
+static CprimeSym* cprime_find_record_conv(CprimeP* p, CprimeType* from,
+                                          CprimeType* to);
+
 static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
   CprimeBuf* b = tbuf(p);
   CprimeType* from = v->type;
@@ -3092,6 +3480,20 @@ static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
     v->lval = 1;
     v->sym = 0;
     return;
+  }
+  if (v->overload_sym && (to->kind == CPRIME_TY_PTR
+                          || to->kind == CPRIME_TY_MEMBERPTR)) {
+    CprimeSym* selected = cprime_select_function_target(p, to, v);
+    if (selected) {
+      x_lea_sym(p->obj, X_AX, cprime_sym_index(p, selected->asm_name), 0);
+      selected->used = 1;
+      v->type = to;
+      v->lval = 0;
+      v->sym = 0;
+      v->home = 0;
+      v->overload_sym = 0;
+      return;
+    }
   }
   // An empty lambda closure becomes a pointer to its object-free call operator.
   {
@@ -3177,7 +3579,12 @@ static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
     CprimeType* tc = cprime_strip_cv(to);
     if (fc && fc->kind == CPRIME_TY_FUNC && tc && tc->kind == CPRIME_TY_PTR
         && tc->base) {
-      if (v->sym) v->sym->used = 1;
+      CprimeSym* selected = cprime_select_function_target(p, to, v);
+      if (selected) v->sym = selected;
+      if (v->sym && v->sym->asm_name) {
+        x_lea_sym(p->obj, X_AX, cprime_sym_index(p, v->sym->asm_name), 0);
+        v->sym->used = 1;
+      }
       v->type = to;
       v->lval = 0;
       v->sym = 0;
@@ -3187,6 +3594,68 @@ static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
       return;
     }
   }
+  // A class can convert to a different class through its own conversion
+  // operator (`operator Target()`), not only through the destination's
+  // converting constructor.  Build the returned class object in the caller's
+  // frame; a small record returned by address is copied before the callee's
+  // frame disappears.
+  if (cprime_strip_cv(from)->kind == CPRIME_TY_RECORD
+      && cprime_strip_cv(to)->kind == CPRIME_TY_RECORD
+      && cprime_strip_cv(from) != cprime_strip_cv(to)) {
+    CprimeType* src_cls = cprime_strip_cv(from);
+    CprimeType* dst_cls = cprime_strip_cv(to);
+    CprimeSym* op = cprime_find_record_conv(p, src_cls, dst_cls);
+    if (!op) op = cprime_find_conv_to_sym(p, src_cls, to, dst_cls);
+    if (op && op->type && op->type->kind == CPRIME_TY_FUNC
+        && op->type->ret) {
+      CprimeType* rt = cprime_strip_cv(cprime_strip_ref(op->type->ret));
+      if (rt->kind == CPRIME_TY_RECORD) {
+        if (v->lval) gen_addr(p, v);
+        if (op->type->ret->kind == CPRIME_TY_LREF
+            || op->type->ret->kind == CPRIME_TY_RREF) {
+          x_mov_rr(b, X_CX, X_AX);
+          x_call_sym(p->obj, cprime_sym_index(p, op->asm_name));
+          op->used = 1;
+          cprime_val_init(v);
+          v->type = op->type->ret;
+          v->lval = 1;
+          return;
+        }
+        if (rt->size > 8) {
+          CprimeSym* obj = cprime_local_new(p, "..convret", dst_cls);
+          x_lea(b, X_CX, X_LOC, (i32)(-obj->offset));
+          x_mov_rr(b, X_DX, X_AX);
+          x_call_sym(p->obj, cprime_sym_index(p, op->asm_name));
+          op->used = 1;
+          x_lea(b, X_AX, X_LOC, (i32)(-obj->offset));
+          cprime_temp_object(p, obj, dst_cls);
+          cprime_val_init(v);
+          v->type = dst_cls;
+          v->lval = 1;
+          v->prv = 1;
+          v->sym = obj;
+          v->home = obj;
+          return;
+        }
+        x_mov_rr(b, X_CX, X_AX);
+        x_call_sym(p->obj, cprime_sym_index(p, op->asm_name));
+        op->used = 1;
+        CprimeSym* obj = cprime_local_new(p, "..convret", dst_cls);
+        x_mov_rr(b, X_8, X_AX);
+        x_lea(b, X_CX, X_LOC, (i32)(-obj->offset));
+        gen_copy_mem(b, X_CX, 0, X_8, 0, dst_cls->size);
+        x_lea(b, X_AX, X_LOC, (i32)(-obj->offset));
+        cprime_temp_object(p, obj, dst_cls);
+        cprime_val_init(v);
+        v->type = dst_cls;
+        v->lval = 1;
+        v->prv = 1;
+        v->sym = obj;
+        v->home = obj;
+        return;
+      }
+    }
+  }
   // A class value becoming a scalar or a pointer needs a conversion operator
   // (`operator bool`, `operator int`).  A record value *is* its address, which
   // is exactly what the conversion call wants in RCX.
@@ -3194,13 +3663,30 @@ static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
       && cprime_strip_cv(to)->kind != CPRIME_TY_RECORD
       && cprime_strip_cv(to)->kind != CPRIME_TY_VOID) {
     CprimeType* cls = cprime_strip_cv(from);
-    char nm[96];
-    cprime_conv_op_name(to, nm, sizeof(nm));
-    CprimeSym* f = cprime_find_conv_op(p, cls, nm);
+    CprimeSym* f = cprime_find_conv_to_sym(p, cls, to, cprime_strip_cv(to));
     if (f) {
       x_mov_rr(b, X_CX, X_AX);
       x_call_sym(p->obj, cprime_sym_index(p, f->asm_name));
       f->used = 1;
+      CprimeType* produced = f->type && f->type->kind == CPRIME_TY_FUNC
+                             ? f->type->ret : 0;
+      CprimeType* produced_base = produced
+          ? cprime_strip_cv(cprime_strip_ref(produced)) : 0;
+      CprimeType* target_base = cprime_strip_cv(cprime_strip_ref(to));
+      if (target_base && target_base->kind == CPRIME_TY_BOOL
+          && produced_base
+          && (produced_base->kind == CPRIME_TY_PTR
+              || produced_base->kind == CPRIME_TY_MEMBERPTR)) {
+        x_test_rr(b, X_AX, X_AX);
+        x_setcc(b, XC_NE, X_AX);
+      } else if (produced_base && target_base
+                 && produced_base->kind == CPRIME_TY_RECORD
+                 && target_base->kind == CPRIME_TY_RECORD
+                 && produced_base != target_base) {
+        u32 adj = 0;
+        if (cprime_base_adjust_of(produced_base, target_base, &adj) && adj)
+          x_add_ri(b, X_AX, (i32)adj);
+      }
       v->type = to;
       v->xmm = cprime_ty_is_float(to) ? 1 : 0;
       v->lval = 0;
@@ -3285,7 +3771,7 @@ static void gen_conv(CprimeP* p, CprimeVal* v, CprimeType* to) {
     if (fb && fb->nvt && fb->vtbl_name
         && cprime_conv_needs_virtual(fb, tb, &off, 0)) {
       u32 miss = x_label(p->fn);
-      cprime_emit_rtti_adjust(p, fb, tb, miss);
+      cprime_emit_rtti_adjust(p, fb, tb, miss, 1);
       x_bind(p->obj, p->fn, miss);
     } else if (cprime_conv_base_adjust(from, to, &off) && off) {
       u32 l_null = x_label(p->fn);
@@ -3828,6 +4314,10 @@ static void gen_unary(CprimeP* p, CprimeVal* v);
 static int gen_overload_binary(CprimeP* p, cstr opname, u32 lhs_slot, CprimeType* lhs_type, int lhs_lval, u32 rhs_addr, CprimeVal* rhs, CprimeVal* out);
 static u32 cprime_gather_overloads(CprimeP* p, cstr name, CprimeSym** out, u32 cap);
 static u32 cprime_gather_scope_overloads(CprimeScope* s, cstr name, CprimeSym** out, u32 cap);
+static u32 cprime_prefer_user_delete(CprimeSym** cands, u32 n, u32 nargs);
+static u32 cprime_prefer_user_new(CprimeSym** cands, u32 n, u32 nargs);
+static void cprime_adl_consider_type(CprimeP* p, CprimeType* t, cstr cname,
+                                     CprimeSym** allc, u32* nall, u32 depth);
 static int gen_overload_unary(CprimeP* p, cstr opname, CprimeVal* val, CprimeVal* out);
 static CprimeSym* cprime_pick_binary_operator(CprimeP* p, cstr opname,
                                       CprimeType* lhs_type, int lhs_lval, CprimeVal* rhs,
@@ -3839,6 +4329,7 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
                           CprimeVal* out, int virt, int obj_const, CprimeType** exargs, u32 nexargs);
 static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp);
 static CprimeType* cprime_declarator(CprimeP* p, CprimeType* ty, CprimeTypeDecl* out);
+static int cprime_paren_cannot_be_params(CprimeP* p);
 static void cprime_function_body(CprimeP* p, CprimeSym* fn, CprimeType* ftype, int push_scope);
 static int cprime_init_list_elem(CprimeP* p, CprimeType* t, CprimeType** elem);
 static void cprime_build_init_list(CprimeP* p, CprimeType* ty, CprimeType* elem, CprimeSym* y,
@@ -3850,6 +4341,7 @@ static CprimeType* cprime_type_of_unevaluated(CprimeP* p);
 static CprimeType* cprime_type_of_unevaluated_ex(CprimeP* p, int unary_only);
 static CprimeType* cprime_type_of_unevaluated_ex2(CprimeP* p, int unary_only,
                                                   int keep_category);
+static CprimeType* cprime_probe_expr_type(CprimeP* p);
 
 static void cprime_type_str(CprimeType* t, char* buf, u32 cap);
 // A constant *condition* ([stmt.if]/2, [dcl.pre]/4): the value of a constant
@@ -3872,6 +4364,7 @@ static CprimeType* cprime_type_name(CprimeP* p);
 static CprimeType* cprime_tmpl_param_apply(CprimeP* p, CprimeType* bound, CprimeType* ph);
 static CprimeType* cprime_template_arg_name(CprimeP* p);
 static CprimeType* cprime_enum_spec(CprimeP* p, int enum_class);
+static cstr cprime_str2(CprimeP* p, cstr a, cstr b);
 static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class);
 static u32 cprime_scan_tmpl_gt(CprimeP* p, u32 from);
 // The base clause's list of base specifiers (`: public A, B`), declared here
@@ -3884,6 +4377,8 @@ static void gen_ctor_defaults(CprimeP* p, CprimeSym* ctor, CprimeSym* obj);
 static void cprime_conv_op_name(CprimeType* to, char* buf, u32 cap);
 static void cprime_emit_runtime(CprimeP* p);
 static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty);
+static CprimeType* cprime_class_template_args(CprimeP* p, CprimeSym* ts);
+static CprimeType* cprime_nested_type_chain(CprimeP* p, CprimeType* ty);
 static CprimeType* cprime_template_type_arg(CprimeP* p);
 static CprimeSym* cprime_find_ctor(CprimeType* cls, int nargs);
 static CprimeSym* cprime_find_conv_ctor(CprimeP* p, CprimeType* cls, CprimeType* from, int a_null);
@@ -4317,16 +4812,16 @@ static int cprime_tmpl_read_params(CprimeP* p, CprimeTmpl* tm, CprimeTmplEnv* en
       CprimeType* ph = cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
       ph->name = pn;
       if (!pack && tk_punct(p, CPRIME_PP_ELLIPSIS)) { pack = 1; tk_next(p); }
-      if (tm->nparams < 8) {
+      if (tm->nparams < CPRIME_TPL_MAX) {
         tm->pnames[tm->nparams] = pn;
         tm->ph[tm->nparams] = ph;
         tm->is_pack[tm->nparams] = (u8)(pack ? 1 : 0);
       }
       tm->nparams++;
-      if (env && env->n < 8) { env->names[env->n] = pn; env->types[env->n] = ph; env->n++; }
+      if (env && env->n < CPRIME_TPL_MAX) { env->names[env->n] = pn; env->types[env->n] = ph; env->n++; }
       if (eat_punct(p, CPRIME_PP_ASSIGN)) {
         u32 ds = p->at;
-        if (tm->nparams - 1 < 8) {
+        if (tm->nparams - 1 < CPRIME_TPL_MAX) {
           tm->has_default[tm->nparams - 1] = 1;
           tm->def_start[tm->nparams - 1] = ds;
         }
@@ -4368,14 +4863,14 @@ static int cprime_tmpl_read_params(CprimeP* p, CprimeTmpl* tm, CprimeTmplEnv* en
       if (!vpack && tk_punct(p, CPRIME_PP_ELLIPSIS)) { vpack = 1; tk_next(p); }
       CprimeType* ph = cprime_ty_ntval_ph(p->c, vt);
       ph->name = pn;
-      if (tm->nparams < 8) {
+      if (tm->nparams < CPRIME_TPL_MAX) {
         tm->pnames[tm->nparams] = pn;
         tm->ph[tm->nparams] = ph;
         tm->is_value[tm->nparams] = 1;
         tm->is_pack[tm->nparams] = (u8)(vpack ? 1 : 0);
       }
       tm->nparams++;
-      if (env && env->n < 8) { env->names[env->n] = pn; env->types[env->n] = ph; env->n++; }
+      if (env && env->n < CPRIME_TPL_MAX) { env->names[env->n] = pn; env->types[env->n] = ph; env->n++; }
       if (eat_punct(p, CPRIME_PP_ASSIGN)) {
         // A default argument for a *non-type* parameter.  When it mentions one
         // of this template's own parameters there is no value yet -
@@ -4406,7 +4901,7 @@ static int cprime_tmpl_read_params(CprimeP* p, CprimeTmpl* tm, CprimeTmplEnv* en
           }
         }
         (void)dep;
-        if (tm->nparams - 1 < 8) {
+        if (tm->nparams - 1 < CPRIME_TPL_MAX) {
           tm->has_default[tm->nparams - 1] = 1;
           tm->def_start[tm->nparams - 1] = ds;
           tm->def[tm->nparams - 1] = dv;
@@ -4827,12 +5322,29 @@ static int cprime_member_ptr_slot(CprimeSym* m, CprimeType* ct, u32* slot, u32* 
 // operand is not such a member, so the ordinary `&` path still runs.
 static int cprime_member_ptr_addr(CprimeP* p, CprimeVal* v) {
   if (tk_at(p, 1)->kind != CPRIME_TK_IDENT) return 0;
-  if (!(tk_at(p, 2)->kind == CPRIME_TK_PUNCT && tk_at(p, 2)->id == CPRIME_PP_SCOPE)) return 0;
-  if (tk_at(p, 3)->kind != CPRIME_TK_IDENT) return 0;
   CprimeSym* owner = cprime_find(p, tk_at(p, 1));
-  CprimeType* ct = (owner && owner->kind == CPRIME_SYM_TYPEDEF) ? cprime_strip_cv(owner->type) : 0;
+  CprimeType* ct = 0;
+  u32 member_at = 3;
+  if (tk_at(p, 2)->kind == CPRIME_TK_PUNCT && tk_at(p, 2)->id == CPRIME_PP_SCOPE) {
+    ct = (owner && owner->kind == CPRIME_SYM_TYPEDEF)
+         ? cprime_strip_cv(owner->type) : 0;
+  } else if (tk_at(p, 2)->kind == CPRIME_TK_PUNCT
+             && tk_at(p, 2)->id == CPRIME_PP_LT
+             && owner && owner->kind == CPRIME_SYM_TEMPLATE
+             && owner->tmpl && owner->tmpl->is_class) {
+    u32 save = p->at;
+    p->at += 2;
+    CprimeType* inst = cprime_class_template_args(p, owner);
+    if (p->failed) { p->at = save; return 0; }
+    if (tk_punct(p, CPRIME_PP_SCOPE)) {
+      member_at = p->at - save + 1;
+      ct = cprime_strip_cv(inst);
+    }
+    p->at = save;
+  }
   if (!ct || ct->kind != CPRIME_TY_RECORD) return 0;
-  const CprimeTok* nm = tk_at(p, 3);
+  if (tk_at(p, member_at)->kind != CPRIME_TK_IDENT) return 0;
+  const CprimeTok* nm = tk_at(p, member_at);
   // A qualified-id may name a member inherited from a base.  The resulting
   // pointer-to-member type belongs to the class that *declared* the member, not
   // to the derived class written before `::`; `&Derived::second` therefore has
@@ -4852,16 +5364,17 @@ static int cprime_member_ptr_addr(CprimeP* p, CprimeVal* v) {
   // test_member_pointer_member_template_address_argument.cpp).  The non-template
   // `&A::good` already worked (probe build/bkxd2c.cpp).
   if (m->kind == CPRIME_SYM_TEMPLATE && m->tmpl && !m->tmpl->is_class
-      && tk_at(p, 4)->kind == CPRIME_TK_PUNCT && tk_at(p, 4)->id == CPRIME_PP_LT) {
-    p->at += 4;                                  // `& C :: name`
-    CprimeType* expl[8];
-    u32 nexpl = cprime_explicit_tmpl_args(p, m, expl, 8);
+      && tk_at(p, member_at + 1)->kind == CPRIME_TK_PUNCT
+      && tk_at(p, member_at + 1)->id == CPRIME_PP_LT) {
+    p->at += member_at + 1;                      // `& C :: name`
+    CprimeType* expl[CPRIME_TPL_MAX];
+    u32 nexpl = cprime_explicit_tmpl_args(p, m, expl, CPRIME_TPL_MAX);
     if (p->failed) return 0;
     CprimeSym* inst = cprime_instantiate_ex(p, m, nexpl ? expl : 0, nexpl, 0, 0, 0);
     if (!inst || p->failed) return 0;
     m = inst;
   } else {
-    p->at += 4;                                  // `& C :: name`
+    p->at += member_at + 1;                      // `& C :: name`
   }
   CprimeBuf* b = tbuf(p);
   cprime_val_init(v);
@@ -4973,7 +5486,36 @@ static void gen_member_ptr_access(CprimeP* p, CprimeVal* v, int arrow) {
     obj_ty = obj_ty->base ? cprime_strip_cv(obj_ty->base) : 0;
   }
   u32 obj_slot = cprime_temp_push(p);
-  if (arrow) {
+  if (arrow && obj_ty && obj_ty->kind == CPRIME_TY_RECORD && obj_ty->def) {
+    // A class left operand reaches the built-in `->*` through a conversion to
+    // an object pointer.  Resolve a unique pointer-returning conversion before
+    // evaluating the right operand, preserving the usual left-to-right order.
+    CprimeSym* conv = 0;
+    int count = 0;
+    for (CprimeSym* op = obj_ty->def->members; op; op = op->next) {
+      if (!op->is_member || !op->conv_to || op->is_static
+          || !op->type || op->type->kind != CPRIME_TY_FUNC
+          || op->type->nparams != 0)
+        continue;
+      CprimeType* rt = cprime_strip_cv(op->conv_to);
+      if (rt->kind == CPRIME_TY_PTR && rt->base
+          && cprime_strip_cv(rt->base)->kind == CPRIME_TY_RECORD) {
+        conv = op;
+        count++;
+      }
+    }
+    if (count == 1 && conv) {
+      if (v->lval) gen_addr(p, v);
+      x_mov_rr(b, X_CX, X_AX);
+      x_call_sym(p->obj, cprime_sym_index(p, conv->asm_name));
+      conv->used = 1;
+      x_mov_mr(b, X_BP, (i32)cprime_temp_slot(p, obj_slot), X_AX);
+      obj_ty = cprime_strip_cv(conv->conv_to->base);
+    } else {
+      gen_materialize(p, v);
+      x_mov_mr(b, X_BP, (i32)cprime_temp_slot(p, obj_slot), X_AX);
+    }
+  } else if (arrow) {
     gen_materialize(p, v);
     x_mov_mr(b, X_BP, (i32)cprime_temp_slot(p, obj_slot), X_AX);
   } else {
@@ -5692,6 +6234,42 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
       }
 
       if (id == CPRIME_PP_ASSIGN) {
+        // A class proxy with an `operator T&()` participates in built-in
+        // assignment by assigning through the referent (`reference_wrapper`
+        // and similar views).  The overload table has no operator= candidate
+        // for an unrelated right type, so obtain the referent address here.
+        if (lt->kind == CPRIME_TY_RECORD
+            && !cprime_record_assignable(lt, r.type) && lt->def) {
+          CprimeSym* proxy = 0;
+          CprimeType* referent = 0;
+          for (CprimeSym* op = lt->def->members; op; op = op->next) {
+            if (op->kind == CPRIME_SYM_TEMPLATE || !op->conv_to
+                || op->conv_to->kind != CPRIME_TY_LREF || !op->conv_to->base)
+              continue;
+            CprimeType* bt = cprime_strip_cv(op->conv_to->base);
+            if (!bt || bt->kind == CPRIME_TY_RECORD
+                || (op->conv_to->base->flags & CPRIME_TF_CONST))
+              continue;
+            if (cprime_rank_one(p, r.type, bt, r.null_lit) == 0)
+              continue;
+            proxy = op;
+            referent = bt;
+            break;
+          }
+          if (proxy) {
+            u32 rhs_keep = cprime_temp_push(p);
+            gen_save_to_temp(p, &r, rhs_keep);
+            gen_load_temp(p, addr_slot, 0, X_CX);
+            x_call_sym(p->obj, cprime_sym_index(p, proxy->asm_name));
+            proxy->used = 1;
+            x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, addr_slot), X_AX);
+            if (r.xmm) gen_load_temp(p, rhs_keep, 1, 0);
+            else gen_load_temp(p, rhs_keep, 0, X_AX);
+            cprime_temp_pop(p);
+            lt = referent;
+            v->type = referent;
+          }
+        }
         if (lt->kind == CPRIME_TY_RECORD && !cprime_record_assignable(lt, r.type)) {
           CprimeSym* conv = cprime_find_conv_ctor(p, lt, r.type, r.null_lit);
           if (!conv) {
@@ -6003,8 +6581,10 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
     // to pop - it counts every argument-address entry - and the caller pops it
     // only when the operator path declines.
     u32 rhs_addr = 0;
-    int maybe_op = ((v->type && v->type->kind == CPRIME_TY_RECORD)
-                    || (r.type && r.type->kind == CPRIME_TY_RECORD));
+    int maybe_op = ((v->type && (v->type->kind == CPRIME_TY_RECORD
+                                 || v->type->kind == CPRIME_TY_ENUM))
+                    || (r.type && (r.type->kind == CPRIME_TY_RECORD
+                                   || r.type->kind == CPRIME_TY_ENUM)));
     // The operand's lvalue-ness is a fact the parameter-binding rule needs and
     // materializing a scalar clears it, so it is recorded here - in the one
     // place that knows the operator path is about to run - and carried by
@@ -6027,7 +6607,8 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
     // A class operand makes this an overloaded operator, decided by the same
     // case table every other call uses (M4).  The built-in meaning is the
     // fallback and is only reached when no operator matches.
-    if (lt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_RECORD) {
+    if (lt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_RECORD
+        || lt->kind == CPRIME_TY_ENUM || rt->kind == CPRIME_TY_ENUM) {
       // The overload path reads its left operand out of the slot, so a parked
       // operand is written there first (this shape pays the store the common one
       // no longer does).
@@ -6094,8 +6675,12 @@ static void gen_binary(CprimeP* p, int min_prec, CprimeVal* v) {
         }
       }
       if (!converted) {
-        cprime_perr(p, "no operator matches a class operand");
-        return;
+        if (lt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_RECORD) {
+          cprime_perr(p, "no operator matches a class operand");
+          return;
+        }
+        // Enum-only operands with no exact user operator keep their built-in
+        // arithmetic/comparison meaning.
       }
     }
 
@@ -7126,6 +7711,46 @@ static CprimeType* cprime_enum_spec(CprimeP* p, int enum_class) {
   }
   cstr tag = "";
   if (tk_ident_any(p)) { tag = tk_dup(p, tk(p)); tk_next(p); ty->name = tag; }
+  if (tag[0] && tk_punct(p, CPRIME_PP_SCOPE)) {
+    // An elaborated qualified enum (`enum ns::E`) names the existing type; it
+    // must not manufacture a new opaque enum and leave `::E` behind.
+    CprimeSym* owner = cprime_find_name(p, tag);
+    while (owner && tk_punct(p, CPRIME_PP_SCOPE)) {
+      tk_next(p);
+      if (!tk_ident_any(p)) { cprime_perr(p, "expected a name after '::'"); return ty; }
+      cstr part = tk_dup(p, tk(p));
+      tk_next(p);
+      CprimeSym* next = 0;
+      if (owner->kind == CPRIME_SYM_NAMESPACE) {
+        next = cprime_ns_lookup(owner, part, 0);
+        for (CprimeSym* m = owner->members; m; m = m->next) {
+          if (m->name && str_eq(m->name, part)
+              && cprime_sym_is_type_entity(m)) { next = m; break; }
+        }
+      } else if (owner->type
+                 && cprime_strip_cv(owner->type)->kind == CPRIME_TY_RECORD) {
+        next = cprime_class_member_deep(
+            cprime_strip_cv(owner->type), part, 0);
+      }
+      owner = next;
+    }
+    if (owner && owner->type
+        && cprime_strip_cv(owner->type)->kind == CPRIME_TY_ENUM)
+      return cprime_strip_cv(owner->type);
+    cprime_perr(p, "unknown enumeration type");
+    return ty;
+  }
+  if (tag[0]) {
+    cstr pfx = tag;
+    if (p->cls_prefix && p->cls_prefix[0])
+      pfx = cprime_str2(p, cprime_str2(p, p->cls_prefix, "$"), pfx);
+    for (u32 i = p->ns_depth; i > 0; i--) {
+      CprimeSym* ns = p->ns_syms[i - 1];
+      if (!ns || !ns->name || !ns->name[0]) continue;
+      pfx = cprime_str2(p, cprime_str2(p, ns->name, "$"), pfx);
+    }
+    ty->pfx = pfx;
+  }
   int explicit_underlying = 0;
   if (eat_punct(p, CPRIME_PP_COLON)) {
     explicit_underlying = 1;
@@ -7162,6 +7787,7 @@ static CprimeType* cprime_enum_spec(CprimeP* p, int enum_class) {
     if (!tk_ident_any(p)) { cprime_perr(p, "expected an enumerator"); return ty; }
     cstr name = tk_dup(p, tk(p));
     tk_next(p);
+    cprime_skip_attr_seq(p);
     if (eat_punct(p, CPRIME_PP_ASSIGN)) {
       // An enumerator is a constant expression, and it must not swallow the
       // comma that separates it from the next enumerator.
@@ -7642,6 +8268,60 @@ static void cprime_skip_catch_clauses(CprimeP* p) {
 static void cprime_skip_stmt(CprimeP* p) {
   if (tk_end(p)) return;
   if (tk_punct(p, CPRIME_PP_LBRACE)) { cprime_skip_braces(p); return; }
+  if (tk_kw(p, CPRIME_KW_IF)) {
+    tk_next(p);
+    if (tk_punct(p, CPRIME_PP_LPAREN)) {
+      int d = 0;
+      for (;;) {
+        if (tk_end(p)) return;
+        if (tk_punct(p, CPRIME_PP_LPAREN)) d++;
+        else if (tk_punct(p, CPRIME_PP_RPAREN)) {
+          d--;
+          if (!d) { tk_next(p); break; }
+        }
+        tk_next(p);
+      }
+    }
+    cprime_skip_stmt(p);
+    if (eat_kw(p, CPRIME_KW_ELSE)) cprime_skip_stmt(p);
+    return;
+  }
+  if (tk_kw(p, CPRIME_KW_FOR) || tk_kw(p, CPRIME_KW_WHILE)
+      || tk_kw(p, CPRIME_KW_SWITCH)) {
+    tk_next(p);
+    if (tk_punct(p, CPRIME_PP_LPAREN)) {
+      int d = 0;
+      for (;;) {
+        if (tk_end(p)) return;
+        if (tk_punct(p, CPRIME_PP_LPAREN)) d++;
+        else if (tk_punct(p, CPRIME_PP_RPAREN)) {
+          d--;
+          if (!d) { tk_next(p); break; }
+        }
+        tk_next(p);
+      }
+    }
+    cprime_skip_stmt(p);
+    return;
+  }
+  if (tk_kw(p, CPRIME_KW_DO)) {
+    tk_next(p);
+    cprime_skip_stmt(p);
+    if (eat_kw(p, CPRIME_KW_WHILE) && tk_punct(p, CPRIME_PP_LPAREN)) {
+      int d = 0;
+      for (;;) {
+        if (tk_end(p)) return;
+        if (tk_punct(p, CPRIME_PP_LPAREN)) d++;
+        else if (tk_punct(p, CPRIME_PP_RPAREN)) {
+          d--;
+          if (!d) { tk_next(p); break; }
+        }
+        tk_next(p);
+      }
+    }
+    eat_punct(p, CPRIME_PP_SEMI);
+    return;
+  }
   int d = 0;
   for (;;) {
     if (tk_end(p)) return;
@@ -7873,7 +8553,8 @@ static cstr cprime_pure_virtual_stub(CprimeP* p) {
 // base distinguishable from a shared one.  The offset is from the complete
 // object, so a pointer adjustment does not have to guess which path reached it.
 static void cprime_rtti_collect(CprimeType* root, CprimeType* ty, u32 at,
-                            CprimeType** types, i32* offs, u32* n, u32 depth) {
+                            CprimeType** types, i32* offs, u32* n, u32 depth,
+                            int public_path) {
   ty = cprime_strip_cv(ty);
   if (!ty || ty->kind != CPRIME_TY_RECORD || depth > 16) return;
   for (u32 i = 0; i < ty->nbases; i++) {
@@ -7894,10 +8575,12 @@ static void cprime_rtti_collect(CprimeType* root, CprimeType* ty, u32 at,
     }
     if ((!duplicate || !ty->bases[i].is_virtual) && *n < 64) {
       types[*n] = b;
-      offs[*n] = (i32)bo;
+      int public_edge = public_path && ty->bases[i].access == 2;
+      offs[*n] = (i32)(bo | (public_edge ? 0u : 0x80000000u));
       (*n)++;
     }
-    cprime_rtti_collect(root, b, bo, types, offs, n, depth + 1);
+    cprime_rtti_collect(root, b, bo, types, offs, n, depth + 1,
+                        public_path && ty->bases[i].access == 2);
   }
 }
 
@@ -7913,7 +8596,7 @@ static void cprime_rtti_collect(CprimeType* root, CprimeType* ty, u32 at,
 // positive slots for cprime's own RTTI made a virtual call through such an object
 // land two entries past the function it named.
 static void cprime_emit_table_slots(CprimeP* p, cstr name, CprimeSym** slots, u32 n,
-                                CprimeType* ti_of) {
+                                CprimeType* ti_of, int preferred_base) {
   if (!name || !slots || !n) return;
   u64 meta = cprime_obj_sec_zeros(p->obj, CPRIME_SEC_RDATA, 16, 8);
   u64 at = cprime_obj_sec_zeros(p->obj, CPRIME_SEC_RDATA, (u64)n * 8, 8);
@@ -7929,15 +8612,55 @@ static void cprime_emit_table_slots(CprimeP* p, cstr name, CprimeSym** slots, u3
     // not passed in from the caller, where it was still null and the table was
     // never emitted (`build/p98lay/p3`: `dynamic_cast` walked a zero).
     cstr dtab_name = ti_of->dtab_name;
+    if (dtab_name && preferred_base >= 0
+        && (u32)preferred_base < ti_of->nbases)
+      dtab_name = cprime_anon_asm_name(p, dtab_name, (u32)preferred_base + 1);
     if (tis && dtab_name) {
       CprimeOutSym* ds = cprime_obj_sym(p->obj, dtab_name);
       if (!ds->defined) {
         CprimeType* types[64];
         i32 offs[64];
         u32 nb = 0;
-        types[nb] = ti_of;
-        offs[nb++] = 0;
-        cprime_rtti_collect(ti_of, ti_of, 0, types, offs, &nb, 0);
+        if (preferred_base >= 0 && (u32)preferred_base < ti_of->nbases) {
+          CprimeType* pb = cprime_strip_cv(ti_of->bases[preferred_base].ty);
+          u32 po = ti_of->bases[preferred_base].offset;
+          if (ti_of->bases[preferred_base].is_virtual) {
+            u32 shared = 0;
+            if (cprime_base_adjust_of(ti_of, pb, &shared)) po = shared;
+          }
+          if (pb) {
+            int pref_public = ti_of->bases[preferred_base].access == 2;
+            types[nb] = pb;
+            offs[nb++] = (i32)(po | (pref_public ? 0u : 0x80000000u));
+            cprime_rtti_collect(ti_of, pb, po, types, offs, &nb, 0, pref_public);
+          }
+          // The complete object is still a valid cross-cast target.  Keep it
+          // after the selected subobject's subtree so the source row selected
+          // by this vtable is unambiguous.
+          int have_self = 0;
+          for (u32 q = 0; q < nb; q++)
+            if (types[q] == ti_of) have_self = 1;
+          if (!have_self && nb < 64) {
+            types[nb] = ti_of;
+            offs[nb++] = (i32)0xC0000000u;
+          }
+          CprimeType* all[64];
+          i32 aoffs[64];
+          u32 an = 0;
+          cprime_rtti_collect(ti_of, ti_of, 0, all, aoffs, &an, 0, 1);
+          for (u32 q = 0; q < an && nb < 64; q++) {
+            int duplicate = 0;
+            for (u32 e = 0; e < nb; e++)
+              if (types[e] == all[q]
+                  && ((u32)offs[e] & 0x3fffffffu) == ((u32)aoffs[q] & 0x3fffffffu))
+                duplicate = 1;
+            if (!duplicate) { types[nb] = all[q]; offs[nb++] = aoffs[q]; }
+          }
+        } else {
+          types[nb] = ti_of;
+          offs[nb++] = (i32)0xC0000000u;
+          cprime_rtti_collect(ti_of, ti_of, 0, types, offs, &nb, 0, 1);
+        }
         u8 bytes[65 * 16];
         for (u32 i = 0; i < sizeof(bytes); i++) bytes[i] = 0;
         for (u32 i = 0; i < nb; i++) {
@@ -7991,7 +8714,7 @@ static void cprime_emit_vtable(CprimeP* p, CprimeType* ty, cstr prefix) {
   if (!keep) return;
   for (u32 i = 0; i <= k; i++) keep[i] = namebuf[i];
   ty->vtbl_name = keep;
-  cprime_emit_table_slots(p, keep, ty->vtbl, ty->nvt, ty);
+      cprime_emit_table_slots(p, keep, ty->vtbl, ty->nvt, ty, -1);
 }
 
 // The body of a class: everything after the `{` up to the matching `}`, plus
@@ -8154,6 +8877,12 @@ static CprimeScope* cprime_tmpl_scope(CprimeP* p, CprimeTmpl* tm) {
 // the sequence is consumed and nothing is recorded.  `alignas` is observable in
 // layout and is *not* this path - it stays a named gap in compatibility.md.  The
 // GNU spelling `__attribute__((...))` is accepted the same way.
+static int cprime_is_gnu_attribute(CprimeP* p) {
+  return tk_ident_any(p)
+         && ((tk(p)->len == 13 && cprime_eq_n(tk(p)->text, "__attribute__", 13))
+             || (tk(p)->len == 11 && cprime_eq_n(tk(p)->text, "__attribute", 11)));
+}
+
 static void cprime_skip_attr_seq(CprimeP* p) {
   for (;;) {
     if (p->failed) return;
@@ -8175,8 +8904,7 @@ static void cprime_skip_attr_seq(CprimeP* p) {
       }
       continue;
     }
-    if (tk_ident_any(p) && tk(p)->len == 13
-        && cprime_eq_n(tk(p)->text, "__attribute__", 13)
+    if (cprime_is_gnu_attribute(p)
         && tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
       tk_next(p);                          // the name; the cursor is at '('
       int d = 0;
@@ -8230,8 +8958,10 @@ static int cprime_attr_has_name_ahead(CprimeP* p, cstr name) {
       }
     } else if (at + 1 < p->pp->out.n
                && p->pp->out.v[at].kind == CPRIME_TK_IDENT
-               && p->pp->out.v[at].len == 13
-               && cprime_eq_n(p->pp->out.v[at].text, "__attribute__", 13)
+               && ((p->pp->out.v[at].len == 13
+                    && cprime_eq_n(p->pp->out.v[at].text, "__attribute__", 13))
+                   || (p->pp->out.v[at].len == 11
+                       && cprime_eq_n(p->pp->out.v[at].text, "__attribute", 11)))
                && p->pp->out.v[at + 1].kind == CPRIME_TK_PUNCT
                && p->pp->out.v[at + 1].id == CPRIME_PP_LPAREN) {
       int depth = 0;
@@ -8263,8 +8993,7 @@ static int cprime_attr_has_name_ahead(CprimeP* p, cstr name) {
 }
 
 static int cprime_attr_nothrow_ahead(CprimeP* p) {
-  if (!(tk_ident_any(p) && tk(p)->len == 13
-        && cprime_eq_n(tk(p)->text, "__attribute__", 13))) return 0;
+  if (!cprime_is_gnu_attribute(p)) return 0;
   u32 depth = 0;
   for (u32 i = p->at + 1; i < p->pp->out.n; i++) {
     const CprimeTok* t = &p->pp->out.v[i];
@@ -8458,6 +9187,24 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       // body must be able to see them.  Parse it as the ordinary function
       // declaration it is and place the declaration in the enclosing scope.
       {
+        int qualified_decl = 0;
+        int fdepth = 0;
+        for (u32 z = p->at; z < p->pp->out.n; z++) {
+          const CprimeTok* ft = &p->pp->out.v[z];
+          if (ft->kind == CPRIME_TK_END) break;
+          if (ft->kind != CPRIME_TK_PUNCT) continue;
+          if (ft->id == CPRIME_PP_LPAREN || ft->id == CPRIME_PP_LBRACKET
+              || ft->id == CPRIME_PP_LBRACE) { fdepth++; continue; }
+          if (ft->id == CPRIME_PP_RPAREN || ft->id == CPRIME_PP_RBRACKET
+              || ft->id == CPRIME_PP_RBRACE) { if (fdepth) fdepth--; continue; }
+          if (!fdepth && ft->id == CPRIME_PP_SCOPE) qualified_decl = 1;
+          if (!fdepth && ft->id == CPRIME_PP_SEMI) break;
+        }
+        if (qualified_decl) {
+          while (!tk_end(p) && !tk_punct(p, CPRIME_PP_SEMI)) tk_next(p);
+          eat_punct(p, CPRIME_PP_SEMI);
+          continue;
+        }
         if (tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_STRUCT)
             || tk_kw(p, CPRIME_KW_UNION)) {
           while (!tk_end(p) && !tk_punct(p, CPRIME_PP_SEMI)) tk_next(p);
@@ -8518,7 +9265,16 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
           if (!eat_punct(p, CPRIME_PP_COMMA)) break;
           continue;
         }
-        if (tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_TYPENAME)) {
+        // `typename U::type N` is a non-type parameter whose declared type is
+        // a dependent member type.  A plain type parameter cannot continue
+        // with `::`, so keep this spelling out of the type-parameter branch.
+        int typename_dependent_value =
+            tk_kw(p, CPRIME_KW_TYPENAME)
+            && tk_at(p, 1)->kind == CPRIME_TK_IDENT
+            && tk_at(p, 2)->kind == CPRIME_TK_PUNCT
+            && tk_at(p, 2)->id == CPRIME_PP_SCOPE;
+        if ((tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_TYPENAME))
+            && !typename_dependent_value) {
           tk_next(p);
           int pack = tk_punct(p, CPRIME_PP_ELLIPSIS);
           if (pack) tk_next(p);
@@ -8532,7 +9288,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
           CprimeType* ph = cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
           ph->name = pn;
           if (!pack && tk_punct(p, CPRIME_PP_ELLIPSIS)) { pack = 1; tk_next(p); }
-          if (mtm->nparams < 8) {
+          if (mtm->nparams < CPRIME_TPL_MAX) {
             mtm->pnames[mtm->nparams] = pn;
             mtm->ph[mtm->nparams] = ph;
             mtm->is_pack[mtm->nparams] = (u8)(pack ? 1 : 0);
@@ -8546,7 +9302,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
             CprimeType* dt = cprime_type_name(p);
             p->tmpl_env = save_default_env;
             if (p->failed) { bad = 1; break; }
-            if (mtm->nparams - 1 < 8) {
+            if (mtm->nparams - 1 < CPRIME_TPL_MAX) {
               mtm->has_default[mtm->nparams - 1] = 1;
               mtm->def[mtm->nparams - 1] = dt;
               mtm->def_start[mtm->nparams - 1] = ds;
@@ -8577,7 +9333,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
           if (!vpack && tk_punct(p, CPRIME_PP_ELLIPSIS)) { vpack = 1; tk_next(p); }
           CprimeType* ph = cprime_ty_ntval_ph(p->c, vt);
           ph->name = pn;
-          if (mtm->nparams < 8) {
+          if (mtm->nparams < CPRIME_TPL_MAX) {
             mtm->pnames[mtm->nparams] = pn;
             mtm->ph[mtm->nparams] = ph;
             mtm->is_value[mtm->nparams] = 1;
@@ -8726,7 +9482,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       u32 spec_at = p->at;
       int member_explicit = 0;
       while (tk_kw(p, CPRIME_KW_EXPLICIT) || tk_kw(p, CPRIME_KW_CONSTEXPR)
-             || tk_kw(p, CPRIME_KW_INLINE)) {
+             || tk_kw(p, CPRIME_KW_INLINE) || tk_ident(p, "__forceinline")) {
         if (tk_kw(p, CPRIME_KW_EXPLICIT)) member_explicit = 1;
         tk_next(p);
       }
@@ -8761,9 +9517,45 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
         CprimeScope* out = p->scope;
         while (out && (out->owner || out->frozen)) out = out->parent;
         if (!out) out = &p->file_scope;
+        CprimeSym* declaring_ns = ty && ty->pfx
+            ? cprime_adl_namespace_from_prefix(p, ty->pfx) : 0;
+        if (!declaring_ns && ty && ty->name && ty->name[0]) {
+          char class_name[128];
+          u32 ck = 0;
+          for (u32 ci = 0; ty->name[ci] && ty->name[ci] != '$'
+                           && ck + 1 < sizeof(class_name); ci++)
+            class_name[ck++] = ty->name[ci];
+          class_name[ck] = 0;
+          CprimeScope* cls_scope = cprime_class_decl_scope(p, class_name);
+          if (cls_scope && cls_scope->ns_owner)
+            declaring_ns = cls_scope->ns_owner;
+        }
+        if (declaring_ns
+            && !(out->borrowed && out->ns_owner == declaring_ns)) {
+          CprimeScope* ns_out = 0;
+          for (u32 ni = 0; ni < 16; ni++)
+            if (p->ns_scopes[ni] && p->ns_scopes[ni]->ns_owner == declaring_ns) {
+              ns_out = p->ns_scopes[ni];
+              break;
+            }
+          if (!ns_out) {
+            ns_out = (CprimeScope*)cprime_alloc0(
+                p->c->arena, sizeof(CprimeScope), 8);
+            if (ns_out) {
+              cprime_scope_open(ns_out, &p->file_scope);
+              ns_out->first = declaring_ns->members;
+              ns_out->borrowed = 1;
+              ns_out->ns_owner = declaring_ns;
+              ns_out->has_anon = declaring_ns->ns_has_anon;
+            }
+          }
+          if (ns_out) out = ns_out;
+        }
         mtm->name = md.name;
         mtm->pattern = mfty;
         mtm->start = mstart;
+        mtm->cls = ty;
+        mtm->cls_sym = tag_sym;
         mtm->scope = out;
         mtm->frozen = cprime_freeze_scope(p, out);
         if (tk_punct(p, CPRIME_PP_LBRACE)) {
@@ -8814,6 +9606,8 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
         CprimeScope* keep_scope = p->scope;
         p->scope = out;
         cprime_declare(p, fts);
+        if (declaring_ns && out->borrowed && out->ns_owner == declaring_ns)
+          declaring_ns->members = out->first;
         p->scope = keep_scope;
         cprime_tmpl_add(p, mtm);
         p->tmpl_env = saved_menv;
@@ -8876,6 +9670,10 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       mts->is_static = (u8)(m_static ? 1 : 0);
       mts->is_explicit = (u8)((member_explicit || msp.is_explicit) ? 1 : 0);
       if (mfty->ctor_kind == 1) mts->is_ctor = 1;
+      if (mtm->name && cprime_eq_n(mtm->name, "operator", 8)) {
+        mts->is_operator = 1;
+        if (mtm->name[8] == ' ') mts->conv_to = mfty->ret;
+      }
       mts->tmpl = mtm;
       *mtail = mts;
       mtail = &mts->next;
@@ -8898,6 +9696,9 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
                  || tk_at(p, look)->id == CPRIME_KW_CONSTEXPR
                  || tk_at(p, look)->id == CPRIME_KW_FRIEND
                  || tk_at(p, look)->id == CPRIME_KW_VIRTUAL)) look++;
+      while (tk_at(p, look)->kind == CPRIME_TK_IDENT
+             && tk_at(p, look)->len == 13
+             && cprime_eq_n(tk_at(p, look)->text, "__forceinline", 13)) look++;
       const CprimeTok* nm = tk_at(p, look);
       cstr maybe = (nm->kind == CPRIME_TK_IDENT) ? tk_dup(p, nm) : 0;
       u32 after_name = look + 1;
@@ -9025,6 +9826,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
     if (tk_kw(p, CPRIME_KW_USING)) {
       // `using X = Y;` and `using ns::name;` both reduce to a name binding.
       tk_next(p);
+      const CprimeTok* using_head = tk(p);
       if (tk_ident_any(p)) {
         cstr alias = tk_dup(p, tk(p));
         tk_next(p);
@@ -9046,6 +9848,40 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
           *mtail = mem;
           mtail = &mem->next;
           ty->n_members++;
+        } else if (tk_punct(p, CPRIME_PP_SCOPE)) {
+          tk_next(p);
+          if (tk_ident_any(p)) {
+            cstr member_name = tk_dup(p, tk(p));
+            tk_next(p);
+            int pack = eat_punct(p, CPRIME_PP_ELLIPSIS);
+            CprimeType* owner_ty = cprime_tmpl_env_type(p, using_head);
+            if (owner_ty && owner_ty->is_tpack && !owner_ty->base) {
+              u32 owners = owner_ty->npelt;
+              for (u32 oi = 0; oi < owners && oi < 16; oi++) {
+                CprimeType* base_ty = cprime_strip_cv(owner_ty->pelts[oi]);
+                CprimeSym* inherited[64];
+                u32 ni = cprime_gather_member_overloads(
+                    base_ty, member_name, inherited, 64);
+                if (!ni) {
+                  /* The initial pass sees an unbound pack; the replay has the
+                     concrete bases and reaches this path again. */
+                  (void)pack;
+                  continue;
+                }
+                for (u32 si = 0; si < ni; si++) {
+                  CprimeSym* alias_sym = (CprimeSym*)cprime_alloc0(
+                      p->c->arena, sizeof(CprimeSym), 8);
+                  if (!alias_sym) break;
+                  *alias_sym = *inherited[si];
+                  alias_sym->next = 0;
+                  alias_sym->access = access;
+                  *mtail = alias_sym;
+                  mtail = &alias_sym->next;
+                  ty->n_members++;
+                }
+              }
+            }
+          }
         }
       }
       while (!tk_punct(p, CPRIME_PP_SEMI) && !tk_end(p)) tk_next(p);
@@ -9265,7 +10101,8 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
       y->own_cls = ty;                 // what an inferred exception spec needs
       // A constructor is named after its class and a destructor after it with
       // a tilde; both are ordinary members otherwise.
-      if (ty->name && ty->name[0] && d.name) {
+      if (dt && dt->kind == CPRIME_TY_FUNC
+          && ty->name && ty->name[0] && d.name) {
         if (str_eq(d.name, ty->name)) y->is_ctor = 1;
         if (d.name[0] == '~' && str_eq(d.name + 1, ty->name)) y->is_dtor = 1;
       }
@@ -9757,7 +10594,7 @@ static void cprime_record_body(CprimeP* p, CprimeType* ty, CprimeSym* tag_sym, i
     if (!keep) continue;
     for (u32 i = 0; i <= gk; i++) keep[i] = gname[i];
     g->sym = keep;
-    cprime_emit_table_slots(p, keep, g->slots, g->n, ty);
+    cprime_emit_table_slots(p, keep, g->slots, g->n, ty, (int)g->base_index);
   }
   // A deferred body needs the declaration list, which the layout replaced on
   // the type; it reaches it through the class symbol.
@@ -9811,8 +10648,7 @@ static int cprime_attr_align_after(CprimeP* p) {
           depth--;
         }
       }
-    } else if (tk_ident_any(p) && tk(p)->len == 13
-               && cprime_eq_n(tk(p)->text, "__attribute__", 13)
+    } else if (cprime_is_gnu_attribute(p)
                && tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
       int d = 0;
       u32 i = p->at + 1;
@@ -9908,7 +10744,14 @@ static void cprime_base_clause_list(CprimeP* p, CprimeType* ty) {
     CprimeType* bt = cprime_type_name(p);
     p->scope = saved_base_scope;
     if (p->failed) return;
-    cprime_record_add_base(p, ty, bt, is_virtual, access);
+    if (eat_punct(p, CPRIME_PP_ELLIPSIS)
+        && bt && bt->is_tpack && !bt->base) {
+      for (u32 e = 0; e < bt->npelt && e < 16; e++) {
+        cprime_record_add_base(p, ty, bt->pelts[e], is_virtual, access);
+      }
+    } else {
+      cprime_record_add_base(p, ty, bt, is_virtual, access);
+    }
     if (!eat_punct(p, CPRIME_PP_COMMA)) break;
   }
 }
@@ -9916,8 +10759,26 @@ static void cprime_base_clause_list(CprimeP* p, CprimeType* ty) {
 // A class definition as it is written: an optional tag, then a body.  The
 // members' assembler names are qualified by the tag so a program with two
 // classes that both define `get` links.
+static cstr cprime_anon_asm_name(CprimeP* p, cstr stem, u32 serial) {
+  u32 n = 0;
+  while (stem[n]) n++;
+  char* s = (char*)cprime_alloc(p->c->arena, (u64)n + 28, 1);
+  if (!s) return "";
+  u32 k = 0;
+  for (u32 i = 0; i < n; i++) s[k++] = stem[i];
+  s[k++] = '$';
+  char dig[12];
+  int d = 0;
+  if (!serial) dig[d++] = '0';
+  while (serial) { dig[d++] = (char)('0' + serial % 10); serial /= 10; }
+  while (d) s[k++] = dig[--d];
+  s[k] = 0;
+  return s;
+}
+
 static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
-  CprimeSym* enclosing_cls = (p->scope && p->scope->owner == p->class_sym)
+  CprimeSym* enclosing_cls = (p->scope && !p->scope->borrowed
+                              && p->scope->owner == p->class_sym)
                          ? p->class_sym : 0;
   cstr tag = "";
   CprimeType* ty = 0;
@@ -9933,8 +10794,7 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
     if (p->failed) return 0;
     if ((u32)a > req_align) req_align = (u32)a;
   }
-  if (tk_ident_any(p) && tk(p)->len == 13
-      && cprime_eq_n(tk(p)->text, "__attribute__", 13)) {
+  if (cprime_is_gnu_attribute(p)) {
     req_packed = cprime_attr_has_name_ahead(p, "packed");
     int a = cprime_attr_align_after(p);
     if ((u32)a > req_align) req_align = (u32)a;
@@ -9953,14 +10813,52 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
       // test_typedef_alignment_query.cpp).  Only a *typedef-name* is replaced
       // this way: a namespace or a class the path names is what it is
       // (`class N1::N2::B : public A` starts at the namespace `N1`).
-      if (tag_sym && tag_sym->kind == CPRIME_SYM_TYPEDEF && !tag_sym->is_tag) {
+      if (tag_sym && !tag_sym->is_tag) {
+        // Elaborated lookup skips functions/variables and selects the tag that
+        // shares their spelling (`struct Item` beside `int Item(int)`).
         CprimeSym* found = 0;
         for (CprimeSym* m = s->first; m; m = m->next) {
-          if (!m->is_tag || !m->name || !str_eq(m->name, tag)) continue;
-          found = m;
-          break;
+          if (m->is_tag && m->name && str_eq(m->name, tag)) {
+            found = m;
+            break;
+          }
         }
-        tag_sym = found;
+        if (found) {
+          tag_sym = found;
+        } else {
+          int usable = (tag_sym->kind == CPRIME_SYM_TYPEDEF && tag_sym->type
+                        && tag_sym->type->kind == CPRIME_TY_RECORD)
+                       || (tag_sym->kind == CPRIME_SYM_TEMPLATE && tag_sym->tmpl
+                           && tag_sym->tmpl->is_class)
+                       || (tag_sym->kind == CPRIME_SYM_NAMESPACE
+                           && tk_punct(p, CPRIME_PP_SCOPE));
+          if (!usable) tag_sym = 0;
+        }
+      }
+    }
+    CprimeType* current_class = p->cls;
+    if (!current_class && p->class_sym && p->class_sym->type
+        && cprime_strip_cv(p->class_sym->type)->kind == CPRIME_TY_RECORD)
+      current_class = cprime_strip_cv(p->class_sym->type);
+    if (!tag_sym && current_class) {
+      // Elaborated lookup has its own tag name space: a member function named
+      // `Item` does not hide the inherited nested type `Base::Item`.
+      tag_sym = cprime_class_find_tag_member(p, current_class, tag, 0);
+    }
+    if (!tag_sym && !p->failed) {
+      // An unnamed namespace's tags are visible in its enclosing namespace;
+      // ordinary unqualified lookup already follows that import, while the
+      // elaborated path used to stop at the file scope and invent a local
+      // incomplete class instead.
+      for (CprimeScope* us = p->scope; us && !tag_sym; us = us->parent) {
+        for (CprimeSym* m = us->first; m; m = m->next) {
+          if (m->kind != CPRIME_SYM_NAMESPACE || (m->name && m->name[0])) continue;
+          for (CprimeSym* q = m->members; q; q = q->next)
+            if (q->name && str_eq(q->name, tag) && cprime_sym_is_type_entity(q)) {
+              tag_sym = q;
+              break;
+            }
+        }
       }
     }
     if (tag_sym && tag_sym->type && tag_sym->type->kind == CPRIME_TY_RECORD) ty = tag_sym->type;
@@ -10007,6 +10905,12 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
     if (next && next->type && next->type->kind == CPRIME_TY_RECORD) ty = next->type;
   }
   int qualified = (qpath != 0);
+  if (tag_sym && tag_sym->kind == CPRIME_SYM_TEMPLATE
+      && tag_sym->tmpl && tag_sym->tmpl->is_class && tk_punct(p, CPRIME_PP_LT)) {
+    CprimeType* qt = cprime_class_template_args(p, tag_sym);
+    if (p->failed) return qt;
+    return cprime_nested_type_chain(p, qt);
+  }
   if (qualified) {
     // The final component is the class being defined; its place in the prefix is
     // after the enclosing classes already collected.
@@ -10062,6 +10966,14 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
       cprime_declare(p, tag_sym);
     }
   }
+  // An unnamed record still needs an owning symbol while its body is parsed:
+  // otherwise its member declarations are attached to null and a member body
+  // cannot resolve the sibling it names.  This symbol is never declared in the
+  // enclosing scope; it only gives the record its permanent class identity.
+  if (!tag[0]) {
+    tag_sym = cprime_sym_new(p, "", ty, CPRIME_SYM_TYPEDEF);
+    tag_sym->is_tag = 1;
+  }
   // A base clause comes before the body: `struct D : public B { ... }`.
   //
   // The base names are looked up in the scope the class belongs to: for a
@@ -10077,7 +10989,11 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
     p->class_sym = saved_base_cls;
   }
   expect_punct(p, CPRIME_PP_LBRACE, "expected '{' in a class definition");
-  cstr pfx = tag[0] ? tag : 0;
+  int local_record = p->fn != 0 && tag[0] && !qualified;
+  cstr pfx = tag[0]
+      ? (local_record ? cprime_anon_asm_name(p, tag, ++p->global_serial) : tag)
+      : cprime_anon_asm_name(
+      p, "__cprime_anon_record", ++p->global_serial);
   // A qualified head already carries its whole class path (`Outer$Inner`), so
   // the enclosing prefix is not prepended a second time.
   if (qualified) {
@@ -10121,6 +11037,71 @@ static CprimeType* cprime_record_spec(CprimeP* p, int is_union, int is_class) {
   cprime_record_body(p, ty, tag_sym, is_class, pfx);
   p->cls_prefix = save_prefix;
   return ty;
+}
+
+// A declarator-less anonymous union injects its non-static data members into
+// the enclosing scope; every injected name denotes the corresponding subobject
+// of one shared unnamed union object.  Class-member injection is performed by
+// cprime_record_body.  This is the namespace-, block-, and static-local-scope
+// counterpart: it creates one backing object (or frame slot), then aliases each
+// named storage member to the same bytes at the member's laid-out offset.
+static void cprime_inject_anon_record(CprimeP* p, CprimeType* ty,
+                                      int is_static, int global_scope) {
+  ty = cprime_strip_cv(ty);
+  if (!ty || ty->kind != CPRIME_TY_RECORD || (ty->name && ty->name[0])) return;
+  if (!global_scope && !is_static) {
+    if (!p->fn) return;
+    CprimeSym* backing = cprime_local_reserve(
+        p, cprime_anon_asm_name(p, "__cprime_anon_obj", ++p->global_serial), ty);
+    for (CprimeMember* m = ty->members; m; m = m->next) {
+      if (!m->type || !m->sym || !m->name || !m->name[0]
+          || m->name[0] == '~' || m->is_base || m->is_static
+          || m->type->kind == CPRIME_TY_FUNC)
+        continue;
+      CprimeSym* view = cprime_sym_new(p, m->name, m->type, CPRIME_SYM_LOCAL);
+      view->offset = backing->offset - (i64)m->offset;
+      view->is_mutable = m->is_mutable;
+      view->access = m->access;
+      cprime_declare(p, view);
+    }
+    return;
+  }
+
+  u32 serial = ++p->global_serial;
+  cstr backing_name = cprime_anon_asm_name(p, "__cprime_anon_obj", serial);
+  u64 base_at = cprime_obj_sec_zeros(p->obj, CPRIME_SEC_BSS,
+                                     ty->size ? ty->size : 1,
+                                     ty->align ? ty->align : 1);
+  CprimeOutSym* backing_os = cprime_obj_sym(p->obj, backing_name);
+  backing_os->section = CPRIME_SEC_BSS;
+  backing_os->offset = base_at;
+  backing_os->size = ty->size;
+  backing_os->defined = 1;
+  backing_os->is_global = (u8)(global_scope && !is_static);
+
+  u32 which = 0;
+  for (CprimeMember* m = ty->members; m; m = m->next) {
+    which++;
+    if (!m->type || !m->sym || !m->name || !m->name[0]
+        || m->name[0] == '~' || m->is_base || m->is_static
+        || m->type->kind == CPRIME_TY_FUNC)
+      continue;
+    cstr asm_name = cprime_anon_asm_name(p, backing_name, which);
+    CprimeOutSym* os = cprime_obj_sym(p->obj, asm_name);
+    os->section = CPRIME_SEC_BSS;
+    os->offset = base_at + m->offset;
+    os->size = m->type->size;
+    os->defined = 1;
+    os->is_global = 0;
+    CprimeSym* view = cprime_sym_new(p, m->name, m->type, CPRIME_SYM_GLOBAL);
+    view->asm_name = asm_name;
+    view->section = CPRIME_SEC_BSS;
+    view->offset = (i64)(base_at + m->offset);
+    view->is_static = (u8)(is_static || !global_scope);
+    view->is_mutable = m->is_mutable;
+    view->access = m->access;
+    cprime_declare(p, view);
+  }
 }
 
 // --- declaration specifiers ------------------------------------------------
@@ -10191,13 +11172,13 @@ static CprimeType* cprime_alias_substitute(CprimeP* p, CprimeType* t, CprimeTmpl
 static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
   CprimeTmpl* tm = ts->tmpl;
   if (!eat_punct(p, CPRIME_PP_LT)) { cprime_perr(p, "expected '<' after an alias template name"); return 0; }
-  CprimeType* args[8];
-  for (u32 i = 0; i < 8; i++) args[i] = 0;
+  CprimeType* args[CPRIME_TPL_MAX];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) args[i] = 0;
   u32 na = 0;
   if (!tk_punct(p, CPRIME_PP_GT)) {
     for (;;) {
       CprimeType* at = 0;
-      if (cprime_expand_type_pattern_arg(p, args, &na, 8)) {
+      if (cprime_expand_type_pattern_arg(p, args, &na, CPRIME_TPL_MAX)) {
         if (eat_punct(p, CPRIME_PP_COMMA)) continue;
         break;
       }
@@ -10208,7 +11189,7 @@ static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
           tk_next(p);
           tk_next(p);
           for (u32 e = 0; e < et->npelt; e++) {
-            if (na < 8) args[na] = et->pelts[e];
+            if (na < CPRIME_TPL_MAX) args[na] = et->pelts[e];
             na++;
           }
           if (eat_punct(p, CPRIME_PP_COMMA)) continue;
@@ -10216,7 +11197,7 @@ static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
         } else if (et && cprime_is_pack_ph(p, et)) {
           tk_next(p);
           tk_next(p);
-          if (na < 8) args[na] = cprime_ty_pack(p->c, et, 0, 0);
+          if (na < CPRIME_TPL_MAX) args[na] = cprime_ty_pack(p->c, et, 0, 0);
           na++;
           if (eat_punct(p, CPRIME_PP_COMMA)) continue;
           break;
@@ -10246,36 +11227,38 @@ static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
         at = cprime_template_type_arg(p);
         if (p->failed) return 0;
       }
-      if (na < 8) args[na] = at;
+      if (na < CPRIME_TPL_MAX) args[na] = at;
       na++;
       if (eat_punct(p, CPRIME_PP_COMMA)) continue;
       break;
     }
   }
   if (!eat_gt(p)) { cprime_perr(p, "expected '>' in an alias template use"); return 0; }
+  int save_gt = p->gt_pending;
+  p->gt_pending = 0;
   // A trailing parameter pack is one bound carrier, not one formal parameter
   // per written argument.  Collapse the tail before filling defaults so the
   // replay environment binds the whole pack under its parameter name.
-  if (tm->nparams && tm->nparams <= 8 && tm->is_pack[tm->nparams - 1]) {
+  if (tm->nparams && tm->nparams <= CPRIME_TPL_MAX && tm->is_pack[tm->nparams - 1]) {
     u32 pi = tm->nparams - 1;
     u32 np = na > pi ? na - pi : 0;
     CprimeType* pk = (np == 1 && args[pi] && args[pi]->is_tpack)
                    ? args[pi]
                    : cprime_ty_pack(p->c, 0, np ? &args[pi] : 0,
-                                    np > 16 ? 16 : np);
-    for (u32 i = pi; i < na && i < 8; i++) args[i] = 0;
-    if (pi < 8) args[pi] = pk;
+                                    np > CPRIME_TPL_MAX ? CPRIME_TPL_MAX : np);
+    for (u32 i = pi; i < na && i < CPRIME_TPL_MAX; i++) args[i] = 0;
+    if (pi < CPRIME_TPL_MAX) args[pi] = pk;
     na = pi + 1;
   }
   // Fill omitted trailing defaults before checking the arity.  A trailing
   // parameter pack may also stand for no written arguments.
-  while (na < tm->nparams && na < 8 && tm->has_default[na]) {
+  while (na < tm->nparams && na < CPRIME_TPL_MAX && tm->has_default[na]) {
     CprimeType* arg = cprime_tmpl_default_arg(p, tm, args, na);
     if (!arg || p->failed) return 0;
     args[na++] = arg;
   }
   u32 required = tm->nparams;
-  while (required && required <= 8 && tm->is_pack[required - 1]) required--;
+  while (required && required <= CPRIME_TPL_MAX && tm->is_pack[required - 1]) required--;
   if (na < required || (na != tm->nparams && !(tm->nparams && tm->is_pack[tm->nparams - 1]))) {
     cprime_perr(p, "an alias template has the wrong number of arguments");
     return 0;
@@ -10284,13 +11267,13 @@ static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
   env.tm = tm;
   env.n = 0;
   if (tm->has_outer) {
-    for (u32 i = 0; i < tm->outer.n && env.n < 8; i++) {
+    for (u32 i = 0; i < tm->outer.n && env.n < CPRIME_TPL_MAX; i++) {
       env.names[env.n] = tm->outer.names[i];
       env.types[env.n] = tm->outer.types[i];
       env.n++;
     }
   }
-  for (u32 i = 0; i < tm->nparams && env.n < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && env.n < CPRIME_TPL_MAX; i++) {
     env.names[env.n] = tm->pnames[i];
     env.types[env.n] = args[i];
     env.n++;
@@ -10301,11 +11284,55 @@ static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
   p->tmpl_env = &env;
   p->scope = cprime_tmpl_scope(p, tm);
   p->at = tm->init_start;
-  CprimeType* ty = cprime_type_name(p);
+  CprimeType* ty = 0;
+  {
+    // Replaying `typename T::member` with T still a placeholder must produce
+    // another dependent placeholder.  It cannot perform a concrete member
+    // lookup yet; the outer specialization replays the alias once T is bound.
+    u32 q = p->at;
+    if (q < p->pp->out.n && p->pp->out.v[q].kind == CPRIME_TK_KEYWORD
+        && p->pp->out.v[q].id == CPRIME_KW_TYPENAME)
+      q++;
+    if (q < p->pp->out.n && p->pp->out.v[q].kind == CPRIME_TK_IDENT) {
+      CprimeType* cur = cprime_tmpl_env_type(p, &p->pp->out.v[q]);
+      if (cur && (cur->kind == CPRIME_TY_TYPEREF
+                  || cprime_ty_dependent(p, cur))) {
+        int changed = 0;
+        q++;
+        while (q + 1 < p->pp->out.n
+               && p->pp->out.v[q].kind == CPRIME_TK_PUNCT
+               && p->pp->out.v[q].id == CPRIME_PP_SCOPE
+               && p->pp->out.v[q + 1].kind == CPRIME_TK_IDENT) {
+          CprimeType* dep = cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
+          if (!dep) { p->failed = 1; break; }
+          dep->name = tk_dup(p, &p->pp->out.v[q + 1]);
+          dep->dependent_bound = cur;
+          dep->flags |= CPRIME_TF_DEPENDENT;
+          cur = dep;
+          changed = 1;
+          q += 2;
+          if (q < p->pp->out.n && p->pp->out.v[q].kind == CPRIME_TK_PUNCT
+              && (p->pp->out.v[q].id == CPRIME_PP_LT
+                  || p->pp->out.v[q].id == CPRIME_PP_SHR)) {
+            p->at = q;
+            u32 after = cprime_scan_tmpl_gt(p, q);
+            if (!after) { p->failed = 1; break; }
+            q = after;
+          }
+        }
+        if (!p->failed && changed) {
+          ty = cur;
+          p->at = q;
+        }
+      }
+    }
+  }
+  if (!ty && !p->failed) ty = cprime_type_name(p);
   ty = cprime_alias_substitute(p, ty, &env, 0);
   p->at = save_at;
   p->scope = save_scope;
   p->tmpl_env = save_env;
+  p->gt_pending = save_gt;
   return ty;
 }
 
@@ -10319,7 +11346,7 @@ static CprimeType* cprime_alias_template_type(CprimeP* p, CprimeSym* ts) {
 // its resolved type stands.
 static CprimeType* cprime_tmpl_default_type(CprimeP* p, CprimeTmpl* tm, CprimeType** args, u32 na) {
   u32 i = na;
-  if (!tm || i >= 8 || i >= tm->nparams || !tm->has_default[i]) return 0;
+  if (!tm || i >= CPRIME_TPL_MAX || i >= tm->nparams || !tm->has_default[i]) return 0;
   if (!tm->def_start[i]) return tm->def[i];
   if (p->default_depth >= 16) return 0;
   p->default_depth++;
@@ -10327,13 +11354,13 @@ static CprimeType* cprime_tmpl_default_type(CprimeP* p, CprimeTmpl* tm, CprimeTy
   env.tm = tm;
   env.n = 0;
   if (tm->has_outer) {
-    for (u32 k = 0; k < tm->outer.n && env.n < 8; k++) {
+    for (u32 k = 0; k < tm->outer.n && env.n < CPRIME_TPL_MAX; k++) {
       env.names[env.n] = tm->outer.names[k];
       env.types[env.n] = tm->outer.types[k];
       env.n++;
     }
   }
-  for (u32 k = 0; k < tm->nparams && env.n < 8; k++) {
+  for (u32 k = 0; k < tm->nparams && env.n < CPRIME_TPL_MAX; k++) {
     env.names[env.n] = tm->pnames[k];
     env.types[env.n] = (k < i) ? args[k]
                                : (tm->has_default[k] ? tm->def[k] : 0);
@@ -10364,7 +11391,7 @@ static CprimeType* cprime_tmpl_default_type(CprimeP* p, CprimeTmpl* tm, CprimeTy
 // (`cprime_tmpl_read_params`).
 static CprimeType* cprime_tmpl_default_arg(CprimeP* p, CprimeTmpl* tm, CprimeType** args, u32 na) {
   u32 i = na;
-  if (!tm || i >= 8 || i >= tm->nparams || !tm->has_default[i]) return 0;
+  if (!tm || i >= CPRIME_TPL_MAX || i >= tm->nparams || !tm->has_default[i]) return 0;
   if (!tm->is_value[i]) return cprime_tmpl_default_type(p, tm, args, na);
   if (!tm->def_start[i]) return tm->def[i];
   if (p->default_depth >= 16) return 0;
@@ -10373,13 +11400,13 @@ static CprimeType* cprime_tmpl_default_arg(CprimeP* p, CprimeTmpl* tm, CprimeTyp
   env.tm = tm;
   env.n = 0;
   if (tm->has_outer) {
-    for (u32 k = 0; k < tm->outer.n && env.n < 8; k++) {
+    for (u32 k = 0; k < tm->outer.n && env.n < CPRIME_TPL_MAX; k++) {
       env.names[env.n] = tm->outer.names[k];
       env.types[env.n] = tm->outer.types[k];
       env.n++;
     }
   }
-  for (u32 k = 0; k < tm->nparams && env.n < 8; k++) {
+  for (u32 k = 0; k < tm->nparams && env.n < CPRIME_TPL_MAX; k++) {
     env.names[env.n] = tm->pnames[k];
     env.types[env.n] = (k < i) ? args[k]
                                : (tm->has_default[k] ? tm->def[k] : 0);
@@ -10416,10 +11443,10 @@ static int cprime_ty_dependent(CprimeP* p, CprimeType* t) {
   if (t->kind == CPRIME_TY_NTVAL && t->ntv_dep) return 1;
   if (p->tmpl_env && p->tmpl_env->tm) {
     CprimeTmpl* tm = p->tmpl_env->tm;
-    for (u32 i = 0; i < tm->nparams && i < 8; i++) if (t == tm->ph[i]) return 1;
+    for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) if (t == tm->ph[i]) return 1;
   }
   if (t->is_tpack) {
-    for (u32 i = 0; i < t->npelt && i < 16; i++) if (cprime_ty_dependent(p, t->pelts[i])) return 1;
+    for (u32 i = 0; i < t->npelt && i < CPRIME_TPL_MAX; i++) if (cprime_ty_dependent(p, t->pelts[i])) return 1;
     return cprime_ty_dependent(p, t->base);
   }
   if (t->dependent_bound && cprime_ty_dependent(p, t->dependent_bound)) return 1;
@@ -10473,10 +11500,11 @@ static CprimeType* cprime_dependent_tmpl_instance(CprimeP* p, CprimeSym* ts, Cpr
   ty->flags |= CPRIME_TF_DEPENDENT;
   CprimeSym* tag = cprime_sym_new(p, inst_name, ty, CPRIME_SYM_TYPEDEF);
   ty->def = tag;
+  if (!ty->pfx) ty->pfx = inst_name;
   CprimeClassInstance* ci = (CprimeClassInstance*)cprime_alloc0(p->c->arena, sizeof(CprimeClassInstance), 8);
   if (!ci) return 0;
   ci->tm = tm;
-  for (u32 i = 0; i < 8; i++) ci->args[i] = i < na ? args[i] : 0;
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) ci->args[i] = i < na ? args[i] : 0;
   ci->ty = ty;
   cprime_cinst_add(p, ci, na);
   return ty;
@@ -10513,17 +11541,17 @@ static CprimeType* cprime_template_type_arg(CprimeP* p) {
 // NTVAL per element, which is the same shape a type pack's carrier has, so
 // `sizeof...(V)` and the instance cache read both the same way.
 static CprimeType* cprime_read_value_pack_args(CprimeP* p, CprimeType* vt, u32* count) {
-  CprimeType* elts[16];
+  CprimeType* elts[CPRIME_TPL_MAX];
   u32 ne = 0;
   for (;;) {
     i64 v = cprime_template_value_arg(p, vt);
     if (p->failed) return 0;
-    if (ne < 16) elts[ne] = cprime_ty_ntval_arg(p, vt, v);
+    if (ne < CPRIME_TPL_MAX) elts[ne] = cprime_ty_ntval_arg(p, vt, v);
     ne++;
     if (!eat_punct(p, CPRIME_PP_COMMA)) break;
   }
   if (count) *count = ne;
-  return cprime_ty_pack(p->c, 0, elts, ne > 16 ? 16 : ne);
+  return cprime_ty_pack(p->c, 0, elts, ne > CPRIME_TPL_MAX ? CPRIME_TPL_MAX : ne);
 }
 
 // A type pattern ending in `...` inside a template-argument list.  The pattern
@@ -10601,12 +11629,12 @@ static int cprime_expand_type_pattern_arg(CprimeP* p, CprimeType** args, u32* na
 
 static CprimeType* cprime_class_template_args(CprimeP* p, CprimeSym* ts) {
   if (!eat_punct(p, CPRIME_PP_LT)) { cprime_perr(p, "expected '<' after a class template name"); return 0; }
-  CprimeType* args[8];
+  CprimeType* args[CPRIME_TPL_MAX];
   u32 na = 0;
   if (!tk_punct(p, CPRIME_PP_GT) && !tk_punct(p, CPRIME_PP_SHR)) {
     for (;;) {
       CprimeType* at = 0;
-      if (cprime_expand_type_pattern_arg(p, args, &na, 8)) {
+      if (cprime_expand_type_pattern_arg(p, args, &na, CPRIME_TPL_MAX)) {
         if (eat_punct(p, CPRIME_PP_COMMA)) continue;
         break;
       }
@@ -10620,7 +11648,7 @@ static CprimeType* cprime_class_template_args(CprimeP* p, CprimeSym* ts) {
           tk_next(p);                 // the pack's name
           tk_next(p);                 // the `...`
           for (u32 e = 0; e < et->npelt; e++) {
-            if (na < 8) args[na] = et->pelts[e];
+            if (na < CPRIME_TPL_MAX) args[na] = et->pelts[e];
             na++;
           }
           if (eat_punct(p, CPRIME_PP_COMMA)) continue;
@@ -10635,7 +11663,7 @@ static CprimeType* cprime_class_template_args(CprimeP* p, CprimeSym* ts) {
           tk_next(p);
           // A *shape* pack (`base` = the placeholder): the stand-in whose shape
           // deduction binds a real pack to at the call.
-          if (na < 8) args[na] = cprime_ty_pack(p->c, et, 0, 0);
+          if (na < CPRIME_TPL_MAX) args[na] = cprime_ty_pack(p->c, et, 0, 0);
           na++;
           if (eat_punct(p, CPRIME_PP_COMMA)) continue;
           break;
@@ -10677,22 +11705,24 @@ static CprimeType* cprime_class_template_args(CprimeP* p, CprimeSym* ts) {
         at = cprime_template_type_arg(p);
       }
       if (p->failed) return 0;
-      if (na < 8) args[na] = at;
+      if (na < CPRIME_TPL_MAX) args[na] = at;
       na++;
       if (eat_punct(p, CPRIME_PP_COMMA)) continue;
       break;
     }
   }
   if (!eat_gt(p)) { cprime_perr(p, "expected '>' in a template argument list"); return 0; }
+  int saved_gt_pending = p->gt_pending;
+  p->gt_pending = 0;
   // Fill omitted trailing arguments from their defaults (`enable_if<true>`).
   if (ts->tmpl) {
-    while (na < ts->tmpl->nparams && na < 8 && ts->tmpl->has_default[na]) {
+    while (na < ts->tmpl->nparams && na < CPRIME_TPL_MAX && ts->tmpl->has_default[na]) {
       args[na] = cprime_tmpl_default_arg(p, ts->tmpl, args, na);
       if (p->failed) return 0;
       na++;
     }
   }
-  if (na > 8) { cprime_perr(p, "too many template arguments"); return 0; }
+  if (na > CPRIME_TPL_MAX) { cprime_perr(p, "too many template arguments"); return 0; }
   // An imported class-template name is a scope alias carrying the same CprimeTmpl.
   // Instantiate through the template's declaring symbol so the cache and the
   // injected-class-name in the body agree with the qualified spelling.
@@ -10714,16 +11744,41 @@ static CprimeType* cprime_class_template_args(CprimeP* p, CprimeSym* ts) {
   }
   if (!tk_punct(p, CPRIME_PP_SCOPE) && !tmpl_has_pack) {
     for (u32 i = 0; i < na; i++) {
-      if (cprime_ty_dependent(p, args[i])) return cprime_dependent_tmpl_instance(p, ts, args, na);
+      if (cprime_ty_dependent(p, args[i])) {
+        CprimeType* dep = cprime_dependent_tmpl_instance(p, ts, args, na);
+        p->gt_pending = saved_gt_pending;
+        return dep;
+      }
     }
   }
   // Instantiating a nested argument can replay a class body through this
   // parser.  The first `>` of a closing `>>` belongs to this list, but the
   // replay may use `gt_pending` itself; preserve the half the enclosing
   // argument list is still owed.
-  int saved_gt_pending = p->gt_pending;
   u32 after_args = p->at;
+  int lazy_use = p->gt_pending != 0;
+  if (after_args < p->pp->out.n) {
+    const CprimeTok* nx = &p->pp->out.v[after_args];
+    if (nx->kind == CPRIME_TK_PUNCT
+        && (nx->id == CPRIME_PP_COMMA || nx->id == CPRIME_PP_GT
+            || nx->id == CPRIME_PP_SHR))
+      lazy_use = 1;
+    u32 look = after_args;
+    while (look < p->pp->out.n
+           && p->pp->out.v[look].kind == CPRIME_TK_KEYWORD
+           && (p->pp->out.v[look].id == CPRIME_KW_CONST
+               || p->pp->out.v[look].id == CPRIME_KW_VOLATILE))
+      look++;
+    if (look < p->pp->out.n && p->pp->out.v[look].kind == CPRIME_TK_PUNCT
+        && (p->pp->out.v[look].id == CPRIME_PP_STAR
+            || p->pp->out.v[look].id == CPRIME_PP_AMP
+            || p->pp->out.v[look].id == CPRIME_PP_ANDAND))
+      lazy_use = 1;
+  }
+  int save_lazy_class = p->lazy_class;
+  if (lazy_use) p->lazy_class = 1;
   CprimeType* t = cprime_instantiate_class(p, ts, args, na);
+  p->lazy_class = save_lazy_class;
   p->gt_pending = saved_gt_pending;
   p->at = after_args;
   if (!t) {
@@ -10805,6 +11860,8 @@ static u32 cprime_explicit_tmpl_args(CprimeP* p, CprimeSym* ts, CprimeType** out
     }
   }
   if (!eat_gt(p)) { cprime_perr(p, "expected '>' in a template argument list"); return 0; }
+  if (p->gt_pending && tk_punct(p, CPRIME_PP_LPAREN))
+    p->gt_pending = 0;
   if (n > cap) { cprime_perr(p, "too many template arguments"); return 0; }
   return n;
 }
@@ -11062,7 +12119,7 @@ static int cprime_tmpl_param_name(CprimeP* p, const CprimeTok* t, CprimeType** b
   // template of a class template sees the class's parameters - so the entry, not
   // the active template's parameter table, is the thing to ask.
   if (!p->tmpl_env) return 0;
-  for (u32 i = 0; i < p->tmpl_env->n && i < 8; i++) {
+  for (u32 i = 0; i < p->tmpl_env->n && i < CPRIME_TPL_MAX; i++) {
     cstr n = p->tmpl_env->names[i];
     if (!n || !cprime_arena_contains(p->c->arena, n)
         || !(cprime_eq_n(n, t->text, t->len) && n[t->len] == 0)) continue;
@@ -11093,7 +12150,7 @@ static CprimeSym* cprime_tt_ph_sym(CprimeP* p, CprimeType* ph) {
   tm->is_tt_ph = 1;
   tm->tt_ph_src = ph;
   u32 ar = ph->tmpl_arity ? ph->tmpl_arity : 1;
-  if (ar > 8) ar = 8;
+  if (ar > CPRIME_TPL_MAX) ar = CPRIME_TPL_MAX;
   for (u32 i = 0; i < ar; i++) {
     CprimeType* a = cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
     a->name = cprime_tmpl_unnamed(p);
@@ -11127,19 +12184,19 @@ static CprimeType* cprime_tmpl_param_apply(CprimeP* p, CprimeType* bound, Cprime
   // the result is a *dependent instance* registered under the placeholder's
   // synthetic template, which is what deduction walks.
   tk_next(p);                            // the '<'
-  CprimeType* args[8];
+  CprimeType* args[CPRIME_TPL_MAX];
   u32 na = 0;
   while (!tk_punct(p, CPRIME_PP_GT) && !tk_punct(p, CPRIME_PP_SHR) && !tk_end(p)) {
     CprimeType* at = cprime_template_type_arg(p);
     if (p->failed) return 0;
-    if (na < 8) args[na] = at;
+    if (na < CPRIME_TPL_MAX) args[na] = at;
     na++;
     if (eat_punct(p, CPRIME_PP_COMMA)) continue;
     break;
   }
   if (!eat_gt(p)) { cprime_perr(p, "expected '>' in a template argument list"); return 0; }
   CprimeSym* pts = cprime_tt_ph_sym(p, ph);
-  if (pts) return cprime_dependent_tmpl_instance(p, pts, args, na > 8 ? 8 : na);
+  if (pts) return cprime_dependent_tmpl_instance(p, pts, args, na > CPRIME_TPL_MAX ? CPRIME_TPL_MAX : na);
   p->at = after;
   return cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
 }
@@ -11262,8 +12319,15 @@ static CprimeSym* cprime_ns_lookup_live(CprimeP* p, CprimeSym* ns, cstr name) {
 static int cprime_static_member_def_follows(CprimeP* p) {
   const CprimeTok* nx = tk_at(p, 1);
   if (nx->kind != CPRIME_TK_PUNCT) return 0;
-  return nx->id == CPRIME_PP_ASSIGN || nx->id == CPRIME_PP_SEMI
-      || nx->id == CPRIME_PP_LBRACKET || nx->id == CPRIME_PP_LBRACE;
+  if (nx->id == CPRIME_PP_ASSIGN || nx->id == CPRIME_PP_SEMI
+      || nx->id == CPRIME_PP_LBRACKET || nx->id == CPRIME_PP_LBRACE)
+    return 1;
+  if (nx->id != CPRIME_PP_LPAREN) return 0;
+  u32 save = p->at;
+  p->at++;
+  int value_init = cprime_paren_cannot_be_params(p);
+  p->at = save;
+  return value_init;
 }
 
 // Step over one array declarator's bound (`[3]`, `[2][4]`): the member's own
@@ -11306,8 +12370,10 @@ static int cprime_static_member_def_start(CprimeP* p, CprimeType* inst, CprimeSy
 // is on the member's name; on success it is left past the declaration's `;`.
 static int cprime_ool_data_capture_at(CprimeP* p, CprimeTmpl* tm, cstr name) {
   if (tk_punct(p, CPRIME_PP_LBRACKET)) cprime_skip_array_bound(p);
+  int value_init = tk_punct(p, CPRIME_PP_LPAREN)
+                   && cprime_paren_cannot_be_params(p);
   if (!(tk_punct(p, CPRIME_PP_ASSIGN) || tk_punct(p, CPRIME_PP_LBRACE)
-        || tk_punct(p, CPRIME_PP_SEMI))) return 0;
+        || tk_punct(p, CPRIME_PP_SEMI) || value_init)) return 0;
   CprimeOolData* d = (CprimeOolData*)cprime_alloc0(p->c->arena, sizeof(CprimeOolData), 8);
   if (!d) return 0;
   d->name = name;
@@ -11339,7 +12405,7 @@ static int cprime_ool_data_capture(CprimeP* p, CprimeTmpl* tm, cstr name) {
 // where the argument list mentions a parameter of the template being read.  A
 // *concrete* list is another definition's business (the explicit form), and a
 // list that mentions nothing has no instance to attach to.
-static int cprime_ool_data_shape(CprimeP* p, u32 lt) {
+static int cprime_ool_data_shape(CprimeP* p, CprimeTmpl* tm, u32 lt) {
   u32 after = cprime_scan_tmpl_gt(p, lt);
   if (!after || after + 2 >= p->pp->out.n) return 0;
   if (!(p->pp->out.v[after].kind == CPRIME_TK_PUNCT
@@ -11348,18 +12414,37 @@ static int cprime_ool_data_shape(CprimeP* p, u32 lt) {
   const CprimeTok* nx = &p->pp->out.v[after + 2];
   if (nx->kind != CPRIME_TK_PUNCT) return 0;
   u32 id = nx->id;
-  if (!(id == CPRIME_PP_ASSIGN || id == CPRIME_PP_SEMI || id == CPRIME_PP_LBRACKET
-        || id == CPRIME_PP_LBRACE)) return 0;
-  if (!p->tmpl_env || !p->tmpl_env->n) return 0;
+  int data_shape = id == CPRIME_PP_ASSIGN || id == CPRIME_PP_SEMI
+                   || id == CPRIME_PP_LBRACKET || id == CPRIME_PP_LBRACE;
+  if (!data_shape && id == CPRIME_PP_LPAREN) {
+    u32 save = p->at;
+    p->at = after + 2;
+    data_shape = cprime_paren_cannot_be_params(p);
+    p->at = save;
+  }
+  if (!data_shape) return 0;
   for (u32 i = lt + 1; i < after; i++) {
     const CprimeTok* t = &p->pp->out.v[i];
     if (t->kind != CPRIME_TK_IDENT) continue;
-    for (u32 k = 0; k < p->tmpl_env->n; k++) {
-      cstr n = p->tmpl_env->names[k];
-      if (cprime_eq_n(n, t->text, t->len) && n[t->len] == 0) return 1;
+    if (p->tmpl_env) {
+      for (u32 k = 0; k < p->tmpl_env->n; k++) {
+        cstr n = p->tmpl_env->names[k];
+        if (cprime_eq_n(n, t->text, t->len) && n[t->len] == 0) return 1;
+      }
+    }
+    if (tm) {
+      for (u32 k = 0; k < tm->nparams; k++) {
+        cstr n = tm->pnames[k];
+        if (cprime_eq_n(n, t->text, t->len) && n[t->len] == 0) return 1;
+      }
     }
   }
-  return 0;
+  // A template body replay has already substituted concrete arguments into
+  // the template-id.  The active template environment still identifies this
+  // declaration as part of that replay, so it must be captured/skipped just
+  // like the original dependent spelling instead of being misread as an
+  // out-of-line function definition.
+  return tm && p->tmpl_env && p->tmpl_env->n;
 }
 
 // The class named immediately before a constructor's `T>::` while its
@@ -11437,6 +12522,7 @@ static CprimeType* cprime_nested_type_chain(CprimeP* p, CprimeType* ty) {
 
 static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
   p->auto_decltype_pending = 0;
+  p->declspec_constexpr_only = 0;
   CprimeType* ty = 0;
   int nlong = 0;
   int nshort = 0;
@@ -11446,6 +12532,25 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
     if (p->failed) return ty;
     cprime_skip_attr_seq(p);
     const CprimeTok* t = tk(p);
+    if (t->kind == CPRIME_TK_IDENT && t->len == 13
+        && cprime_eq_n(t->text, "__forceinline", 13)) {
+      sp->is_inline = 1;
+      tk_next(p);
+      continue;
+    }
+    if (t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_SCOPE
+        && !(ty || sp->has_type || seen_int || nshort || nlong
+             || sp->is_unsigned || sp->is_signed)) {
+      tk_next(p);
+      CprimeScope* save_global = p->scope;
+      p->scope = &p->file_scope;
+      ty = cprime_type_name(p);
+      p->scope = save_global;
+      if (p->failed) return ty;
+      if (!ty) { cprime_perr(p, "unknown type name"); return ty; }
+      sp->has_type = 1;
+      continue;
+    }
     if (t->kind == CPRIME_TK_IDENT) {
       // Once a type has been read, an identifier followed by `::` belongs to
       // the declarator, even if it is also a type or class name.  Test this
@@ -11574,6 +12679,7 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
         }
       }
       CprimeSym* y = cprime_find(p, t);
+      y = cprime_qualified_head_for(p, t, y);
       // The parameter list of an out-of-line member definition is in the
       // owning class's scope.  Its nested types need not also have a namespace
       // alias (`void C::f(clList<Fragment> *)` where Fragment is C::Fragment).
@@ -11665,7 +12771,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
       // `Box(const Box&)` and `Box(Box&&)` declare real copy and move
       // constructors.  A `Box<...>` template-id keeps the normal path.
       CprimeType* cur = p->cls ? p->cls : (p->class_sym ? p->class_sym->type : 0);
-      if (y && y->kind == CPRIME_SYM_TEMPLATE && cur && cur->name && y->name
+      if (!ty && !sp->has_type
+          && y && y->kind == CPRIME_SYM_TEMPLATE && cur && cur->name && y->name
           && str_eq(y->name, cur->name)
           && !(tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LT)) {
         tk_next(p);
@@ -11679,7 +12786,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
       // defined - and it is *not* in the enclosing scope, which is why the
       // lookup above comes back empty and the reader stopped with
       // `expected ')' in a parameter list` (probe `build/sp3.cpp`).
-      if (cur && cur->kind == CPRIME_TY_RECORD && cur->name && t->len
+      if (!ty && !sp->has_type
+          && cur && cur->kind == CPRIME_TY_RECORD && cur->name && t->len
           && t->len == (u32)cprime_len(cur->name)
           && cprime_eq_n(cur->name, t->text, t->len)
           && !(tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LT)
@@ -11699,7 +12807,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
       // parameter list is read while the template is still being captured, so
       // there is no instance type yet; the bare name stands for the instance
       // being defined, and the replay re-parses it with the real binding.
-      if (y && y->kind == CPRIME_SYM_TEMPLATE && y->tmpl && y->tmpl->is_class
+      if (!ty && !sp->has_type
+          && y && y->kind == CPRIME_SYM_TEMPLATE && y->tmpl && y->tmpl->is_class
           && p->oolm_self && y->name && str_eq(y->name, p->oolm_self)
           && !(tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LT)) {
         tk_next(p);
@@ -11775,18 +12884,41 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
           while (eat_punct(p, CPRIME_PP_SCOPE)) {
             if (tk_kw(p, CPRIME_KW_TEMPLATE)) tk_next(p);
             if (!tk_ident_any(p)) { cprime_perr(p, "expected a name after '::'"); return ty; }
-            cstr nm = tk_dup(p, tk(p));
-            tk_next(p);
-            if (cur2->kind == CPRIME_TY_TYPEREF) {
+            const CprimeTok* member = tk(p);
+            cstr nm = tk_dup(p, member);
+            int dependent = cur2->kind == CPRIME_TY_TYPEREF
+                            || cprime_ty_dependent(p, cur2);
+            if (dependent) {
+              tk_next(p);
+              if (tk_punct(p, CPRIME_PP_LT)) {
+                u32 after = cprime_scan_tmpl_gt(p, p->at);
+                if (!after) { ok = 0; break; }
+                p->at = after;
+              }
               CprimeType* dep = cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
               dep->name = nm;
               cur2 = dep;
             } else {
-              CprimeType* c2 = cprime_strip_cv(cur2);
-              if (c2->kind != CPRIME_TY_RECORD || !(c2->flags & CPRIME_TF_COMPLETE)) { ok = 0; break; }
-              CprimeMember* m = cprime_type_member(p, c2, nm);
-              if (!m || !m->type) { ok = 0; break; }
-              cur2 = m->type;
+              CprimeType* c2 = cprime_strip_cv(cprime_strip_ref(cur2));
+              if (c2->kind != CPRIME_TY_RECORD) { ok = 0; break; }
+              CprimeSym* m = cprime_instance_member(p, c2, member);
+              if (p->failed) return ty;
+              if (m && m->kind == CPRIME_SYM_TYPEDEF && m->type) {
+                tk_next(p);
+                cur2 = m->type;
+              } else if (m && m->kind == CPRIME_SYM_TEMPLATE && m->tmpl
+                         && (m->tmpl->is_class || m->tmpl->is_alias)
+                         && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+                         && tk_at(p, 1)->id == CPRIME_PP_LT) {
+                tk_next(p);
+                cur2 = m->tmpl->is_alias
+                     ? cprime_alias_template_type(p, m)
+                     : cprime_class_template_args(p, m);
+                if (p->failed) return ty;
+              } else {
+                ok = 0;
+                break;
+              }
             }
           }
           if (ok) { ty = cur2; sp->has_type = 1; continue; }
@@ -11806,6 +12938,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
           CprimeType* inst = cprime_alias_template_type(p, y);
           if (p->failed) return ty;
           ty = inst;
+          ty = cprime_nested_type_chain(p, ty);
+          if (p->failed) return ty;
           sp->has_type = 1;
           continue;
         }
@@ -11828,7 +12962,7 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
           // reported `expected '{' in a class template`).
           if ((ty || sp->has_type || seen_int || nshort || nlong
                || sp->is_signed || sp->is_unsigned)
-              && cprime_ool_data_shape(p, p->at + 1)) {
+              && cprime_ool_data_shape(p, y->tmpl, p->at + 1)) {
             u32 save0 = p->at;
             u32 after = cprime_scan_tmpl_gt(p, p->at + 1);
             p->at = after;
@@ -11950,10 +13084,45 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
         // test_typedef_alignment_query.cpp).  Reading the second name as another
         // type left the declarator abstract, so no typedef symbol was created
         // and the attribute had nothing to attach to.
-        if (sp->has_type || ty) break;
+        if (sp->has_type || ty || seen_int || nshort || nlong
+            || sp->is_signed || sp->is_unsigned) break;
         tk_next(p);
         if (y->kind == CPRIME_SYM_NAMESPACE) { cprime_perr(p, "a namespace name is not a type"); return ty; }
         ty = y->type;
+        sp->has_type = 1;
+        continue;
+      }
+      // A typedef or template parameter can stand for a dependent type whose
+      // member chain cannot be looked up until replay (`NodeAllocator::value_type`
+      // where NodeAllocator names `Alloc::rebind<Node>::other`).  Keep the
+      // remaining qualified type as a dependent placeholder and consume any
+      // template-id arguments in the chain.
+      if (y && y->type && cprime_ty_dependent(p, y->type)
+          && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+          && tk_at(p, 1)->id == CPRIME_PP_SCOPE) {
+        tk_next(p);                        // the dependent head
+        CprimeType* dep = y->type;
+        while (eat_punct(p, CPRIME_PP_SCOPE)) {
+          if (tk_kw(p, CPRIME_KW_TEMPLATE)) tk_next(p);
+          if (!tk_ident_any(p)) {
+            cprime_perr(p, "expected a name after '::'");
+            return ty;
+          }
+          cstr nm = tk_dup(p, tk(p));
+          tk_next(p);
+          if (tk_punct(p, CPRIME_PP_LT)) {
+            u32 after = cprime_scan_tmpl_gt(p, p->at);
+            if (!after) {
+              cprime_perr(p, "expected '>' in a template argument list");
+              return ty;
+            }
+            p->at = after;
+          }
+          CprimeType* next = cprime_ty_new(p->c, CPRIME_TY_TYPEREF, 8, 8);
+          next->name = nm;
+          dep = next;
+        }
+        ty = dep;
         sp->has_type = 1;
         continue;
       }
@@ -12053,7 +13222,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
           && y && y->is_member && y->type && y->type->kind != CPRIME_TY_FUNC
           && y->is_static && !y->is_type_member
           && (ty || sp->has_type || seen_int || nlong || nshort)
-          && !tk_punct(p, CPRIME_PP_LPAREN)) {
+          && (!tk_punct(p, CPRIME_PP_LPAREN)
+              || cprime_paren_cannot_be_params(p))) {
         p->oolm_cls = owner;
         p->oolm_member = y;
         p->oolm_name = y->name;
@@ -12106,6 +13276,8 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
         CprimeType* inst = cprime_alias_template_type(p, y);
         if (p->failed) return ty;
         ty = inst;
+        ty = cprime_nested_type_chain(p, ty);
+        if (p->failed) return ty;
         sp->has_type = 1;
         continue;
       }
@@ -12125,7 +13297,12 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
     }
     if (t->kind != CPRIME_TK_KEYWORD) break;
     u32 k = t->id;
-    if (k == CPRIME_KW_CONST) { sp->is_const = 1; tk_next(p); continue; }
+    if (k == CPRIME_KW_CONST) {
+      sp->is_const = 1;
+      sp->is_const_explicit = 1;
+      tk_next(p);
+      continue;
+    }
     // `volatile` is part of the type, not decoration: two overloads that differ
     // only by it are two functions, and a template argument that differs only
     // by it is a different instance, so dropping the token here made
@@ -12506,6 +13683,7 @@ static CprimeType* cprime_declspec(CprimeP* p, CprimeSpec* sp) {
   // `const`/`volatile` written on the type qualify it: `const char*` is a
   // pointer to a *different* type from `char*`, which is what a template
   // argument or an overload has to see.
+  p->declspec_constexpr_only = sp->is_constexpr && !sp->is_const_explicit;
   if (ty && (sp->is_const || sp->is_volatile)) {
     ty = cprime_ty_qual(p->c, ty, sp->is_const, sp->is_volatile);
   }
@@ -12585,7 +13763,7 @@ static int cprime_var_template_value(CprimeP* p, CprimeSym* y, i64* out) {
   if (!tk_punct(p, CPRIME_PP_LT)) return 0;
   CprimeTmpl* tm = y->tmpl;
   tk_next(p);                                   // '<'
-  CprimeType* args[8];
+  CprimeType* args[CPRIME_TPL_MAX];
   u32 na = 0;
   if (!tk_punct(p, CPRIME_PP_GT) && !tk_punct(p, CPRIME_PP_SHR)) {
     for (;;) {
@@ -12599,22 +13777,22 @@ static int cprime_var_template_value(CprimeP* p, CprimeSym* y, i64* out) {
         at = cprime_template_type_arg(p);
         if (p->failed) return 1;
       }
-      if (na < 8) args[na] = at;
+      if (na < CPRIME_TPL_MAX) args[na] = at;
       na++;
       if (eat_punct(p, CPRIME_PP_COMMA)) continue;
       break;
     }
   }
   if (!eat_gt(p)) { cprime_perr(p, "expected '>' in a variable template use"); return 1; }
-  if (na > 8) { cprime_perr(p, "too many template arguments"); return 1; }
+  if (na > CPRIME_TPL_MAX) { cprime_perr(p, "too many template arguments"); return 1; }
   // The arguments the use wrote, then the defaults for the ones it omitted -
   // each default replayed with the parameters before it bound, so a default
   // that names an earlier parameter (`class Traits = char_traits<CharT>`) is
   // the argument's own type and not the placeholder it was written with.
-  CprimeType* bound[8];
-  u32 nb = na < 8 ? na : 8;
+  CprimeType* bound[CPRIME_TPL_MAX];
+  u32 nb = na < CPRIME_TPL_MAX ? na : CPRIME_TPL_MAX;
   for (u32 i = 0; i < nb; i++) bound[i] = args[i];
-  for (u32 i = nb; i < tm->nparams && i < 8; i++) {
+  for (u32 i = nb; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
     bound[i] = cprime_tmpl_default_arg(p, tm, bound, i);
     nb = i + 1;
   }
@@ -12627,8 +13805,8 @@ static int cprime_var_template_value(CprimeP* p, CprimeSym* y, i64* out) {
   for (CprimePartialSpec* ps = p->partials; ps; ps = ps->next) {
     if (!ps->tm || ps->tm == tm) continue;
     if (!ps->prim || ps->prim->tmpl != tm || ps->n != na) continue;
-    CprimeType* pb[8];
-    for (u32 i = 0; i < 8; i++) pb[i] = 0;
+    CprimeType* pb[CPRIME_TPL_MAX];
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) pb[i] = 0;
     int ok = 1;
     int saved_ref = p->ref_exact;
     p->ref_exact = 1;
@@ -12642,13 +13820,13 @@ static int cprime_var_template_value(CprimeP* p, CprimeSym* y, i64* out) {
     penv.tm = ps->tm;
     penv.n = 0;
     if (ps->tm->has_outer) {
-      for (u32 i = 0; i < ps->tm->outer.n && penv.n < 8; i++) {
+      for (u32 i = 0; i < ps->tm->outer.n && penv.n < CPRIME_TPL_MAX; i++) {
         penv.names[penv.n] = ps->tm->outer.names[i];
         penv.types[penv.n] = ps->tm->outer.types[i];
         penv.n++;
       }
     }
-    for (u32 i = 0; i < ps->tm->nparams && penv.n < 8; i++) {
+    for (u32 i = 0; i < ps->tm->nparams && penv.n < CPRIME_TPL_MAX; i++) {
       penv.names[penv.n] = ps->tm->pnames[i];
       penv.types[penv.n] = pb[i];
       penv.n++;
@@ -12718,13 +13896,13 @@ static int cprime_var_template_value(CprimeP* p, CprimeSym* y, i64* out) {
   env.tm = tm;
   env.n = 0;
   if (tm->has_outer) {
-    for (u32 i = 0; i < tm->outer.n && env.n < 8; i++) {
+    for (u32 i = 0; i < tm->outer.n && env.n < CPRIME_TPL_MAX; i++) {
       env.names[env.n] = tm->outer.names[i];
       env.types[env.n] = tm->outer.types[i];
       env.n++;
     }
   }
-  for (u32 i = 0; i < tm->nparams && env.n < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && env.n < CPRIME_TPL_MAX; i++) {
     env.names[env.n] = tm->pnames[i];
     env.types[env.n] = (i < nb) ? bound[i] : 0;
     env.n++;
@@ -12810,6 +13988,9 @@ static double cprime_ce_number_to_double(i64 v, CprimeType* t) {
 static i64 cprime_ce_convert_scalar(i64 v, CprimeType* from, CprimeType* to) {
   if (!to) return v;
   to = cprime_strip_cv(to);
+  if (to->kind == CPRIME_TY_PTR && from
+      && cprime_strip_cv(cprime_strip_ref(from))->kind == CPRIME_TY_ARRAY)
+    return v;
   if (to->kind == CPRIME_TY_BOOL) return v ? 1 : 0;
   if (cprime_ty_is_float(to)) {
     double d = cprime_ce_number_to_double(v, from);
@@ -13853,10 +15034,17 @@ static int cprime_builtin_query(CprimeP* p, i64* out) {
             && bb->kind == CPRIME_TY_RECORD) {
           CprimeClassInstance* ai = cprime_cinst_by_type(p, aa);
           CprimeClassInstance* bi = cprime_cinst_by_type(p, bb);
-          if (ai && bi && ai->tm == bi->tm && ai->nargs == bi->nargs) {
+          if (ai && bi && ai->tm == bi->tm) {
+            CprimeTmpl* tm = ai->tm;
+            u32 count = ai->nargs > bi->nargs ? ai->nargs : bi->nargs;
+            if (tm && tm->nparams > count) count = tm->nparams;
             r = 1;
-            for (u32 i = 0; i < ai->nargs; i++) {
-              if (!cprime_types_same(ai->args[i], bi->args[i])) { r = 0; break; }
+            for (u32 i = 0; i < count && i < 8; i++) {
+              CprimeType* ar = i < ai->nargs ? ai->args[i]
+                              : (tm && tm->has_default[i] ? tm->def[i] : 0);
+              CprimeType* br = i < bi->nargs ? bi->args[i]
+                              : (tm && tm->has_default[i] ? tm->def[i] : 0);
+              if (!cprime_types_same(ar, br)) { r = 0; break; }
             }
           }
           // A produced record's serial suffix is bookkeeping, not type
@@ -13908,6 +15096,63 @@ static i64 cprime_const_sizeof_alignof(CprimeP* p, int want_align) {
   // because a guessed size is a wrong constant.
   if (tk_punct(p, CPRIME_PP_LPAREN)) {
     u32 save = p->at;
+    int save_failed = p->failed;
+    cstr save_msg = p->err_msg;
+    u32 save_line = p->err_line, save_col = p->err_col;
+    cstr save_file = p->err_file;
+    // A temporary followed by member/subscript suffixes is still unevaluated
+    // in `sizeof`/`alignof`; walk its type without creating the object.
+    {
+      p->at = save + 1;
+      if (cprime_is_type_tok(p, 0)) {
+        CprimeType* ot = cprime_type_name(p);
+        if (!p->failed && ot
+            && (tk_punct(p, CPRIME_PP_LBRACE) || tk_punct(p, CPRIME_PP_LPAREN))) {
+          int open = tk_punct(p, CPRIME_PP_LBRACE) ? CPRIME_PP_LBRACE : CPRIME_PP_LPAREN;
+          int close = tk_punct(p, CPRIME_PP_LBRACE) ? CPRIME_PP_RBRACE : CPRIME_PP_RPAREN;
+          int depth = 0;
+          while (!tk_end(p)) {
+            if (tk_punct(p, open)) depth++;
+            else if (tk_punct(p, close) && --depth == 0) { tk_next(p); break; }
+            tk_next(p);
+          }
+          while (!tk_end(p)) {
+            if (tk_punct(p, CPRIME_PP_DOT) && tk_at(p, 1)->kind == CPRIME_TK_IDENT) {
+              tk_next(p);
+              CprimeMember* m = cprime_type_member(p, cprime_strip_cv(ot), tk_dup(p, tk(p)));
+              if (!m || !m->type) break;
+              ot = m->type;
+              tk_next(p);
+              continue;
+            }
+            if (tk_punct(p, CPRIME_PP_LBRACKET)) {
+              int bd = 0;
+              while (!tk_end(p)) {
+                if (tk_punct(p, CPRIME_PP_LBRACKET)) bd++;
+                else if (tk_punct(p, CPRIME_PP_RBRACKET) && --bd == 0) { tk_next(p); break; }
+                tk_next(p);
+              }
+              CprimeType* e = cprime_strip_cv(ot);
+              if (e && (e->kind == CPRIME_TY_ARRAY || e->kind == CPRIME_TY_PTR))
+                ot = e->base;
+              continue;
+            }
+            break;
+          }
+          if (tk_punct(p, CPRIME_PP_RPAREN)
+              && cprime_sizeof_measure(ot, want_align)) {
+            tk_next(p);
+            return (i64)cprime_sizeof_measure(ot, want_align);
+          }
+        }
+      }
+      p->at = save;
+      p->failed = save_failed;
+      p->err_msg = save_msg;
+      p->err_line = save_line;
+      p->err_col = save_col;
+      p->err_file = save_file;
+    }
     tk_next(p);
     CprimeType* ot = 0;
     if (cprime_ce_sizeof_type(p, &ot) && ot && tk_punct(p, CPRIME_PP_RPAREN)) {
@@ -13915,6 +15160,11 @@ static i64 cprime_const_sizeof_alignof(CprimeP* p, int want_align) {
       return (i64)cprime_sizeof_measure(ot, want_align);
     }
     p->at = save;
+    p->failed = save_failed;
+    p->err_msg = save_msg;
+    p->err_line = save_line;
+    p->err_col = save_col;
+    p->err_file = save_file;
     // The general form: the operand is **unevaluated**, so its *type* is the
     // answer whatever the expression does - a call the evaluator would run,
     // an allocation it would not, a declared-only template function.  Probe
@@ -14019,8 +15269,8 @@ static i64 cprime_const_primary(CprimeP* p) {
         for (u32 i = 0; i < plen; i++)
           pa[i] = cprime_ty_ntval_arg(p, &p->c->t_char, (u8)t->text[i]);
         CprimeTmpl* tm = pack_template->tmpl;
-        CprimeType* binds[8];
-        for (u32 i = 0; i < 8; i++) binds[i] = 0;
+        CprimeType* binds[CPRIME_TPL_MAX];
+        for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = 0;
         if (!cprime_bind_func(p, tm, pa, plen, 0, 0, 0, binds)) {
           if (!p->failed) cprime_perr(p, "literal template arguments do not match");
           return 0;
@@ -14028,7 +15278,7 @@ static i64 cprime_const_primary(CprimeP* p) {
         CprimeTmplEnv tenv;
         tenv.tm = tm;
         tenv.n = 0;
-        for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
           tenv.names[tenv.n] = tm->pnames[i];
           tenv.types[tenv.n] = binds[i];
           tenv.n++;
@@ -14238,7 +15488,10 @@ static i64 cprime_const_primary(CprimeP* p) {
       CprimeType* ct = cprime_type_name(p);
       if (p->failed) return 0;
       expect_punct(p, CPRIME_PP_RPAREN, "expected ')' in a cast");
-      return cprime_const_cast(cprime_const_unary(p), ct);
+      i64 cv = cprime_const_unary(p);
+      cv = cprime_ce_convert_scalar(cv, p->ce_last_ty, ct);
+      p->ce_last_ty = cprime_ce_is_float_type(ct) ? cprime_strip_cv(ct) : 0;
+      return cv;
     }
     tk_next(p);
     i64 v = cprime_const_comma_expr(p);
@@ -14259,9 +15512,25 @@ if (t->kind == CPRIME_TK_IDENT) {
       CprimeType* tt = cprime_type_name(p);
       if (p->failed) return 0;
       CprimeType* st = tt ? cprime_strip_cv(tt) : 0;
-      if (!st || (st->kind != CPRIME_TY_RECORD && st->kind != CPRIME_TY_ARRAY)) {
-        cprime_perr(p, "only an aggregate temporary is constant here");
+      if (!st) {
+        cprime_perr(p, "a constant temporary needs a type");
         return 0;
+      }
+      if (st->kind != CPRIME_TY_RECORD && st->kind != CPRIME_TY_ARRAY) {
+        i64 sv = 0;
+        if (tk_punct(p, CPRIME_PP_LBRACE)) {
+          tk_next(p);
+          if (!tk_punct(p, CPRIME_PP_RBRACE))
+            sv = cprime_const_comma_expr(p);
+          expect_punct(p, CPRIME_PP_RBRACE, "expected '}' after a temporary");
+        } else {
+          tk_next(p);
+          tk_next(p);
+        }
+        if (p->failed) return 0;
+        sv = cprime_ce_convert_scalar(sv, p->ce_last_ty, st);
+        p->ce_last_ty = cprime_ce_is_float_type(st) ? st : 0;
+        return sv;
       }
       i64 a = cprime_ce_alloc(p, tt, 1);
       if (p->failed) return 0;
@@ -14296,7 +15565,8 @@ if (t->kind == CPRIME_TK_IDENT) {
             p->ce_last_ty = bt->base;
             return loaded;
           }
-          p->ce_last_ty = cprime_ce_is_float_type(bt) ? bt : 0;
+          p->ce_last_ty = (bt->kind == CPRIME_TY_PTR || cprime_ce_is_float_type(bt))
+                          ? bt : 0;
           return loaded;
         }
       }
@@ -14311,6 +15581,21 @@ if (t->kind == CPRIME_TK_IDENT) {
           if (bt && bt->kind == CPRIME_TY_NTVAL) {
             tk_next(p);
             return cprime_ce_ntval_value(p, bt);
+          }
+          bt = bt ? cprime_strip_cv(bt) : 0;
+          if (bt && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+              && tk_at(p, 1)->id == CPRIME_PP_LPAREN
+              && bt->kind != CPRIME_TY_RECORD && bt->kind != CPRIME_TY_ARRAY
+              && bt->kind != CPRIME_TY_TYPEREF && !cprime_ty_dependent(p, bt)) {
+            tk_next(p);                 // bound type parameter
+            tk_next(p);                 // '('
+            i64 cv = 0;
+            if (!tk_punct(p, CPRIME_PP_RPAREN)) cv = cprime_const_comma_expr(p);
+            expect_punct(p, CPRIME_PP_RPAREN, "expected ')' in a functional cast");
+            if (p->failed) return 0;
+            cv = cprime_ce_convert_scalar(cv, p->ce_last_ty, bt);
+            p->ce_last_ty = cprime_ce_is_float_type(bt) ? bt : 0;
+            return cv;
           }
         }
       }
@@ -14361,7 +15646,8 @@ if (t->kind == CPRIME_TK_IDENT) {
         CprimeSym* m = cprime_instance_member(p, inst, tk(p));
         tk_next(p);
         if (m && (m->kind == CPRIME_SYM_ENUMCONST || m->has_cval)) {
-          p->ce_last_ty = 0;
+          p->ce_last_ty = m->type && cprime_ce_is_float_type(cprime_strip_cv(m->type))
+                          ? cprime_strip_cv(m->type) : 0;
           return m->enum_val;
         }
       }
@@ -14372,7 +15658,12 @@ if (t->kind == CPRIME_TK_IDENT) {
       tk_next(p);
       return y->enum_val;
     }
-    if (y && y->has_cval) { tk_next(p); return y->enum_val; }   // `k::value`
+    if (y && y->has_cval) {                              // `k::value`
+      tk_next(p);
+      p->ce_last_ty = y->type && cprime_ce_is_float_type(cprime_strip_cv(y->type))
+                      ? cprime_strip_cv(y->type) : 0;
+      return y->enum_val;
+    }
     // `__null`: the pointer-sized null constant a GNU-compatible C header
     // writes, which the *expression* path already recognises (`NULL` in some
     // spellings, `static_assert(__null == 0)` and `int* p = __null;` alike).
@@ -14439,7 +15730,7 @@ if (t->kind == CPRIME_TK_IDENT) {
         }
         if (p->failed) return 0;
         tk_next(p);                      // the name
-        p->ce_last_ty = got;
+        p->ce_last_ty = (ot && ot->kind == CPRIME_TY_PTR) ? ot : got;
         return a2;
       }
       // A constant that is a *value* rather than an object - a `constexpr` member
@@ -14505,7 +15796,16 @@ if (t->kind == CPRIME_TK_IDENT) {
         CprimeSym* m = cprime_instance_member(p, inst, tk(p));
         if (m && (m->kind == CPRIME_SYM_ENUMCONST || m->has_cval)) {
           tk_next(p);
+          p->ce_last_ty = m->type && cprime_ce_is_float_type(cprime_strip_cv(m->type))
+                          ? cprime_strip_cv(m->type) : 0;
           return m->enum_val;
+        }
+        if (m && m->type && m->type->kind == CPRIME_TY_FUNC
+            && m->is_constexpr_fn && m->fbody_start
+            && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+            && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+          tk_next(p);                    // the member name
+          return cprime_ce_body_call(p, m->param_names, m->type, m->fbody_start);
         }
         cprime_perr(p, "expected a constant member");
         return 0;
@@ -14542,7 +15842,16 @@ if (t->kind == CPRIME_TK_IDENT) {
           CprimeSym* im = cprime_instance_member(p, inst, tk(p));
           if (im && (im->kind == CPRIME_SYM_ENUMCONST || im->has_cval)) {
             tk_next(p);
+            p->ce_last_ty = im->type && cprime_ce_is_float_type(cprime_strip_cv(im->type))
+                            ? cprime_strip_cv(im->type) : 0;
             return im->enum_val;
+          }
+          if (im && im->type && im->type->kind == CPRIME_TY_FUNC
+              && im->is_constexpr_fn && im->fbody_start
+              && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+              && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+            tk_next(p);                  // the member name
+            return cprime_ce_body_call(p, im->param_names, im->type, im->fbody_start);
           }
           cprime_perr(p, "expected a constant member");
           return 0;
@@ -14559,7 +15868,16 @@ if (t->kind == CPRIME_TK_IDENT) {
       }
       if (m && (m->kind == CPRIME_SYM_ENUMCONST || m->has_cval)) {
         tk_next(p);
+        p->ce_last_ty = m->type && cprime_ce_is_float_type(cprime_strip_cv(m->type))
+                        ? cprime_strip_cv(m->type) : 0;
         return m->enum_val;
+      }
+      if (m && m->type && m->type->kind == CPRIME_TY_FUNC
+          && m->is_constexpr_fn && m->fbody_start
+          && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+          && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+        tk_next(p);                      // the member name
+        return cprime_ce_body_call(p, m->param_names, m->type, m->fbody_start);
       }
       cprime_perr(p, "expected a constant member");
       return 0;
@@ -14580,10 +15898,10 @@ if (t->kind == CPRIME_TK_IDENT) {
       const CprimeTok* after = gt_after ? tk_at(p, gt_after - p->at) : 0;
       if (after && after->kind == CPRIME_TK_PUNCT && after->id == CPRIME_PP_LPAREN) {
         CprimeTmpl* tm = y->tmpl;
-        CprimeType* exa[8];
-        for (u32 i = 0; i < 8; i++) exa[i] = 0;
+        CprimeType* exa[CPRIME_TPL_MAX];
+        for (u32 i = 0; i < CPRIME_TPL_MAX; i++) exa[i] = 0;
         tk_next(p);                      // the callee's name; the list starts here
-        u32 nexpl = cprime_explicit_tmpl_args(p, y, exa, 8);
+        u32 nexpl = cprime_explicit_tmpl_args(p, y, exa, CPRIME_TPL_MAX);
         if (p->failed) return 0;
         // Every template parameter has to be written: a value the evaluator
         // holds carries no type of its own, so a parameter left to deduction
@@ -14592,7 +15910,7 @@ if (t->kind == CPRIME_TK_IDENT) {
           cprime_perr(p, "a constant call to a template must name every template parameter");
           return 0;
         }
-        CprimeType* binds[8];
+        CprimeType* binds[CPRIME_TPL_MAX];
         if (!cprime_bind_func(p, tm, exa, nexpl, 0, 0, 0, binds)) {
           if (!p->failed) cprime_perr(p, "this template's arguments do not match its parameters");
           return 0;
@@ -14600,7 +15918,7 @@ if (t->kind == CPRIME_TK_IDENT) {
         CprimeTmplEnv tenv;
         tenv.tm = tm;
         tenv.n = 0;
-        for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+        for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
           if (!binds[i]) {
             cprime_perr(p, "a constant call to a template must name every template parameter");
             return 0;
@@ -14937,8 +16255,8 @@ static int cprime_ce_lvalue_bits(CprimeP* p, i64* addr_out, CprimeType** ty_out,
         int sf = p->failed;
         cstr sm = p->err_msg;
         p->at += 3;                      // the owner, the `::` and the name
-        CprimeType* expl[8];
-        u32 nexpl = cprime_explicit_tmpl_args(p, m, expl, 8);
+        CprimeType* expl[CPRIME_TPL_MAX];
+        u32 nexpl = cprime_explicit_tmpl_args(p, m, expl, CPRIME_TPL_MAX);
         CprimeSym* inst = p->failed ? 0
                                 : cprime_instantiate_ex(p, m, nexpl ? expl : 0, nexpl, 0, 0, 0);
         if (inst && !p->failed
@@ -15380,8 +16698,203 @@ static int cprime_sizeof_pack_count(CprimeP* p, u32* out) {
   return 1;
 }
 
+// Fold a value-pack expression while evaluating a constant expression.  The
+// run-time expander builds an ordinary token stream and parses it through the
+// normal expression emitter; here the same expansion is parsed by the constant
+// evaluator instead.  `sum<1, ..., 30>()` reaches this through a constexpr body.
+static int cprime_const_try_fold(CprimeP* p, i64* out) {
+  if (!tk_punct(p, CPRIME_PP_LPAREN)) return 0;
+  u32 from = p->at + 1, nt = p->pp->out.n, end = 0;
+  int depth = 0;
+  for (u32 z = from; z < nt; z++) {
+    const CprimeTok* t = &p->pp->out.v[z];
+    if (t->kind == CPRIME_TK_END) return 0;
+    if (t->kind != CPRIME_TK_PUNCT) continue;
+    if (t->id == CPRIME_PP_LPAREN || t->id == CPRIME_PP_LBRACKET
+        || t->id == CPRIME_PP_LBRACE || t->id == CPRIME_PP_LT) depth++;
+    else if (t->id == CPRIME_PP_GT) { if (depth) depth--; }
+    else if (t->id == CPRIME_PP_SHR) depth = depth >= 2 ? depth - 2 : 0;
+    else if (t->id == CPRIME_PP_RPAREN || t->id == CPRIME_PP_RBRACKET
+             || t->id == CPRIME_PP_RBRACE) {
+      if (!depth) { if (t->id != CPRIME_PP_RPAREN) return 0; end = z; break; }
+      depth--;
+    }
+  }
+  if (!end || end <= from) return 0;
+  const CprimeTok* first = &p->pp->out.v[from];
+  const CprimeTok* last = &p->pp->out.v[end - 1];
+  const CprimeTok* near_first = from + 1 < end ? &p->pp->out.v[from + 1] : 0;
+  const CprimeTok* near_last = end - 1 > from ? &p->pp->out.v[end - 2] : 0;
+  int right = 0;
+  u32 op = 0, pfrom = 0, pend = 0;
+  if (last->kind == CPRIME_TK_PUNCT && last->id == CPRIME_PP_ELLIPSIS
+      && near_last && near_last->kind == CPRIME_TK_PUNCT
+      && op_prec(near_last->id) > 0 && end - 2 > from) {
+    right = 1; op = near_last->id; pfrom = from; pend = end - 2;
+  } else if (first->kind == CPRIME_TK_PUNCT && first->id == CPRIME_PP_ELLIPSIS
+             && near_first && near_first->kind == CPRIME_TK_PUNCT
+             && op_prec(near_first->id) > 0 && end > from + 2) {
+    op = near_first->id; pfrom = from + 2; pend = end;
+  } else return 0;
+  cstr pname = 0;
+  CprimeType* ptype = 0;
+  for (u32 z = pfrom; z < pend && !pname; z++) {
+    const CprimeTok* t = &p->pp->out.v[z];
+    if (t->kind != CPRIME_TK_IDENT) continue;
+    CprimeType* et = cprime_tmpl_env_type(p, t);
+    if (et && et->is_tpack && et->npelt) { pname = tk_dup(p, t); ptype = et; }
+  }
+  if (!pname || !ptype || ptype->npelt > CPRIME_TPL_MAX) return 0;
+  u32 n = ptype->npelt;
+  // The overwhelmingly common fold over a value pack is `(Is + ...)` or
+  // `(f(Is) + ... )` with one pack element.  Fold the direct form iteratively:
+  // besides avoiding an unnecessary token copy, this keeps long packs from
+  // turning into a deeply nested right-associative expression.
+  if (pend - pfrom == 1) {
+    i64 acc = 0;
+    for (u32 ri = 0; ri < n; ri++) {
+      CprimeType* et = right ? ptype->pelts[n - 1 - ri] : ptype->pelts[ri];
+      if (!et || et->kind != CPRIME_TY_NTVAL) return 0;
+      i64 x = et->ntv;
+      if (ri == 0) { acc = x; continue; }
+      i64 a = right ? x : acc, b = right ? acc : x;
+      switch (op) {
+        case CPRIME_PP_PLUS: acc = a + b; break;
+        case CPRIME_PP_MINUS: acc = a - b; break;
+        case CPRIME_PP_STAR: acc = a * b; break;
+        case CPRIME_PP_SLASH: if (!b) return 0; acc = a / b; break;
+        case CPRIME_PP_PERCENT: if (!b) return 0; acc = a % b; break;
+        case CPRIME_PP_AMP: acc = a & b; break;
+        case CPRIME_PP_PIPE: acc = a | b; break;
+        case CPRIME_PP_CARET: acc = a ^ b; break;
+        case CPRIME_PP_SHL: acc = (i64)((u64)a << (b & 63)); break;
+        case CPRIME_PP_SHR: acc = a >> (b & 63); break;
+        case CPRIME_PP_EQEQ: acc = a == b; break;
+        case CPRIME_PP_NE: acc = a != b; break;
+        case CPRIME_PP_LT: acc = a < b; break;
+        case CPRIME_PP_GT: acc = a > b; break;
+        case CPRIME_PP_LE: acc = a <= b; break;
+        case CPRIME_PP_GE: acc = a >= b; break;
+        case CPRIME_PP_ANDAND: acc = a && b; break;
+        case CPRIME_PP_OROR: acc = a || b; break;
+        default: return 0;
+      }
+    }
+    *out = acc;
+    p->ce_last_ty = &p->c->t_int;
+    p->at = end + 1;
+    return 1;
+  }
+  for (u32 e = 0; e < n; e++) {
+    CprimeType* et = ptype->pelts[e];
+    if (!et || et->kind != CPRIME_TY_NTVAL) return 0;
+    char nm[96];
+    cprime_pack_elem_name(pname, e, nm, sizeof(nm));
+    if (cprime_find_name(p, nm)) continue;
+    u32 len = 0; while (nm[len]) len++;
+    char* keep = (char*)cprime_alloc(p->c->arena, len + 1, 1);
+    if (!keep) { cprime_perr(p, "out of memory"); return 1; }
+    for (u32 z = 0; z <= len; z++) keep[z] = nm[z];
+    CprimeSym* ev = cprime_sym_new(p, keep,
+                                   et->base ? et->base : &p->c->t_int,
+                                   CPRIME_SYM_GLOBAL);
+    ev->has_cval = 1;
+    ev->enum_val = et->ntv;
+    cprime_declare(p, ev);
+  }
+  char opp[4]; u32 oq = 0;
+  if (op == CPRIME_PP_PLUS) opp[oq++] = '+';
+  else if (op == CPRIME_PP_MINUS) opp[oq++] = '-';
+  else if (op == CPRIME_PP_STAR) opp[oq++] = '*';
+  else if (op == CPRIME_PP_SLASH) opp[oq++] = '/';
+  else if (op == CPRIME_PP_PERCENT) opp[oq++] = '%';
+  else if (op == CPRIME_PP_AMP) opp[oq++] = '&';
+  else if (op == CPRIME_PP_PIPE) opp[oq++] = '|';
+  else if (op == CPRIME_PP_CARET) opp[oq++] = '^';
+  else if (op == CPRIME_PP_EQEQ) { opp[oq++] = '='; opp[oq++] = '='; }
+  else if (op == CPRIME_PP_NE) { opp[oq++] = '!'; opp[oq++] = '='; }
+  else if (op == CPRIME_PP_LT) opp[oq++] = '<';
+  else if (op == CPRIME_PP_GT) opp[oq++] = '>';
+  else if (op == CPRIME_PP_LE) { opp[oq++] = '<'; opp[oq++] = '='; }
+  else if (op == CPRIME_PP_GE) { opp[oq++] = '>'; opp[oq++] = '='; }
+  else if (op == CPRIME_PP_ANDAND) { opp[oq++] = '&'; opp[oq++] = '&'; }
+  else if (op == CPRIME_PP_OROR) { opp[oq++] = '|'; opp[oq++] = '|'; }
+  else if (op == CPRIME_PP_SHL) { opp[oq++] = '<'; opp[oq++] = '<'; }
+  else if (op == CPRIME_PP_SHR) { opp[oq++] = '>'; opp[oq++] = '>'; }
+  else return 0;
+  opp[oq] = 0;
+  u32 pat = pend - pfrom;
+  u64 need64 = (u64)n * (pat + 2) + 16;
+  if (need64 > 8192) { cprime_perr(p, "a fold expression is too large"); p->at = end + 1; return 1; }
+  CprimeTok* syn = (CprimeTok*)cprime_alloc(p->c->arena,
+                                            (u64)need64 * sizeof(CprimeTok), 8);
+  if (!syn) { cprime_perr(p, "out of memory"); return 1; }
+  u32 k = 0;
+  for (u32 e = 0; e < n; e++) {
+    for (u32 z = pfrom; z < pend; z++) {
+      CprimeTok t = p->pp->out.v[z];
+      if (t.kind == CPRIME_TK_IDENT
+          && cprime_eq_n(t.text, pname, t.len) && pname[t.len] == 0) {
+        char nm[96]; cprime_pack_elem_name(pname, e, nm, sizeof(nm));
+        u32 len = 0; while (nm[len]) len++;
+        char* keep = (char*)cprime_alloc(p->c->arena, len + 1, 1);
+        if (!keep) { cprime_perr(p, "out of memory"); return 1; }
+        for (u32 w = 0; w <= len; w++) keep[w] = nm[w];
+        t.text = keep; t.len = len;
+      }
+      syn[k++] = t;
+    }
+    if (e + 1 == n) break;
+    cprime_syn_tok(&syn[k++], CPRIME_TK_PUNCT, op, opp, oq);
+    if (right) cprime_syn_tok(&syn[k++], CPRIME_TK_PUNCT, CPRIME_PP_LPAREN, "(", 1);
+  }
+  if (right) for (u32 e = 0; e + 1 < n; e++)
+    cprime_syn_tok(&syn[k++], CPRIME_TK_PUNCT, CPRIME_PP_RPAREN, ")", 1);
+  cprime_syn_tok(&syn[k++], CPRIME_TK_END, 0, "", 0);
+  PpOut saved = p->pp->out;
+  u32 real_n = p->pp->out.n;
+  CprimeTok* both = (CprimeTok*)cprime_alloc(p->c->arena,
+                                             (u64)(real_n + k) * sizeof(CprimeTok), 8);
+  if (!both) { cprime_perr(p, "out of memory"); p->at = end + 1; return 1; }
+  for (u32 z = 0; z < real_n; z++) both[z] = p->pp->out.v[z];
+  for (u32 z = 0; z < k; z++) both[real_n + z] = syn[z];
+  p->pp->out.v = both; p->pp->out.n = real_n + k; p->pp->out.cap = real_n + k;
+  p->at = real_n;
+  i64 v = cprime_const_comma_expr(p);
+  p->pp->out = saved;
+  p->at = end + 1;
+  if (!p->failed) *out = v;
+  return 1;
+}
+
 static i64 cprime_const_unary(CprimeP* p) {
   i64 v = 0;
+  if (tk_punct(p, CPRIME_PP_LPAREN)) {
+    i64 folded = 0;
+    if (cprime_const_try_fold(p, &folded)) return folded;
+    if (p->failed) return 0;
+    const CprimeTok* inner = tk_at(p, 1);
+    if (inner->kind == CPRIME_TK_NUMBER || inner->kind == CPRIME_TK_CHAR
+        || inner->kind == CPRIME_TK_STRING
+        || (inner->kind == CPRIME_TK_KEYWORD
+            && cprime_simple_type_kw(inner->id))) {
+      tk_next(p);                              // '('
+      i64 cv = 0;
+      if (cprime_is_type_tok(p, 0)) {
+        CprimeType* ct = cprime_type_name(p);
+        if (p->failed) return 0;
+        expect_punct(p, CPRIME_PP_RPAREN, "expected ')' in a constant cast");
+        if (p->failed) return 0;
+        cv = cprime_const_unary(p);
+        cv = cprime_ce_convert_scalar(cv, p->ce_last_ty, ct);
+        p->ce_last_ty = cprime_ce_is_float_type(ct) ? cprime_strip_cv(ct) : 0;
+        return cv;
+      }
+      cv = cprime_const_comma_expr(p);
+      expect_punct(p, CPRIME_PP_RPAREN, "expected ')'");
+      return cv;
+    }
+  }
   // Prefix increment/decrement on any constant lvalue, including `*pointer`
   // and a parenthesized alias, as well as an assignment expression.  These
   // all share the lvalue walk so read-modify-write reaches the object the
@@ -15397,9 +16910,12 @@ static i64 cprime_const_unary(CprimeP* p) {
     if (cprime_ce_lvalue_bits(p, &addr, &ty, 0, 0)) {
       i64 cur = 0;
       if (ty && !cprime_ce_load_ty(p, addr, ty, &cur)) return 0;
-      cur = up ? cur + 1 : cur - 1;
+      CprimeType* tb = ty ? cprime_strip_cv(cprime_strip_ref(ty)) : 0;
+      i64 step = (tb && tb->kind == CPRIME_TY_PTR && tb->base && tb->base->size)
+                 ? (i64)tb->base->size : 1;
+      cur = up ? cur + step : cur - step;
       if (ty && !cprime_ce_store_ty(p, addr, ty, cur)) return 0;
-      p->ce_last_ty = ty ? cprime_strip_cv(cprime_strip_ref(ty)) : 0;
+      p->ce_last_ty = tb && tb->kind == CPRIME_TY_PTR ? tb : 0;
       return cur;
     }
     p->at = operand_at;
@@ -15436,8 +16952,11 @@ static i64 cprime_const_unary(CprimeP* p) {
       tk_next(p);
       i64 old = 0;
       if (ty && !cprime_ce_load_ty(p, addr, ty, &old)) return 0;
-      if (ty && !cprime_ce_store_ty(p, addr, ty, up ? old + 1 : old - 1)) return 0;
-      p->ce_last_ty = ty ? cprime_strip_cv(cprime_strip_ref(ty)) : 0;
+      CprimeType* tb = ty ? cprime_strip_cv(cprime_strip_ref(ty)) : 0;
+      i64 step = (tb && tb->kind == CPRIME_TY_PTR && tb->base && tb->base->size)
+                 ? (i64)tb->base->size : 1;
+      if (ty && !cprime_ce_store_ty(p, addr, ty, up ? old + step : old - step)) return 0;
+      p->ce_last_ty = tb && tb->kind == CPRIME_TY_PTR ? tb : 0;
       return old;
     }
     p->at = save_at;
@@ -15508,7 +17027,10 @@ static i64 cprime_const_unary(CprimeP* p) {
     if (p->failed) return 0;
     expect_punct(p, CPRIME_PP_RPAREN, "expected ')' in a constant cast");
     if (p->failed) return 0;
-    return cprime_const_cast(cprime_const_unary(p), ct);
+    i64 cv = cprime_const_unary(p);
+    cv = cprime_ce_convert_scalar(cv, p->ce_last_ty, ct);
+    p->ce_last_ty = cprime_ce_is_float_type(ct) ? cprime_strip_cv(ct) : 0;
+    return cv;
   }
   if (eat_punct(p, CPRIME_PP_MINUS)) {
     v = cprime_const_unary(p);
@@ -15530,7 +17052,10 @@ static i64 cprime_const_unary(CprimeP* p) {
     i64 a = 0;
     CprimeType* lty = 0;
     if (cprime_ce_lvalue(p, &a, &lty) && !tk_punct(p, CPRIME_PP_LPAREN)) {
-      p->ce_last_ty = lty ? cprime_strip_cv(lty) : 0;
+      CprimeType* vt = lty ? cprime_strip_cv(lty) : 0;
+      p->ce_last_ty = (vt && vt->kind != CPRIME_TY_FUNC
+                       && vt->kind != CPRIME_TY_MEMBERPTR && vt->kind != CPRIME_TY_VOID)
+                      ? cprime_ty_ptr(p->c, vt) : vt;
       return a;
     }
     p->at = save_at;
@@ -15543,7 +17068,10 @@ static i64 cprime_const_unary(CprimeP* p) {
     if (p->failed) return v;
     lty = p->ce_last_ty;
     if (lty && (lty->kind == CPRIME_TY_LREF || lty->kind == CPRIME_TY_RREF)) {
-      p->ce_last_ty = cprime_strip_cv(cprime_strip_ref(lty));
+      CprimeType* vt = cprime_strip_cv(cprime_strip_ref(lty));
+      p->ce_last_ty = (vt && vt->kind != CPRIME_TY_FUNC
+                       && vt->kind != CPRIME_TY_MEMBERPTR && vt->kind != CPRIME_TY_VOID)
+                      ? cprime_ty_ptr(p->c, vt) : vt;
       return v;
     }
     cprime_perr(p, "cannot take the address of a constant rvalue");
@@ -15558,6 +17086,7 @@ static i64 cprime_const_unary(CprimeP* p) {
     i64 a = cprime_const_unary(p);
     CprimeType* dt = p->ce_last_ty;
     p->ce_last_ty = 0;
+    if (dt && dt->kind == CPRIME_TY_PTR) dt = dt->base ? cprime_strip_cv(dt->base) : 0;
     if (!dt) {
       CprimeType* at = cprime_ce_type_at(p, a);
       at = at ? cprime_strip_cv(at) : 0;
@@ -15584,6 +17113,42 @@ static i64 cprime_const_unary(CprimeP* p) {
   // the list at the cursor.  The callee's declared type came back through
   // `ce_last_ty` (the pointee the `&` named), which is what tells an indirect
   // call from a subscript or a member step.
+  if (tk_punct(p, CPRIME_PP_LPAREN) && p->ce_mp_this && p->ce_mp_type) {
+    u32 si = 0;
+    i64 off = 0;
+    CprimeSym* target = 0;
+    if (cprime_ce_sym_of(p, v, &si, &off) && off == 0 && si < p->ce_nsym)
+      target = p->ce_syms[si].sym;
+    CprimeMember* mm = 0;
+    for (CprimeMember* q = p->ce_mp_type->members; q; q = q->next) {
+      if (!q->name || !target || !target->name || !q->type
+          || q->type->kind != CPRIME_TY_FUNC) continue;
+      if (q->sym == target
+          || (str_eq(q->name, target->name)
+              && target->type && target->type->kind == CPRIME_TY_FUNC
+              && q->type->nparams == target->type->nparams)) {
+        mm = q;
+        break;
+      }
+    }
+    i64 obj_this = p->ce_mp_this;
+    CprimeType* obj_ty = p->ce_mp_type;
+    p->ce_mp_this = 0;
+    p->ce_mp_type = 0;
+    if (!mm) {
+      cprime_perr(p, "this member pointer does not name a constant member");
+      return 0;
+    }
+    if (target && target->own_cls && obj_ty) {
+      CprimeType* owner = cprime_strip_cv(target->own_cls);
+      u32 adj = 0;
+      if (owner && owner != obj_ty && cprime_base_adjust_of(obj_ty, owner, &adj))
+        obj_this += (i64)adj;
+    }
+    v = cprime_ce_member_call(p, mm, obj_this, obj_ty);
+    if (p->failed) return 0;
+    continue;
+  }
   if (tk_punct(p, CPRIME_PP_LPAREN) && p->ce_last_ty
       && cprime_strip_cv(p->ce_last_ty)->kind == CPRIME_TY_FUNC) {
     u32 si = 0;
@@ -15605,7 +17170,8 @@ static i64 cprime_const_unary(CprimeP* p) {
     // subscript after the call reads it; anything else is a plain value.  The
     // loop below continues, so `pointer(4).fields[2]` is one chain.
     CprimeType* rt = fn->type->ret ? cprime_strip_cv(fn->type->ret) : 0;
-    p->ce_last_ty = (rt && (rt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_ARRAY))
+    p->ce_last_ty = (rt && (rt->kind == CPRIME_TY_RECORD || rt->kind == CPRIME_TY_ARRAY
+                            || rt->kind == CPRIME_TY_PTR))
                     ? rt : 0;
     continue;
   }
@@ -15623,6 +17189,24 @@ static i64 cprime_const_unary(CprimeP* p) {
     if (p->failed) return v;
     p->ce_last_ty = save_ty;
     CprimeType* ast = cur ? cprime_strip_cv(cprime_strip_ref(cur)) : 0;
+    if (ast && ast->kind == CPRIME_TY_PTR && ast->base) {
+      u32 esz = ast->base->size ? ast->base->size : 1;
+      i64 elem = v + idx * (i64)esz;
+      CprimeType* et = cprime_strip_cv(ast->base);
+      if (et && (et->kind == CPRIME_TY_ARRAY || et->kind == CPRIME_TY_RECORD)) {
+        v = elem;
+        p->ce_last_ty = et;
+        continue;
+      }
+      i64 loaded = 0;
+      if (!cprime_ce_load_ty(p, elem, et, &loaded)) {
+        cprime_perr(p, "this subscript is outside the constant's storage");
+        return 0;
+      }
+      v = loaded;
+      p->ce_last_ty = cprime_ce_is_float_type(et) ? et : 0;
+      continue;
+    }
     if (!ast || ast->kind != CPRIME_TY_ARRAY || !ast->base) {
       cprime_perr(p, "a subscripted name in a constant expression is not an array");
       return 0;
@@ -15657,12 +17241,9 @@ static i64 cprime_const_unary(CprimeP* p) {
     cur = cur ? cprime_strip_cv(cprime_strip_ref(cur)) : 0;
     if (arrow) {
       if (cur && cur->kind == CPRIME_TY_PTR) {
-        i64 target = 0;
-        if (!cprime_ce_load_ty(p, v, cur, &target)) {
-          cprime_perr(p, "this pointer has no storage to read");
-          return 0;
-        }
-        v = target;
+        // The name/subscript/arithmetic path has already read the pointer.
+        // `v` is the pointee address; loading again would treat the pointee's
+        // bytes as a second pointer slot.
         cur = cprime_strip_cv(cprime_strip_ref(cur->base));
       } else if (!cur) {
         // A pointer *variable* was already read by the name path, so `v` is the
@@ -15744,7 +17325,9 @@ static i64 cprime_const_unary(CprimeP* p) {
       return 0;
     }
     v = loaded;
-    p->ce_last_ty = cprime_ce_is_float_type(mt) ? mt : 0;
+    p->ce_last_ty = (mt->kind == CPRIME_TY_PTR || cprime_ce_is_float_type(mt))
+                    ? mt : 0;
+    continue;
   }
   break;
   }
@@ -16043,6 +17626,54 @@ static i64 cprime_const_binary(CprimeP* p, int min_prec) {
     p->ce_last_ty = 0;
     i64 rhs = cprime_const_binary(p, prec + 1);
     CprimeType* rt = p->ce_last_ty;
+    if (id == CPRIME_PP_DOTSTAR || id == CPRIME_PP_ARROWSTAR) {
+      CprimeType* lraw = lt ? cprime_strip_cv(cprime_strip_ref(lt)) : 0;
+      CprimeType* objty = 0;
+      i64 objaddr = lhs;
+      if (id == CPRIME_PP_ARROWSTAR && lraw && lraw->kind == CPRIME_TY_PTR)
+        objty = cprime_strip_cv(lraw->base);
+      else if (id == CPRIME_PP_DOTSTAR)
+        objty = lraw;
+      else
+        objty = cprime_ce_type_at(p, objaddr);
+      u32 msi = 0;
+      i64 moff = 0;
+      CprimeSym* member_fn = 0;
+      if (cprime_ce_sym_of(p, rhs, &msi, &moff) && moff == 0
+          && msi < p->ce_nsym)
+        member_fn = p->ce_syms[msi].sym;
+      if (member_fn && member_fn->type && member_fn->type->kind == CPRIME_TY_FUNC) {
+        p->ce_mp_this = objaddr;
+        p->ce_mp_type = objty;
+        p->ce_last_ty = member_fn->type;
+        lhs = cprime_ce_sym_addr(p, member_fn, 0);
+        continue;
+      }
+      // A data-member pointer is encoded as byte offset + 1.  Resolve the
+      // matching member so the result has the member's value category/type.
+      if (objty && objty->kind == CPRIME_TY_RECORD && rhs > 1) {
+        u32 off = (u32)(rhs - 1);
+        for (CprimeMember* mm = objty->members; mm; mm = mm->next) {
+          if (mm->is_base || mm->is_static || !mm->type || mm->offset != off) continue;
+          lhs += (i64)off;
+          CprimeType* mt = cprime_strip_cv(mm->type);
+          if (mt && mt->kind != CPRIME_TY_RECORD && mt->kind != CPRIME_TY_ARRAY) {
+            i64 loaded = 0;
+            if (!cprime_ce_load_ty(p, lhs, mt, &loaded)) return lhs;
+            lhs = loaded;
+            p->ce_last_ty = (mt->kind == CPRIME_TY_PTR
+                             || cprime_ce_is_float_type(mt)) ? mt : 0;
+          } else {
+            p->ce_last_ty = mt;
+          }
+          goto ce_dotstar_done;
+        }
+      }
+      cprime_perr(p, "this member pointer does not select a constant member");
+      return lhs;
+    ce_dotstar_done:
+      continue;
+    }
     // A call returning T& keeps the referent's address so it can be used as an
     // lvalue.  Arithmetic and comparison read through that reference now.
     if (lt && (lt->kind == CPRIME_TY_LREF || lt->kind == CPRIME_TY_RREF)) {
@@ -16145,6 +17776,40 @@ static i64 cprime_const_binary(CprimeP* p, int min_prec) {
           continue;
         }
       }
+    }
+    // Pointer arithmetic is byte-scaled by the pointee, not ordinary integer
+    // addition on the address encoding.  These results retain the pointer type
+    // so a following dereference or subscript knows the element width.
+    CprimeType* lpa = lt ? cprime_strip_cv(cprime_strip_ref(lt)) : 0;
+    CprimeType* rpa = rt ? cprime_strip_cv(cprime_strip_ref(rt)) : 0;
+    if (lpa && lpa->kind == CPRIME_TY_ARRAY && lpa->base)
+      lpa = cprime_ty_ptr(p->c, lpa->base);
+    if (rpa && rpa->kind == CPRIME_TY_ARRAY && rpa->base)
+      rpa = cprime_ty_ptr(p->c, rpa->base);
+    if ((id == CPRIME_PP_PLUS || id == CPRIME_PP_MINUS)
+        && lpa && lpa->kind == CPRIME_TY_PTR
+        && rt && cprime_ty_is_int(cprime_strip_cv(rt))) {
+      CprimeType* pt = lpa;
+      i64 step = pt->base && pt->base->size ? (i64)pt->base->size : 1;
+      lhs += (id == CPRIME_PP_PLUS ? 1 : -1) * rhs * step;
+      p->ce_last_ty = pt;
+      continue;
+    }
+    if (id == CPRIME_PP_PLUS && rpa && rpa->kind == CPRIME_TY_PTR
+        && lt && cprime_ty_is_int(cprime_strip_cv(lt))) {
+      CprimeType* pt = rpa;
+      i64 step = pt->base && pt->base->size ? (i64)pt->base->size : 1;
+      lhs = rhs + lhs * step;
+      p->ce_last_ty = pt;
+      continue;
+    }
+    if (id == CPRIME_PP_MINUS && lpa && rpa
+        && lpa->kind == CPRIME_TY_PTR && rpa->kind == CPRIME_TY_PTR) {
+      CprimeType* pt = lpa;
+      i64 step = pt->base && pt->base->size ? (i64)pt->base->size : 1;
+      lhs = (lhs - rhs) / (step ? step : 1);
+      p->ce_last_ty = &p->c->t_llong;
+      continue;
     }
     CprimeType* lct = lt ? cprime_strip_cv(lt) : 0;
     CprimeType* rct = rt ? cprime_strip_cv(rt) : 0;
@@ -16657,11 +18322,68 @@ static void cprime_ce_brace_init(CprimeP* p, i64 addr, CprimeType* ty) {
     p->ce_last_ty = 0;
     i64 v = cprime_const_expr(p);
     if (p->failed) return;
+    CprimeType* from = p->ce_last_ty
+                       ? cprime_strip_cv(cprime_strip_ref(p->ce_last_ty)) : 0;
+    if (st && st->kind == CPRIME_TY_RECORD && from == st) {
+      i64 src = cprime_ce_addr_place(p, v);
+      if (!src || !cprime_ce_obj_at(p, src) || !cprime_ce_obj_at(p, addr)) {
+        cprime_perr(p, "this constant object copy has no storage");
+        return;
+      }
+      u64 so = (u64)(src - CPRIME_CE_ADDR_BASE);
+      u64 to = (u64)(addr - CPRIME_CE_ADDR_BASE);
+      if (so + st->size > CPRIME_CE_MEM_CAP || to + st->size > CPRIME_CE_MEM_CAP) {
+        cprime_perr(p, "this constant object copy is too large");
+        return;
+      }
+      for (u32 i = 0; i < st->size; i++) p->ce_mem[to + i] = p->ce_mem[so + i];
+      return;
+    }
     v = cprime_ce_convert_scalar(v, p->ce_last_ty, st);
     cprime_ce_store_ty(p, addr, st, v);
     return;
   }
   tk_next(p);
+  // `T copy{source}` with one element of the same class type is copy
+  // initialization, not aggregate initialization of the first member from a
+  // whole-object value.
+  if (st && st->kind == CPRIME_TY_RECORD && tk_ident_any(p)
+      && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+      && tk_at(p, 1)->id == CPRIME_PP_RBRACE) {
+    cstr name = tk_dup(p, tk(p));
+    CprimeType* source_type = 0;
+    if (p->ce) {
+      for (u32 i = p->ce->n; i-- > 0;) {
+        if (p->ce->names[i] && str_eq(p->ce->names[i], name)) {
+          source_type = p->ce->types[i];
+          break;
+        }
+      }
+    }
+    if (!source_type) {
+      CprimeSym* source_sym = cprime_find_name(p, name);
+      source_type = source_sym && source_sym->type ? source_sym->type : 0;
+    }
+    source_type = source_type
+                  ? cprime_strip_cv(cprime_strip_ref(source_type)) : 0;
+    if (source_type == st) {
+      i64 source = cprime_const_expr(p);
+      i64 src = cprime_ce_addr_place(p, source);
+      if (!src || !cprime_ce_obj_at(p, src) || !cprime_ce_obj_at(p, addr)) {
+        cprime_perr(p, "this constant object copy has no storage");
+        return;
+      }
+      u64 so = (u64)(src - CPRIME_CE_ADDR_BASE);
+      u64 to = (u64)(addr - CPRIME_CE_ADDR_BASE);
+      if (so + st->size > CPRIME_CE_MEM_CAP || to + st->size > CPRIME_CE_MEM_CAP) {
+        cprime_perr(p, "this constant object copy is too large");
+        return;
+      }
+      for (u32 i = 0; i < st->size; i++) p->ce_mem[to + i] = p->ce_mem[so + i];
+      expect_punct(p, CPRIME_PP_RBRACE, "expected '}'");
+      return;
+    }
+  }
   // An *empty* brace list on a *scalar* value-initializes: `int V::*p{};` - the
   // storage is already zero (the evaluator hands back memory it has never
   // written), so the list only has to be consumed.  Without this the scalar path
@@ -16791,8 +18513,31 @@ static i64 cprime_ce_global_obj(CprimeP* p, CprimeSym* y, CprimeType** ty_out) {
   if (ot->kind == CPRIME_TY_PTR) {
     // The initializer is the address the pointer holds, and the type its own
     // `&` (or the object it names) put on `ce_last_ty` is the pointee's.
-    i64 q = cprime_const_expr(p);
-    CprimeType* qt = p->failed ? 0 : p->ce_last_ty;
+    u32 value_at = p->at;
+    int value_failed = p->failed;
+    cstr value_msg = p->err_msg;
+    i64 q = 0;
+    CprimeType* qt = 0;
+    i64 lv = 0;
+    CprimeType* lt = 0;
+    if (cprime_ce_lvalue(p, &lv, &lt) && !p->failed) {
+      CprimeType* lts = lt ? cprime_strip_cv(lt) : 0;
+      if (lts && lts->kind != CPRIME_TY_PTR && lts->kind != CPRIME_TY_FUNC
+          && lts->kind != CPRIME_TY_MEMBERPTR) {
+        q = lv;
+        qt = lt;
+      } else {
+        p->at = value_at;
+      }
+    } else {
+      p->at = value_at;
+      p->failed = value_failed;
+      p->err_msg = value_msg;
+    }
+    if (!qt) {
+      q = cprime_const_expr(p);
+      qt = p->failed ? 0 : p->ce_last_ty;
+    }
     if (!p->failed) {
       a = q;
       if (ty_out) *ty_out = qt ? cprime_strip_cv(qt) : cprime_strip_cv(ot->base);
@@ -17688,10 +19433,10 @@ static int cprime_fn_addr_arg(CprimeP* p, CprimeType* want, i64* out) {
       if (!c->tmpl || c->tmpl->is_class || !c->tmpl->pattern
           || c->tmpl->pattern->kind != CPRIME_TY_FUNC) continue;
       tk_next(p);
-      CprimeType* expl[8];
+      CprimeType* expl[CPRIME_TPL_MAX];
       u32 nexpl = 0;
       if (has_lt) {
-        nexpl = cprime_explicit_tmpl_args(p, c, expl, 8);
+        nexpl = cprime_explicit_tmpl_args(p, c, expl, CPRIME_TPL_MAX);
         if (p->failed) continue;
       }
       CprimeSym* inst = cprime_instantiate_ex(p, c, nexpl ? expl : 0, nexpl,
@@ -17878,9 +19623,124 @@ static CprimeSym* cprime_decl_qualifier_sym(CprimeP* p, cstr path) {
   return cur;
 }
 
+// Lexical scopes for an out-of-namespace definition's `A$B` qualifier path.
+// The returned chain runs innermost to outermost: B, A, then the scope the
+// definition was written in.  Namespace member lists are borrowed because they
+// live on the namespace symbol; a pending runtime initializer later freezes
+// this chain through cprime_durable_scope.
+static CprimeScope* cprime_open_qualifier_scopes(CprimeP* p, cstr path,
+                                                 CprimeScope* frames, u32 cap) {
+  if (!p || !path || !path[0] || !frames || !cap) return p ? p->scope : 0;
+  char parts[16][128];
+  CprimeSym* syms[16];
+  u32 n = 0;
+  CprimeSym* cur = 0;
+  for (cstr q = path; *q;) {
+    if (n >= cap || n >= 16) return p->scope;
+    u32 k = 0;
+    while (*q && *q != '$' && k + 1 < sizeof(parts[n])) parts[n][k++] = *q++;
+    parts[n][k] = 0;
+    if (!parts[n][0]) return p->scope;
+    if (!cur) {
+      for (CprimeScope* s = p->scope; s && !cur; s = s->parent)
+        cur = cprime_scope_find_in(s, parts[n]);
+      if (!cur) cur = cprime_scope_find_in(&p->file_scope, parts[n]);
+    } else if (cur->kind == CPRIME_SYM_NAMESPACE) {
+      cur = cprime_ns_lookup(cur, parts[n], 0);
+    } else if (cur->type && cprime_strip_cv(cur->type)->kind == CPRIME_TY_RECORD) {
+      cur = cprime_class_member_deep(cprime_strip_cv(cur->type), parts[n], 0);
+    } else {
+      return p->scope;
+    }
+    if (!cur) return p->scope;
+    syms[n++] = cur;
+    if (*q == '$') q++;
+  }
+  CprimeScope* parent = p->scope;
+  for (u32 i = 0; i < n; i++) {
+    CprimeSym* s = syms[i];
+    cprime_scope_open(&frames[i], parent);
+    if (s->kind == CPRIME_SYM_NAMESPACE) {
+      frames[i].first = s->members;
+      frames[i].borrowed = 1;
+      frames[i].ns_owner = s;
+      frames[i].has_anon = s->ns_has_anon;
+    } else if (s->type && cprime_strip_cv(s->type)->kind == CPRIME_TY_RECORD) {
+      CprimeType* rt = cprime_strip_cv(s->type);
+      frames[i].owner = rt->def ? rt->def : s;
+    } else {
+      return p->scope;
+    }
+    parent = &frames[i];
+  }
+  return parent;
+}
+
+// `int outer::inner::value(seed);` in a namespace: the parenthesized name is a
+// direct-initializer when `seed` is a value in the qualified namespace, not a
+// parameter list.  Recognize that exact qualified declaration shape before the
+// declarator parser commits to a function type.  Unknown names and names that
+// resolve to types stay on the ordinary parameter-list path.
+static int cprime_qualified_value_initializer(CprimeP* p, CprimeType* base,
+                                              CprimeTypeDecl* out) {
+  if (!p || !out || !base) return 0;
+  u32 start = p->at;
+  u32 i = start;
+  u32 final_idx = start;
+  u32 n = p->pp->out.n;
+  int scopes = 0;
+  for (;;) {
+    if (i >= n || p->pp->out.v[i].kind != CPRIME_TK_IDENT) return 0;
+    final_idx = i;
+    i++;
+    if (i < n && p->pp->out.v[i].kind == CPRIME_TK_PUNCT
+        && p->pp->out.v[i].id == CPRIME_PP_LT) {
+      u32 after = cprime_scan_tmpl_gt(p, i);
+      if (!after || after > n) return 0;
+      i = after;
+    }
+    if (i < n && p->pp->out.v[i].kind == CPRIME_TK_PUNCT
+        && p->pp->out.v[i].id == CPRIME_PP_SCOPE) {
+      scopes++;
+      i++;
+      continue;
+    }
+    break;
+  }
+  if (!scopes || i + 2 >= n
+      || p->pp->out.v[i].kind != CPRIME_TK_PUNCT
+      || p->pp->out.v[i].id != CPRIME_PP_LPAREN
+      || p->pp->out.v[i + 1].kind != CPRIME_TK_IDENT
+      || p->pp->out.v[i + 2].kind != CPRIME_TK_PUNCT
+      || p->pp->out.v[i + 2].id != CPRIME_PP_RPAREN)
+    return 0;
+  cstr path = cprime_qualified_scope_path(p, start, i);
+  if (!path) return 0;
+  CprimeScope frames[16];
+  CprimeScope* saved = p->scope;
+  CprimeScope* qual = cprime_open_qualifier_scopes(p, path, frames, 16);
+  if (qual == saved) return 0;
+  p->scope = qual;
+  p->at = i + 1;
+  int is_type = cprime_is_type_tok(p, 0);
+  CprimeSym* named = is_type ? 0 : cprime_find(p, tk(p));
+  p->scope = saved;
+  p->at = start;
+  if (is_type || !named) return 0;
+  out->type = 0;
+  out->name = tk_dup(p, &p->pp->out.v[final_idx]);
+  out->is_abstract = 0;
+  out->scope_name = path;
+  out->tid = 0;
+  p->at = i;
+  return 1;
+}
+
 static CprimeType* cprime_declarator_1(CprimeP* p, CprimeType* ty, CprimeTypeDecl* out) {
   if (out) { out->name = 0; out->is_abstract = 1; }
   for (;;) {
+    if (p->failed) return ty;
+    cprime_skip_attr_seq(p);
     if (p->failed) return ty;
     if (eat_punct(p, CPRIME_PP_STAR)) {
       // The qualifier after a star belongs to the pointer (see cprime_type_name).
@@ -17903,8 +19763,44 @@ static CprimeType* cprime_declarator_1(CprimeP* p, CprimeType* ty, CprimeTypeDec
     }
     break;
   }
-
   if (tk_punct(p, CPRIME_PP_LPAREN)) {
+    // An abstract function declarator (`int (int, int)`): after a type, a
+    // parenthesized list that begins with another type is a parameter list,
+    // not a grouped declarator.  Grouping starts with `*`, `&`, `::`, or a
+    // declarator name whose meaning depends on lookup.
+    if (cprime_is_type_tok(p, 1)) {
+      int member_pointer_group = 0;
+      u32 depth = 0;
+      for (u32 i = p->at; i < p->pp->out.n; i++) {
+        const CprimeTok* q = &p->pp->out.v[i];
+        if (q->kind == CPRIME_TK_END) break;
+        if (q->kind == CPRIME_TK_PUNCT) {
+          if (q->id == CPRIME_PP_SCOPE && i + 1 < p->pp->out.n
+              && p->pp->out.v[i + 1].kind == CPRIME_TK_PUNCT
+              && p->pp->out.v[i + 1].id == CPRIME_PP_STAR) {
+            member_pointer_group = 1;
+            break;
+          }
+          if (q->id == CPRIME_PP_LPAREN || q->id == CPRIME_PP_LBRACKET
+              || q->id == CPRIME_PP_LBRACE) depth++;
+          else if (q->id == CPRIME_PP_RPAREN || q->id == CPRIME_PP_RBRACKET
+                   || q->id == CPRIME_PP_RBRACE) {
+            if (depth) depth--;
+            if (!depth) break;
+          }
+        }
+      }
+      if (!member_pointer_group) return cprime_type_suffix(p, ty);
+    }
+    // A prefix increment/decrement can begin an initializer but never a
+    // parenthesized declarator.  This matters after an out-of-line qualified
+    // member name has already been consumed: leave `(++value)` for the
+    // declaration's initializer path instead of trying to parse it as a
+    // grouped declarator.
+    if (tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+        && (tk_at(p, 1)->id == CPRIME_PP_INC
+            || tk_at(p, 1)->id == CPRIME_PP_DEC))
+      return ty;
     // Either a grouping parenthesis or the parameter list of a nameless
     // function declarator.  One pass with a throwaway type finds the matching
     // ')' and the suffix that belongs to the outer type; the second pass reads
@@ -17937,8 +19833,41 @@ static CprimeType* cprime_declarator_1(CprimeP* p, CprimeType* ty, CprimeTypeDec
   // `Outer::Inner::Inner`)?  The operator branch below keeps the qualifier
   // exactly then; see its comment.  Function scope, because the qualifier walk
   // and the operator branch are in different blocks.
+  // A leading global-scope qualifier belongs to the declarator-id
+  // (`friend int ::read(Friend);`).  It contributes no owner to the name.
+  if (tk_punct(p, CPRIME_PP_SCOPE)
+      && (tk_at(p, 1)->kind == CPRIME_TK_IDENT
+          || (tk_at(p, 1)->kind == CPRIME_TK_KEYWORD
+              && tk_at(p, 1)->id == CPRIME_KW_OPERATOR)
+          || (tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+              && tk_at(p, 1)->id == CPRIME_PP_TILDE)))
+    tk_next(p);
   int walked_scope = 0;
   if (tk_ident_any(p)) {
+    // `T C<Args>::*name`: a pointer-to-member declarator whose owner is a
+    // class-template specialization.  The template-id is part of the owner
+    // type and must be instantiated before the `*` prefix is applied.
+    if (tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LT) {
+      u32 after = cprime_scan_tmpl_gt(p, p->at + 1);
+      if (after && after + 1 < p->pp->out.n
+          && p->pp->out.v[after].kind == CPRIME_TK_PUNCT
+          && p->pp->out.v[after].id == CPRIME_PP_SCOPE
+          && p->pp->out.v[after + 1].kind == CPRIME_TK_PUNCT
+          && p->pp->out.v[after + 1].id == CPRIME_PP_STAR) {
+        CprimeSym* ts = cprime_find(p, tk(p));
+        if (ts && ts->kind == CPRIME_SYM_TEMPLATE && ts->tmpl
+            && ts->tmpl->is_class) {
+          tk_next(p);                  // the template name
+          CprimeType* ct = cprime_class_template_args(p, ts);
+          if (p->failed) return ty;
+          if (!eat_punct(p, CPRIME_PP_SCOPE) || !eat_punct(p, CPRIME_PP_STAR))
+            return cprime_declarator(p, ty, out);
+          while (tk_kw(p, CPRIME_KW_CONST) || tk_kw(p, CPRIME_KW_VOLATILE))
+            tk_next(p);
+          return cprime_declarator(p, cprime_ty_memberptr(p->c, ty, ct), out);
+        }
+      }
+    }
     // `T C::*name` (and the abstract `T C::*`): a pointer to a member of C.  The
     // owner is named before the `*`, so it is read and the member-pointer type is
     // built before the declarator continues with the member's name and suffixes.
@@ -18169,15 +20098,12 @@ static CprimeType* cprime_declarator_1(CprimeP* p, CprimeType* ty, CprimeTypeDec
     return ty;
   }
   if (qual_cls && qual_cls->kind == CPRIME_SYM_NAMESPACE) {
-    CprimeScope ns_scope;
-    cprime_scope_open(&ns_scope, p->scope);
-    ns_scope.first = qual_cls->members;
-    ns_scope.borrowed = 1;
-    ns_scope.ns_owner = qual_cls;
-    ns_scope.has_anon = qual_cls->ns_has_anon;
-    p->scope = &ns_scope;
+    CprimeScope ns_scopes[16];
+    CprimeScope* saved_scope = p->scope;
+    p->scope = cprime_open_qualifier_scopes(
+        p, out->scope_name, ns_scopes, 16);
     ty = cprime_type_suffix(p, ty);
-    p->scope = ns_scope.parent;
+    p->scope = saved_scope;
     return ty;
   }
   ty = cprime_type_suffix(p, ty);
@@ -18243,7 +20169,8 @@ static int cprime_paren_cannot_be_params(CprimeP* p) {
   if (t->kind != CPRIME_TK_PUNCT) return 0;
   if (!(t->id == CPRIME_PP_AMP || t->id == CPRIME_PP_ANDAND || t->id == CPRIME_PP_STAR
         || t->id == CPRIME_PP_MINUS || t->id == CPRIME_PP_PLUS || t->id == CPRIME_PP_BANG
-        || t->id == CPRIME_PP_TILDE)) return 0;
+        || t->id == CPRIME_PP_TILDE || t->id == CPRIME_PP_INC
+        || t->id == CPRIME_PP_DEC)) return 0;
   // One token further, though, because the punctuator can also *start a
   // declarator* inside a type: `int (&)[3]` and `void (*)(int)` are written with
   // a `&` or a `*` right after the `(`, and both are types, not initializers
@@ -18333,7 +20260,16 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
       if (cprime_paren_cannot_be_params(p)) break;
       tk_next(p);
       p->fn_packs = 0;              // this parameter list's packs, if any
-      CprimeType* ft = cprime_ty_func(p->c, ty);
+      CprimeType* return_ty = ty;
+      if (p->declspec_constexpr_only) {
+        // `constexpr` specifies the function, not a const-qualified return
+        // type.  The specifier sets is_const for object declarations, so undo
+        // that qualification when the declarator turns out to be a function.
+        return_ty = cprime_strip_cv(return_ty);
+        p->declspec_constexpr_only = 0;
+      }
+      ty = return_ty;
+      CprimeType* ft = cprime_ty_func(p->c, return_ty);
       int has_trailing_return = 0;
       if (!tk_punct(p, CPRIME_PP_RPAREN)) {
         if (tk_kw(p, CPRIME_KW_VOID) && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
@@ -18430,6 +20366,9 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
             CprimeTypeDecl pd;
             pd.type = 0; pd.name = 0; pd.is_abstract = 1;
             CprimeType* pty = cprime_declarator(p, pt, &pd);
+            // Attributes may follow a parameter's declarator before the comma
+            // or closing parenthesis.  They are not another declarator name.
+            cprime_skip_attr_seq(p);
             if (tk_punct(p, CPRIME_PP_LT) && p->at > 0) {
               u32 angle_at = p->at;
               int save_failed = p->failed;
@@ -18457,7 +20396,8 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
               }
             }
             if (pt && (tk_punct(p, CPRIME_PP_STAR) || tk_punct(p, CPRIME_PP_AMP)
-                       || tk_punct(p, CPRIME_PP_ANDAND) || tk_ident_any(p))) {
+                       || tk_punct(p, CPRIME_PP_ANDAND) || tk_ident_any(p)
+                       || tk_kw(p, CPRIME_KW_THIS))) {
               p->failed = 0;
               p->err_msg = 0;
               if (!pty) pty = pt;
@@ -18472,7 +20412,7 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
                 pty = cprime_ty_ref(p->c, pty, 0);
                 tk_next(p);
               }
-              if (tk_ident_any(p)) {
+              if (tk_ident_any(p) || tk_kw(p, CPRIME_KW_THIS)) {
                 pd.name = tk_dup(p, tk(p));
                 tk_next(p);
               }
@@ -18579,6 +20519,16 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
       expect_punct(p, CPRIME_PP_RPAREN, "expected ')' in a parameter list");
       // trailing specifiers
       for (;;) {
+        if (tk_punct(p, CPRIME_PP_AMP)) {
+          tk_next(p);
+          ft->is_ref_qualified = 1;
+          continue;
+        }
+        if (tk_punct(p, CPRIME_PP_ANDAND)) {
+          tk_next(p);
+          ft->is_ref_qualified = 2;
+          continue;
+        }
         if (tk_kw(p, CPRIME_KW_CONST)) { tk_next(p); ft->is_const_member = 1; continue; }
         if (tk_kw(p, CPRIME_KW_VOLATILE)) { tk_next(p); continue; }
         if (tk_kw(p, CPRIME_KW_MUTABLE) || tk_kw(p, CPRIME_KW_CONSTEXPR)) {
@@ -18593,7 +20543,19 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
           // expression, so the answer is known at the declaration.
           if (tk_punct(p, CPRIME_PP_LPAREN)) {
             tk_next(p);
+            CprimeScope nscope;
+            cprime_scope_open(&nscope, p->scope);
+            CprimeScope* save_nscope = p->scope;
+            p->scope = &nscope;
+            for (u32 ni = 0; ni < ft->nparams && ni < 31; ni++) {
+              cstr pn = ft->pnames ? ft->pnames[ni] : 0;
+              if (!pn || !pn[0]) continue;
+              CprimeSym* ps = cprime_sym_new(p, pn, ft->params[ni],
+                                             CPRIME_SYM_PARAM);
+              if (ps) cprime_declare(p, ps);
+            }
             i64 nv = cprime_const_expr(p);
+            p->scope = save_nscope;
             if (p->failed) return ft;
             expect_punct(p, CPRIME_PP_RPAREN, "expected ')' after noexcept");
             if (p->failed) return ft;
@@ -18630,8 +20592,7 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
           if (p->failed) return ft;
           continue;
         }
-        if (tk_ident_any(p) && tk(p)->len == 13
-            && cprime_eq_n(tk(p)->text, "__attribute__", 13)) {
+        if (cprime_is_gnu_attribute(p)) {
           if (cprime_attr_nothrow_ahead(p)) ft->is_noexcept = 1;
           cprime_skip_attr_seq(p);
           continue;
@@ -18651,7 +20612,22 @@ static CprimeType* cprime_type_suffix(CprimeP* p, CprimeType* ty) {
         }
         if (tk_punct(p, CPRIME_PP_ARROW)) {
           tk_next(p);
+          CprimeScope trail_scope;
+          CprimeScope* save_trail_scope = p->scope;
+          int trail_open = 0;
+          if (ft->nparams) {
+            cprime_scope_open(&trail_scope, p->scope);
+            p->scope = &trail_scope;
+            trail_open = 1;
+            for (u32 pi = 0; pi < ft->nparams && pi < 31; pi++) {
+              cstr pn = ft->pnames ? ft->pnames[pi] : 0;
+              if (!pn || !pn[0]) continue;
+              CprimeSym* ps = cprime_sym_new(p, pn, ft->params[pi], CPRIME_SYM_PARAM);
+              if (ps) cprime_declare(p, ps);
+            }
+          }
           ft->ret = cprime_type_name(p);
+          if (trail_open) p->scope = save_trail_scope;
           has_trailing_return = 1;
           continue;
         }
@@ -18705,6 +20681,8 @@ static CprimeSym* cprime_find_name(CprimeP* p, cstr name) {
   u32 empty_h = cprime_name_hash("") | 1u;
   for (CprimeScope* s = p->scope; s; s = s->parent) {
     CprimeSym* y = cprime_scope_find_in_h(s, name, h);
+    if (!y && s->borrowed && s->ns_owner)
+      y = cprime_ns_lookup(s->ns_owner, name, 0);
     if (y) {
       if (y->tmpl && y->tmpl->is_class && y->tmpl->sym) y = y->tmpl->sym;
       return y;
@@ -18809,6 +20787,29 @@ static int cprime_qname_call_ahead(CprimeP* p, u32 i) {
   u32 k = i;
   int walked = 0;              // a `::` has been passed: the name is qualified
   for (;;) {
+    if (walked && k < n && p->pp->out.v[k].kind == CPRIME_TK_KEYWORD
+        && p->pp->out.v[k].id == CPRIME_KW_OPERATOR) {
+      k++;
+      if (k + 1 < n
+          && p->pp->out.v[k].kind == CPRIME_TK_PUNCT
+          && ((p->pp->out.v[k].id == CPRIME_PP_LPAREN
+               && p->pp->out.v[k + 1].kind == CPRIME_TK_PUNCT
+               && p->pp->out.v[k + 1].id == CPRIME_PP_RPAREN)
+              || (p->pp->out.v[k].id == CPRIME_PP_LBRACKET
+                  && p->pp->out.v[k + 1].kind == CPRIME_TK_PUNCT
+                  && p->pp->out.v[k + 1].id == CPRIME_PP_RBRACKET))) {
+        k += 2;
+      } else if (k < n && p->pp->out.v[k].kind == CPRIME_TK_PUNCT) {
+        k++;
+      } else {
+        while (k < n && !(p->pp->out.v[k].kind == CPRIME_TK_PUNCT
+                          && p->pp->out.v[k].id == CPRIME_PP_LPAREN)
+               && p->pp->out.v[k].kind != CPRIME_TK_END)
+          k++;
+      }
+      return k < n && p->pp->out.v[k].kind == CPRIME_TK_PUNCT
+             && p->pp->out.v[k].id == CPRIME_PP_LPAREN;
+    }
     if (k >= n || p->pp->out.v[k].kind != CPRIME_TK_IDENT) return 0;
     int first = (k == i);
     k++;
@@ -18831,10 +20832,26 @@ static int cprime_qname_call_ahead(CprimeP* p, u32 i) {
       args = 1;
     }
     (void)first;
-    // A component followed by `(` is a call; a component followed by `::` is
-    // one more step of the name, and anything else is not this shape at all.
-    if (walked && k < n && p->pp->out.v[k].kind == CPRIME_TK_PUNCT
-        && p->pp->out.v[k].id == CPRIME_PP_LPAREN) return 1;
+    // A component followed by `(` or by an operator which can only continue
+    // an expression is a qualified expression statement, not the name of a
+    // type in a declaration.  `S<int>::v = 9;` used to be read as a local of
+    // class S<int>, so initializing it from 9 looked for a converting
+    // constructor.  Leave pointer/reference declarators (`T *p`, `T &r`) for
+    // the declaration path; they remain the one ambiguous punctuation here.
+    if (walked && k < n && p->pp->out.v[k].kind == CPRIME_TK_PUNCT) {
+      u32 op = p->pp->out.v[k].id;
+      if (op == CPRIME_PP_LPAREN || op == CPRIME_PP_ASSIGN
+          || op == CPRIME_PP_PLUSEQ || op == CPRIME_PP_MINUSEQ
+          || op == CPRIME_PP_STAREQ || op == CPRIME_PP_SLASHEQ
+          || op == CPRIME_PP_PERCENTEQ || op == CPRIME_PP_AMPEQ
+          || op == CPRIME_PP_PIPEEQ || op == CPRIME_PP_CARETEQ
+          || op == CPRIME_PP_SHLEQ || op == CPRIME_PP_SHREQ
+          || op == CPRIME_PP_INC || op == CPRIME_PP_DEC
+          || op == CPRIME_PP_LBRACKET || op == CPRIME_PP_DOT
+          || op == CPRIME_PP_ARROW || op == CPRIME_PP_DOTSTAR
+          || op == CPRIME_PP_ARROWSTAR)
+        return 1;
+    }
     if (!(k < n && p->pp->out.v[k].kind == CPRIME_TK_PUNCT
           && p->pp->out.v[k].id == CPRIME_PP_SCOPE)) return 0;
     k++;
@@ -18860,6 +20877,7 @@ static int cprime_is_type_tok(CprimeP* p, u32 look) {
     // index and symbol name preserve the full spelling; deep template instance
     // names are routinely longer than that.
     CprimeSym* y = cprime_find(p, t);
+    y = cprime_qualified_head_for(p, t, y);
     if (!y && i + 1 < p->pp->out.n
         && p->pp->out.v[i + 1].kind == CPRIME_TK_IDENT) return 1;
     // A bare typedef name is a type.  A namespace name is only the *start* of a
@@ -18872,7 +20890,13 @@ static int cprime_is_type_tok(CprimeP* p, u32 look) {
     // every class name made the second kind a declaration and a rejection.
     if (y && (y->kind == CPRIME_SYM_TYPEDEF || y->is_tag)
         && !(i + 1 < p->pp->out.n && p->pp->out.v[i + 1].kind == CPRIME_TK_PUNCT
-             && p->pp->out.v[i + 1].id == CPRIME_PP_SCOPE)) return 1;
+             && p->pp->out.v[i + 1].id == CPRIME_PP_SCOPE)) {
+      if (i + 1 < p->pp->out.n
+          && p->pp->out.v[i + 1].kind == CPRIME_TK_PUNCT
+          && p->pp->out.v[i + 1].id == CPRIME_PP_LT
+          && cprime_qname_call_ahead(p, i)) return 0;
+      return 1;
+    }
     // A *qualified* name is a type only when it names one: `std::size_t x;` is a
     // declaration, `std::printf(...)` is an expression.  Walk the chain to the
     // last component and ask what it is.
@@ -19672,19 +21696,64 @@ static void gen_throw_bad_cast(CprimeP* p) {
     }
   }
   CprimeType* bt = (bs && bs->type && bs->type->kind == CPRIME_TY_RECORD) ? bs->type : 0;
+  int have_standard = bt != 0;
   if (!bt) {
-    cprime_perr(p, "dynamic_cast to a reference needs std::bad_cast; include <exception>");
+    // `dynamic_cast<T&>` throws `std::bad_cast` without requiring the user to
+    // include <typeinfo>, just as the language implementation supplies the
+    // missing standard exception type.  No program can name this fallback type
+    // without including the header (which supplies the real definition), so a
+    // plain throwing record is sufficient; its type-info tag still catches it
+    // as `std::bad_cast` if the header is included later in the unit.
+    bt = cprime_ty_record(p->c, "std::bad_cast", 0);
+    if (!bt) { cprime_perr(p, "out of memory"); return; }
+    bt->size = 8;
+    bt->align = 8;
+    bt->flags |= CPRIME_TF_COMPLETE | CPRIME_TF_CLASS;
+  }
+  CprimeSym* ctor = have_standard ? cprime_find_ctor(bt, 0) : 0;
+  if (have_standard && !ctor) {
+    cprime_perr(p, "std::bad_cast has no default constructor");
     return;
   }
-  CprimeSym* ctor = cprime_find_ctor(bt, 0);
-  if (!ctor) { cprime_perr(p, "std::bad_cast has no default constructor"); return; }
   CprimeSym* obj = cprime_local_new(p, "..badcast", bt);
-  gen_ctor(p, ctor, obj, 0);
+  if (ctor) gen_ctor(p, ctor, obj, 0);
+  else {
+    gen_addr_of_sym(p, obj);
+    x_xor_rr32(tbuf(p), X_CX, X_CX);
+    x_mov_mr(tbuf(p), X_AX, 0, X_CX);
+  }
   gen_addr_of_sym(p, obj);
   CprimeVal ev;
   cprime_val_init(&ev);
   ev.type = bt;
   ev.lval = 1;                       // a record: RAX addresses it
+  ev.prv = 1;
+  gen_throw_value(p, &ev);
+}
+
+static void gen_throw_bad_typeid(CprimeP* p) {
+  CprimeSym* ns = cprime_scope_find_in(&p->file_scope, "std");
+  CprimeSym* bs = 0;
+  if (ns) {
+    for (CprimeSym* m = ns->members; m; m = m->next) {
+      if (m->name && str_eq(m->name, "bad_typeid")) { bs = m; break; }
+    }
+  }
+  CprimeType* bt = (bs && bs->type && bs->type->kind == CPRIME_TY_RECORD)
+                   ? bs->type : 0;
+  if (!bt) {
+    cprime_perr(p, "typeid of a null polymorphic lvalue needs std::bad_typeid");
+    return;
+  }
+  CprimeSym* ctor = cprime_find_ctor(bt, 0);
+  if (!ctor) { cprime_perr(p, "std::bad_typeid has no default constructor"); return; }
+  CprimeSym* obj = cprime_local_new(p, "..badtypeid", bt);
+  gen_ctor(p, ctor, obj, 0);
+  gen_addr_of_sym(p, obj);
+  CprimeVal ev;
+  cprime_val_init(&ev);
+  ev.type = bt;
+  ev.lval = 1;
   ev.prv = 1;
   gen_throw_value(p, &ev);
 }
@@ -20190,6 +22259,7 @@ static void gen_conv_ctor_call_slots(CprimeP* p, CprimeSym* ctor, CprimeSym* obj
     u32 save_at = p->at;
     CprimeScope* saved_scope = p->scope;
     CprimeSym* saved_class = p->class_sym;
+    CprimeType* saved_cls = p->cls;
     CprimeTmplEnv* saved_env = p->tmpl_env;
     if (ft->dflt_env) p->tmpl_env = ft->dflt_env;
     CprimeScope dscope;
@@ -20204,6 +22274,7 @@ static void gen_conv_ctor_call_slots(CprimeP* p, CprimeSym* ctor, CprimeSym* obj
       cprime_scope_open(&dscope, dparent);
       p->scope = &dscope;
       p->class_sym = ft->dflt_cls;
+      p->cls = dct;
       if (ft->dflt_cls->name && ft->dflt_cls->name[0]) {
         cprime_declare(p, cprime_sym_new(p, ft->dflt_cls->name,
                                  ft->dflt_cls->type, CPRIME_SYM_TYPEDEF));
@@ -20220,6 +22291,7 @@ static void gen_conv_ctor_call_slots(CprimeP* p, CprimeSym* ctor, CprimeSym* obj
     p->at = save_at;
     p->scope = saved_scope;
     p->class_sym = saved_class;
+    p->cls = saved_cls;
     p->tmpl_env = saved_env;
     if (p->failed) return;
     darg.lval_arg = (u8)((darg.lval && !darg.rv && !darg.prv) ? 1 : 0);
@@ -20443,6 +22515,9 @@ static void cprime_build_init_list(CprimeP* p, CprimeType* ty, CprimeType* elem,
   u64 n = cprime_brace_element_count(p, p->at);
   CprimeType* at = cprime_ty_array(p->c, elem, n);
   CprimeSym* arr = cprime_local_new(p, "..ilist", at);
+  p->last_init_list_backing = arr;
+  p->last_init_list_elem = elem;
+  p->last_init_list_count = n;
   cprime_local_init(p, at, arr, 0);
   if (p->failed) return;
   cprime_obj_addr(p, y, off);
@@ -20673,6 +22748,63 @@ static void cprime_local_init_inner(CprimeP* p, CprimeType* ty, CprimeSym* y, u3
   }
   if (tk_punct(p, CPRIME_PP_LBRACE)) {
     tk_next(p);
+    // List copy of one complete object of the destination class type.  This is
+    // a distinct initialization form from aggregate initialization of the first
+    // member: `Pair second{first}` and `Pair second{Pair{1, 2}}` copy the
+    // complete object rather than initializing its first member.
+    if (ty->kind == CPRIME_TY_RECORD) {
+      u32 save_one = p->at;
+      CprimeType* source_type = cprime_probe_expr_type(p);
+      int one_object = source_type
+          && cprime_strip_cv(cprime_strip_ref(source_type)) == cprime_strip_cv(ty)
+          && tk_punct(p, CPRIME_PP_RBRACE);
+      p->at = save_one;
+      if (one_object) {
+        CprimeVal init;
+        cprime_val_init(&init);
+        gen_binary(p, 1, &init);
+        if (p->failed) return;
+        CprimeSym* elide_src = 0;
+        if (init.prv && init.sym && init.type
+            && cprime_strip_cv(init.type) == cprime_strip_cv(ty)
+            && cprime_temp_owned(p, init.sym))
+          elide_src = init.sym;
+        gen_materialize(p, &init);
+        if (p->failed) return;
+        CprimeSym* copy = elide_src ? 0 : cprime_find_copy_ctor(ty);
+        if (elide_src) {
+          u32 src = cprime_temp_push(p);
+          gen_save_to_temp(p, &init, src);
+          u32 dst = cprime_temp_push(p);
+          cprime_obj_addr(p, y, off);
+          x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, dst), X_AX);
+          gen_load_temp(p, src, 0, X_AX);
+          gen_load_temp(p, dst, 0, X_CX);
+          gen_copy_mem(tbuf(p), X_CX, 0, X_AX, 0, ty->size);
+          cprime_temp_pop(p);
+          cprime_temp_pop(p);
+          cprime_temp_release(p, elide_src);
+        } else if (copy) {
+          x_mov_rr(tbuf(p), X_DX, X_AX);
+          cprime_obj_addr(p, y, off);
+          x_mov_rr(tbuf(p), X_CX, X_AX);
+          x_call_sym(p->obj, cprime_sym_index(p, copy->asm_name));
+          copy->used = 1;
+        } else {
+          u32 src = cprime_temp_push(p);
+          gen_save_to_temp(p, &init, src);
+          u32 dst = cprime_temp_push(p);
+          cprime_obj_addr(p, y, off);
+          x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, dst), X_AX);
+          cprime_memberwise_op(p, ty, dst, src, 0, 0, 1);
+          cprime_temp_pop(p);
+          cprime_temp_pop(p);
+        }
+        eat_punct(p, CPRIME_PP_COMMA);
+        expect_punct(p, CPRIME_PP_RBRACE, "expected '}' in an initializer");
+        return;
+      }
+    }
     // `T x{};` value-initializes: the object is zeroed.  (An aggregate with
     // *some* elements gets the members below; this is the empty list.)
     if (tk_punct(p, CPRIME_PP_RBRACE)) {
@@ -20789,8 +22921,19 @@ static void cprime_local_init_inner(CprimeP* p, CprimeType* ty, CprimeSym* y, u3
         }
         // Brace elision for a nested aggregate member: `limits = {0}` flows
         // into the member's own member list until that subobject is complete.
+        int member_expression = 0;
         if (m->type->kind == CPRIME_TY_RECORD && !tk_punct(p, CPRIME_PP_LBRACE)
             && !cprime_find_ctor(m->type, -1)) {
+          u32 save = p->at;
+          CprimeType* direct = cprime_probe_expr_type(p);
+          p->at = save;
+          if (direct
+              && cprime_strip_cv(cprime_strip_ref(direct))
+                 == cprime_strip_cv(m->type))
+            member_expression = 1;
+        }
+        if (m->type->kind == CPRIME_TY_RECORD && !tk_punct(p, CPRIME_PP_LBRACE)
+            && !cprime_find_ctor(m->type, -1) && !member_expression) {
           cprime_local_init_elided_record(p, m->type, y, off + m->offset);
           if (p->failed) return;
           m = m->next;
@@ -21246,7 +23389,7 @@ static CprimeType* cprime_type_of_unevaluated_ex2(CprimeP* p, int unary_only,
                              // `decltype((void)f(), 0)` and `sizeof(a, b)` need
   p->ne_probe = save_ne;
   CprimeType* t = p->failed ? 0 : v.type;
-  if (keep_category && t && (v.lval || v.rv)) {
+  if (keep_category && t && !v.prv && (v.lval || v.rv)) {
     // A call returning T&& is already spelled as a reference while still
     // carrying its address through `lval`; preserve that rvalue-reference
     // category instead of reconstructing every addressed result as T&.
@@ -21295,7 +23438,18 @@ static CprimeType* cprime_type_of_unevaluated(CprimeP* p) {
 // initialization path builds the object from the list it already handles.
 static CprimeType* cprime_ctad_brace(CprimeP* p, CprimeSym* ts) {
   CprimeTmpl* tm = ts ? ts->tmpl : 0;
-  if (!tm || !tm->is_class || tm->nparams != 1 || tm->is_value[0] || tm->is_pack[0]) {
+  int trailing_deducible = tm && tm->nparams >= 1;
+  for (u32 i = 1; trailing_deducible && i < tm->nparams; i++) {
+    if (!tm->has_default[i] && !tm->is_pack[i]) trailing_deducible = 0;
+  }
+  int pack_types = tm && tm->nparams >= 1 && tm->is_pack[0] && !tm->is_value[0];
+  int type_pair = tm && tm->nparams == 2 && !tm->is_value[0] && !tm->is_value[1]
+                  && !tm->is_pack[0] && !tm->is_pack[1] && !tm->has_default[1];
+  int value_array = tm && tm->nparams == 2 && !tm->is_value[0]
+                    && tm->is_value[1] && !tm->is_pack[0] && !tm->is_pack[1];
+  if (!tm || !tm->is_class
+      || (!trailing_deducible && !pack_types && !type_pair && !value_array)
+      || tm->is_value[0]) {
     cprime_perr(p, "class template argument deduction is not built for this template");
     return 0;
   }
@@ -21315,6 +23469,8 @@ static CprimeType* cprime_ctad_brace(CprimeP* p, CprimeSym* ts) {
   }
   u32 save_at = p->at;
   CprimeType* elem = 0;
+  CprimeType* elems[8];
+  u32 nelem = 0;
   p->at = brace_at;
   tk_next(p);                          // the '{'
   for (;;) {
@@ -21325,8 +23481,10 @@ static CprimeType* cprime_ctad_brace(CprimeP* p, CprimeSym* ts) {
       return 0;
     }
     et = cprime_strip_cv(et);
+    if (nelem < 8) elems[nelem] = et;
+    nelem++;
     if (!elem) elem = et;
-    else if (et != elem) {
+    else if (!pack_types && !type_pair && !value_array && et != elem) {
       cprime_perr(p, "the elements of a deduced braced list do not all have the same type");
       return 0;
     }
@@ -21337,6 +23495,32 @@ static CprimeType* cprime_ctad_brace(CprimeP* p, CprimeSym* ts) {
   if (!elem) {
     cprime_perr(p, "cannot deduce a class template argument from an empty braced list");
     return 0;
+  }
+  if (nelem > 8) {
+    cprime_perr(p, "too many elements for class-template argument deduction");
+    return 0;
+  }
+  if (pack_types) return cprime_instantiate_class(p, ts, elems, nelem);
+  if (type_pair) {
+    if (nelem != 2) {
+      cprime_perr(p, "this class template needs two deduced element types");
+      return 0;
+    }
+    return cprime_instantiate_class(p, ts, elems, 2);
+  }
+  if (value_array) {
+    for (u32 i = 1; i < nelem; i++) {
+      if (elems[i] != elem) {
+        cprime_perr(p, "array elements do not deduce one type");
+        return 0;
+      }
+    }
+    CprimeType* vt = tm->ph[1] ? tm->ph[1]->base : &p->c->t_ulong;
+    CprimeType* args[2];
+    args[0] = elem;
+    args[1] = cprime_ty_ntval_arg(p, vt, (i64)nelem);
+    if (!args[1]) return 0;
+    return cprime_instantiate_class(p, ts, args, 2);
   }
   CprimeType* args[1];
   args[0] = elem;
@@ -21359,26 +23543,9 @@ static CprimeType* cprime_ctad_call(CprimeP* p, CprimeSym* ts) {
   u32 n = 0;
   p->at++;
   while (!tk_end(p) && n < 8) {
-    int pointer = 0;
-    if (tk_punct(p, CPRIME_PP_AMP)) { pointer = 1; tk_next(p); }
-    if (!tk_ident_any(p)) break;
-    CprimeSym* y = cprime_find(p, tk(p));
-    CprimeType* at = y ? y->type : 0;
+    CprimeType* at = cprime_probe_expr_type(p);
     if (!at) break;
-    args[n++] = pointer ? cprime_ty_ptr(p->c, cprime_strip_ref(at)) : cprime_strip_ref(at);
-    tk_next(p);
-    int d = 0;
-    while (!tk_end(p)) {
-      if (tk_punct(p, CPRIME_PP_LPAREN) || tk_punct(p, CPRIME_PP_LBRACKET)
-          || tk_punct(p, CPRIME_PP_LBRACE)) d++;
-      else if (tk_punct(p, CPRIME_PP_RPAREN)) {
-        if (!d) break;
-        d--;
-      } else if (tk_punct(p, CPRIME_PP_RBRACKET) || tk_punct(p, CPRIME_PP_RBRACE)) {
-        if (d) d--;
-      } else if (tk_punct(p, CPRIME_PP_COMMA) && !d) break;
-      tk_next(p);
-    }
+    args[n++] = cprime_strip_cv(cprime_strip_ref(at));
     if (tk_punct(p, CPRIME_PP_COMMA)) { tk_next(p); continue; }
     break;
   }
@@ -21590,6 +23757,49 @@ static void cprime_structured_binding(CprimeP* p, int is_const, int is_ref, int 
   if (!is_condition) expect_punct(p, CPRIME_PP_SEMI, "expected ';' after a structured binding");
 }
 
+struct CprimeStaticGuard {
+  u32 guard_sym;
+  u32 done_label;
+};
+
+// A function-local static with a dynamic initializer has one eight-byte guard
+// word and runs the initializer only when that word is clear.  The caller marks
+// it complete after the initializer returns, so a throwing initializer is tried
+// again by the next execution.
+static void cprime_static_guard_begin(CprimeP* p, cstr host, cstr name,
+                                      CprimeStaticGuard* guard) {
+  char full[256];
+  u32 k = 0;
+  full[k++] = '\x01';
+  full[k++] = 'g';
+  for (u32 i = 0; host && host[i] && k + 2 < sizeof(full); i++) full[k++] = host[i];
+  full[k++] = '$';
+  for (u32 i = 0; name && name[i] && k + 2 < sizeof(full); i++) full[k++] = name[i];
+  full[k] = 0;
+  char* keep = (char*)cprime_alloc(p->c->arena, k + 1, 1);
+  if (keep) for (u32 i = 0; i <= k; i++) keep[i] = full[i];
+  u64 at = cprime_obj_sec_zeros(p->obj, CPRIME_SEC_DATA, 8, 8);
+  CprimeOutSym* os = cprime_obj_sym(p->obj, keep);
+  os->section = CPRIME_SEC_DATA;
+  os->offset = at;
+  os->defined = 1;
+  os->is_global = 0;
+  guard->guard_sym = cprime_sym_index(p, keep);
+  guard->done_label = x_label(p->fn);
+  CprimeBuf* b = tbuf(p);
+  x_lea_sym(p->obj, X_AX, guard->guard_sym, 0);
+  x_mov_rm(b, X_CX, X_AX, 0);
+  x_test_rr(b, X_CX, X_CX);
+  x_jcc_label(p->obj, p->fn, XC_NE, guard->done_label);
+}
+
+static void cprime_static_guard_end(CprimeP* p, const CprimeStaticGuard* guard) {
+  CprimeBuf* b = tbuf(p);
+  x_lea_sym(p->obj, X_AX, guard->guard_sym, 0);
+  x_mov_mi32(b, X_AX, 0, 1);
+  x_bind(p->obj, p->fn, guard->done_label);
+}
+
 static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym** out_first) {
   CprimeSpec sp;
   cprime_spec_reset(&sp);
@@ -21608,7 +23818,14 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
     return;
   }
   if (p->failed) return;
-  if (eat_punct(p, CPRIME_PP_SEMI)) return;
+  if (tk_punct(p, CPRIME_PP_SEMI)) {
+    CprimeType* anon = cprime_strip_cv(base);
+    if (anon && anon->kind == CPRIME_TY_RECORD
+        && (!anon->name || !anon->name[0]))
+      cprime_inject_anon_record(p, anon, sp.is_static, 0);
+    tk_next(p);
+    return;
+  }
   // `auto [a, b, ...] = e;` (or `const auto& [...]`): a structured binding.
   if (sp.is_auto) {
     int is_ref = 0, is_rref = 0;
@@ -21648,8 +23865,15 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
       int value_list = !(inner->kind == CPRIME_TK_PUNCT && inner->id == CPRIME_PP_RPAREN)
                        && !cprime_is_type_tok(p, 2);
       CprimeSym* chosen = cprime_find_ctor(base, cprime_count_args(p));
+      int typed_expression = 0;
+      if (!value_list && cprime_is_type_tok(p, 2)) {
+        u32 save = p->at;
+        p->at += 2;
+        typed_expression = cprime_type_of_unevaluated_ex2(p, 1, 1) != 0;
+        p->at = save;
+      }
       (void)cm;
-      if (chosen || value_list) {
+      if ((chosen && typed_expression) || value_list) {
         d.name = tk_dup(p, tk(p));
         d.is_abstract = 0;
         tk_next(p);
@@ -21698,13 +23922,6 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
       p->at = save_at;
       if (got) {
         ty = cprime_strip_ref(got);
-        if (ty->kind == CPRIME_TY_RECORD) {
-          CprimeSym* c0 = cprime_find_ctor(ty, cprime_count_args(p));
-          if (!c0) {
-            cprime_perr(p, "no constructor of the deduced type matches this initializer");
-            return;
-          }
-        }
       }
     }
     // `const int &alias(value);` is a reference object direct-initialized from
@@ -21766,6 +23983,28 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
           cprime_declare_func(p, found);
         }
         p->scope = saved;
+      }
+      // A declaration written inside a block hides namespace functions only
+      // for calls in that block and suppresses ADL there ([basic.lookup.argdep]/
+      // 3).  Keep a distinct block-local declaration node so the file-scope
+      // entity does not acquire that lexical restriction for other callers.
+      CprimeSym* local_decl = cprime_find_same_sig(p, d.name, ty);
+      if (!local_decl) {
+        local_decl = cprime_sym_new(p, found->name, found->type, found->kind);
+        local_decl->asm_name = found->asm_name;
+        local_decl->diag_name = found->diag_name;
+        local_decl->is_static = found->is_static;
+        local_decl->is_extern = found->is_extern;
+        local_decl->is_inline = found->is_inline;
+        local_decl->is_weak = found->is_weak;
+        for (u32 pi = 0; pi < 32; pi++) local_decl->param_names[pi] = found->param_names[pi];
+        local_decl->npack_names = found->npack_names;
+        for (u32 pi = 0; pi < found->npack_names; pi++) {
+          local_decl->pack_names[pi] = found->pack_names[pi];
+          local_decl->pack_types[pi] = found->pack_types[pi];
+        }
+        local_decl->blocks_adl = 1;
+        cprime_declare_func(p, local_decl);
       }
       cprime_skip_attr_seq(p);
       expect_punct(p, CPRIME_PP_SEMI, "expected ';' after a function declaration");
@@ -22183,6 +24422,10 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
       // whatever pointer or reference the declarator added.
       if (sp.is_auto && init.type) {
         CprimeType* it = cprime_strip_ref(init.type);
+        if (it && it->kind == CPRIME_TY_ARRAY)
+          it = cprime_ty_ptr(p->c, it->base);
+        else if (it && it->kind == CPRIME_TY_FUNC)
+          it = cprime_ty_ptr(p->c, it);
         if (ty->kind == CPRIME_TY_LREF || ty->kind == CPRIME_TY_RREF) {
           ty = cprime_ty_ref(p->c, it, ty->kind == CPRIME_TY_RREF);
         } else if (ty->kind == CPRIME_TY_PTR) {
@@ -22202,6 +24445,31 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
     } else if (tk_punct(p, CPRIME_PP_LBRACE)) {
       brace_init = 1;
       have_init = 1;
+      if (sp.is_auto) {
+        u32 save_auto = p->at;
+        tk_next(p);                    // '{'
+        if (!tk_punct(p, CPRIME_PP_RBRACE)) {
+          CprimeType* got = cprime_probe_expr_type(p);
+          if (got) {
+            CprimeType* deduced = cprime_strip_ref(got);
+            if (ty && ty->kind == CPRIME_TY_LREF)
+              ty = cprime_ty_ref(p->c, deduced, 0);
+            else if (ty && ty->kind == CPRIME_TY_RREF)
+              ty = cprime_ty_ref(p->c, deduced, 1);
+            else if (ty && ty->kind == CPRIME_TY_PTR)
+              ty = cprime_ty_ptr(p->c, deduced);
+            else {
+              ty = cprime_strip_cv(deduced);
+              if (sp.is_const || sp.is_volatile)
+                ty = cprime_ty_qual(p->c, ty, sp.is_const ? 1 : 0,
+                                    sp.is_volatile ? 1 : 0);
+            }
+            ctor = ty->kind == CPRIME_TY_RECORD ? cprime_find_ctor(ty, 0) : 0;
+            dtor = cprime_find_dtor(ty);
+          }
+        }
+        p->at = save_auto;
+      }
     }
     if (sp.is_typedef) {
       CprimeSym* y = cprime_sym_new(p, d.name, ty, CPRIME_SYM_TYPEDEF);
@@ -22326,6 +24594,32 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
           if (p->ginit_tail) p->ginit_tail->next = pi; else p->ginits = pi;
           p->ginit_tail = pi;
         }
+      } else if (ctor_args) {
+        CprimeStaticGuard guard;
+        cprime_static_guard_begin(p, host, nm, &guard);
+        gen_ctor_call(p, ty, y);
+        if (p->failed) return;
+        cprime_static_guard_end(p, &guard);
+      } else if (brace_init && ty->kind == CPRIME_TY_RECORD && ctor
+                 && !ctor->implicit_body && !ctor->is_defaulted) {
+        CprimeStaticGuard guard;
+        cprime_static_guard_begin(p, host, nm, &guard);
+        u32 open = 0, close = 0, oid = 0, cid = 0;
+        int na = cprime_brace_as_parens(p, &open, &close, &oid, &cid);
+        if (na < 0) {
+          cprime_perr(p, "expected a braced constructor argument list");
+          return;
+        }
+        CprimeSym* ctors[128];
+        u32 nctors = cprime_gather_member_overloads(ty, ty->name, ctors, 128);
+        u32 self = cprime_temp_push(p);
+        cprime_obj_addr(p, y, 0);
+        x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, self), X_AX);
+        gen_ctor_overloads_at(p, ty, ctors, nctors, (int)self + 1);
+        cprime_temp_pop(p);
+        cprime_brace_restore(p, open, close, oid, cid);
+        if (p->failed) return;
+        cprime_static_guard_end(p, &guard);
       } else if (stat_dyn) {
         // The one-time initializer the `=` emitted the guard for: the value (a
         // scalar in RAX/XMM0, or the object the initializer just built) is
@@ -22620,8 +24914,20 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
           // member-call result before the copy path could run.
           if (!cprime_record_assignable(ty, init.type)
               && (!source || source != cprime_strip_cv(ty))) {
-            cprime_perr(p, "no conversion to this class type");
-            return;
+            CprimeSym* cop = source && source->kind == CPRIME_TY_RECORD
+                             ? cprime_find_record_conv(
+                                   p, source, cprime_strip_cv(ty)) : 0;
+            if (!cop && source && source->kind == CPRIME_TY_RECORD)
+              cop = cprime_find_conv_to_sym(
+                  p, source, ty, cprime_strip_cv(ty));
+            if (!cop) {
+              cprime_perr(p, "no conversion to this class type");
+              return;
+            }
+            gen_materialize(p, &init);
+            if (p->failed) return;
+            gen_conv(p, &init, ty);
+            if (p->failed) return;
           }
           // An rvalue source (`static_cast<T&&>(x)`, a function's rvalue
           // reference) picks the move constructor; anything else the copy one.
@@ -22745,6 +25051,22 @@ static void cprime_local_declaration_ex(CprimeP* p, int is_condition, CprimeSym*
           // spilling it to a temp, materializing the home and reloading only
           // to store it again was pure traffic.
           gen_store_home(p, y, ty, init.xmm);
+          if (sp.is_constexpr && init_first && cprime_ce_is_float_type(ty)) {
+            u32 save_at = p->at;
+            int save_failed = p->failed;
+            cstr save_msg = p->err_msg;
+            p->at = init_first;
+            p->ce_last_ty = 0;
+            i64 cv = cprime_const_expr(p);
+            CprimeType* from = p->ce_last_ty;
+            if (!p->failed) {
+              y->enum_val = cprime_ce_convert_scalar(cv, from, ty);
+              y->has_cval = 1;
+            }
+            p->at = save_at;
+            p->failed = save_failed;
+            p->err_msg = save_msg;
+          }
         }
       }
       if (dtor && p->ncleanups < 128) {
@@ -22780,7 +25102,7 @@ static int cprime_cond_decl_look(CprimeP* p) {
     if (t->kind == CPRIME_TK_END) break;
     if (t->kind == CPRIME_TK_PUNCT) {
       u32 id = t->id;
-      if (id == CPRIME_PP_LBRACE && depth == 0 && i > p->at
+      if (id == CPRIME_PP_LBRACE && depth == 0 && i > p->at + 1
           && p->pp->out.v[i - 1].kind == CPRIME_TK_IDENT) {
         return 1;
       }
@@ -23003,7 +25325,41 @@ static void gen_ranged_for(CprimeP* p) {
   int is_auto = sp.is_auto;
   CprimeTypeDecl d;
   d.type = 0; d.name = 0; d.is_abstract = 0; d.scope_name = 0; d.tid = 0;
-  CprimeType* vty = cprime_declarator(p, base, &d);
+  cstr sb_names[16];
+  u32 sb_n = 0;
+  int sb_ref = 0;
+  CprimeType* vty = 0;
+  if (sp.is_auto && (tk_punct(p, CPRIME_PP_LBRACKET)
+                     || tk_punct(p, CPRIME_PP_AMP)
+                     || tk_punct(p, CPRIME_PP_ANDAND))) {
+    if (tk_punct(p, CPRIME_PP_AMP) || tk_punct(p, CPRIME_PP_ANDAND)) {
+      sb_ref = 1;
+      tk_next(p);
+    }
+    if (tk_punct(p, CPRIME_PP_LBRACKET)) {
+      tk_next(p);
+      for (;;) {
+        if (!tk_ident_any(p)) {
+          cprime_perr(p, "expected a name in a range structured binding");
+          return;
+        }
+        if (sb_n < 16) sb_names[sb_n] = tk_dup(p, tk(p));
+        sb_n++;
+        tk_next(p);
+        if (eat_punct(p, CPRIME_PP_COMMA)) continue;
+        break;
+      }
+      if (!eat_punct(p, CPRIME_PP_RBRACKET)) {
+        cprime_perr(p, "expected ']' in a range structured binding");
+        return;
+      }
+      d.name = "..rangeelem";
+      vty = base;
+    } else {
+      p->at--;                       // restore the `&` consumed by the probe
+    }
+  }
+  if (!vty) vty = cprime_declarator(p, base, &d);
   if (p->failed) return;
   if (!d.name) { cprime_perr(p, "a ranged for needs a variable name"); return; }
   expect_punct(p, CPRIME_PP_COLON, "expected ':' in a ranged for");
@@ -23105,8 +25461,13 @@ static void gen_ranged_for(CprimeP* p) {
     }
   }
   if (!elem) elem = &p->c->t_int;
-  if (is_auto) vty = (vty && (vty->kind == CPRIME_TY_LREF || vty->kind == CPRIME_TY_RREF))
-                    ? cprime_ty_ref(p->c, elem, vty->kind == CPRIME_TY_RREF) : elem;
+  if (is_auto) {
+    int want_ref = sb_ref
+                   || (vty && (vty->kind == CPRIME_TY_LREF
+                               || vty->kind == CPRIME_TY_RREF));
+    int want_rref = !sb_ref && vty && vty->kind == CPRIME_TY_RREF;
+    vty = want_ref ? cprime_ty_ref(p->c, elem, want_rref) : elem;
+  }
   // The two iterators, in hidden locals.  A pointer iterator is a plain
   // pointer; a class iterator is an object of the iterator type.
   CprimeSym* pb = 0;
@@ -23165,6 +25526,57 @@ static void gen_ranged_for(CprimeP* p) {
   }
   // The loop variable, bound fresh each pass.
   CprimeSym* var = cprime_local_new(p, d.name, vty);
+  if (sb_n) {
+    if (sb_n > 16) {
+      cprime_perr(p, "too many names in a range structured binding");
+      return;
+    }
+    CprimeMember* smem[16];
+    u32 soffs[16];
+    CprimeType* sety[16];
+    u32 sn = 0;
+    CprimeType* ebase = cprime_strip_cv(elem);
+    if (ebase && ebase->kind == CPRIME_TY_ARRAY) {
+      u64 es = ebase->base && ebase->base->size ? ebase->base->size : 1;
+      for (u32 i = 0; i < sb_n; i++) {
+        smem[i] = 0;
+        soffs[i] = (u32)(i * es);
+        sety[i] = ebase->base;
+      }
+      sn = sb_n;
+    } else if (ebase && ebase->kind == CPRIME_TY_RECORD) {
+      sn = cprime_sb_members(ebase, 0, smem, soffs, 16);
+    }
+    if (sn != sb_n) {
+      cprime_perr(p, "a structured binding has the wrong number of names");
+      return;
+    }
+    for (u32 i = 0; i < sb_n; i++) {
+      CprimeType* mt = smem[i] ? smem[i]->type : sety[i];
+      CprimeType* dty = mt;
+      if (sp.is_const && dty->kind != CPRIME_TY_LREF && dty->kind != CPRIME_TY_RREF)
+        dty = cprime_ty_qual(p->c, dty, 1, 0);
+      CprimeType* rty = dty->kind == CPRIME_TY_LREF || dty->kind == CPRIME_TY_RREF
+                        ? dty : cprime_ty_ref(p->c, dty, 0);
+      CprimeSym* bind = cprime_local_new(p, sb_names[i], rty);
+      if (sb_ref) {
+        gen_addr_of_sym(p, var);
+        x_mov_rm(tbuf(p), X_AX, X_AX, 0);
+      } else {
+        gen_addr_of_sym(p, var);
+      }
+      if (soffs[i]) x_add_ri(tbuf(p), X_AX, (i32)soffs[i]);
+      u32 addrslot = cprime_temp_push(p);
+      x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, addrslot), X_AX);
+      gen_addr_of_sym(p, bind);
+      x_mov_rr(tbuf(p), X_CX, X_AX);
+      gen_load_temp(p, addrslot, 0, X_AX);
+      x_mov_mr(tbuf(p), X_CX, 0, X_AX);
+      cprime_temp_pop(p);
+      bind->is_sb = 1;
+      bind->sb_type = dty;
+    }
+  }
   u32 l_top = x_label(p->fn);
   u32 l_cont = x_label(p->fn);
   u32 l_end = x_label(p->fn);
@@ -24108,9 +26520,58 @@ static void gen_stmt_inner(CprimeP* p) {
         // some instantiations only (`if constexpr (I == 0) return m0;`).
         if (eat_kw(p, CPRIME_KW_CONSTEXPR)) {
           expect_punct(p, CPRIME_PP_LPAREN, "expected '(' after if constexpr");
-          i64 cv = cprime_const_cond(p);
-          if (p->failed) return;
+          int cv = 0;
+          CprimeScope cscope;
+          int opened = 0;
+          if (cprime_cond_decl_look(p)) {
+            cprime_scope_open(&cscope, p->scope);
+            p->scope = &cscope;
+            opened = 1;
+            u32 decl_at = p->at;
+            u32 init_at = 0;
+            int depth = 0;
+            for (u32 i = decl_at; i < p->pp->out.n; i++) {
+              const CprimeTok* t2 = &p->pp->out.v[i];
+              if (t2->kind == CPRIME_TK_END) break;
+              if (t2->kind == CPRIME_TK_PUNCT) {
+                if (t2->id == CPRIME_PP_LPAREN || t2->id == CPRIME_PP_LBRACKET) depth++;
+                else if (t2->id == CPRIME_PP_RPAREN || t2->id == CPRIME_PP_RBRACKET) {
+                  if (!depth) break;
+                  depth--;
+                } else if (!depth && (t2->id == CPRIME_PP_ASSIGN
+                                      || t2->id == CPRIME_PP_LBRACE)) {
+                  init_at = i + 1;
+                  break;
+                }
+              }
+            }
+            CprimeSym* cy = 0;
+            cprime_local_declaration_ex(p, 1, &cy);
+            if (p->failed) { p->scope = cscope.parent; return; }
+            u32 after = p->at;
+            if (init_at) {
+              p->at = init_at;
+              p->ce_last_ty = 0;
+              i64 v = cprime_const_expr(p);
+              if (p->failed) { p->scope = cscope.parent; return; }
+              cv = cprime_ce_to_bool(p, v, p->ce_last_ty);
+              if (cy && cy->type && !cprime_ce_is_float_type(cy->type)) {
+                cy->enum_val = cprime_ce_convert_scalar(v, p->ce_last_ty, cy->type);
+                cy->has_cval = 1;
+              }
+              p->at = after;
+            } else {
+              cprime_perr(p, "a constant condition declaration needs an initializer");
+              p->scope = cscope.parent;
+              return;
+            }
+          } else {
+            i64 v = cprime_const_cond(p);
+            if (p->failed) return;
+            cv = v ? 1 : 0;
+          }
           expect_punct(p, CPRIME_PP_RPAREN, "expected ')'");
+          if (p->failed) { if (opened) p->scope = cscope.parent; return; }
           if (cv) {
             gen_stmt(p);
             if (eat_kw(p, CPRIME_KW_ELSE)) cprime_skip_stmt(p);
@@ -24118,6 +26579,7 @@ static void gen_stmt_inner(CprimeP* p) {
             cprime_skip_stmt(p);
             if (eat_kw(p, CPRIME_KW_ELSE)) gen_stmt(p);
           }
+          if (opened) p->scope = cscope.parent;
           return;
         }
         expect_punct(p, CPRIME_PP_LPAREN, "expected '(' after if");
@@ -24771,7 +27233,9 @@ static void gen_stmt_inner(CprimeP* p) {
           p->scope = &cscope;
           switch_scope = 1;
           switch_clean_mark = p->ncleanups;
-          if (cprime_is_type_tok(p, 0)) {
+          if (eat_punct(p, CPRIME_PP_SEMI)) {
+            // `switch (; value)` has an empty init-statement.
+          } else if (cprime_is_type_tok(p, 0)) {
             cprime_local_declaration(p);
           } else {
             CprimeVal initial;
@@ -24981,28 +27445,17 @@ static void gen_stmt_inner(CprimeP* p) {
             char* keep_use = (char*)cprime_alloc(p->c->arena, uk + 1, 1);
             if (!keep_use) { cprime_perr(p, "out of memory"); return; }
             for (u32 z = 0; z <= uk; z++) keep_use[z] = un[z];
-            CprimeSym* use = cprime_sym_new(p, keep_use, 0, CPRIME_SYM_USING);
-            use->members = target->members;
-            cprime_declare(p, use);
-            for (CprimeSym* m = target->members; m; m = m->next) {
-              if (m->tmpl && m->tmpl->is_class) continue;
-              if (!m->name || cprime_scope_find_in(p->scope, m->name)) continue;
-              int shadowed = 0;
-              for (CprimeScope* qs = p->scope ? p->scope->parent : 0; qs; qs = qs->parent) {
-                if (cprime_scope_find_in(qs, m->name)) { shadowed = 1; break; }
-              }
-              if (shadowed) continue;
-              CprimeSym* imp = cprime_sym_new(p, m->name, m->type, m->kind);
-              imp->asm_name = m->asm_name;
-              imp->tmpl = m->tmpl;
-              imp->members = m->members;
-              imp->is_member = m->is_member;
-              imp->is_static = m->is_static;
-              cprime_declare(p, imp);
-            }
+          CprimeSym* use = cprime_sym_new(p, keep_use, 0, CPRIME_SYM_USING);
+          use->members = target->members;
+          cprime_declare(p, use);
+            cprime_import_using_namespace(p, target, 0, 1);
           }
           while (!tk_punct(p, CPRIME_PP_SEMI) && !tk_end(p)) tk_next(p);
           expect_punct(p, CPRIME_PP_SEMI, "expected ';'");
+          return;
+        }
+        if (cprime_block_using_declaration(p)) {
+          expect_punct(p, CPRIME_PP_SEMI, "expected ';' after a using-declaration");
           return;
         }
         if (tk_ident_any(p)) {
@@ -25020,25 +27473,8 @@ static void gen_stmt_inner(CprimeP* p) {
       default: break;
     }
   }
-  // A declaration in a block: it starts with a type, whether that type is a
-  // keyword or a name the program introduced.
-  if (cprime_is_type_tok(p, 0)) {
-    int declaration_shape = 1;
-    if (t->kind == CPRIME_TK_IDENT
-        && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
-        && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
-      u32 close = cprime_scan_paren_close(p, p->at + 1);
-      declaration_shape = close && close == p->at + 3
-          && (tk_at(p, 2)->kind == CPRIME_TK_IDENT
-              || (tk_at(p, 2)->kind == CPRIME_TK_PUNCT
-                  && (tk_at(p, 2)->id == CPRIME_PP_STAR
-                      || tk_at(p, 2)->id == CPRIME_PP_AMP)))
-          && p->pp->out.v[close].kind == CPRIME_TK_PUNCT
-          && p->pp->out.v[close].id == CPRIME_PP_SEMI;
-    }
-    if (declaration_shape) { cprime_local_declaration(p); return; }
-  }
-  // A label: `name:`
+  // A label is checked before declaration disambiguation: its name may also
+  // name a type (`Label: ::target();`).
   if (t->kind == CPRIME_TK_IDENT && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
       && tk_at(p, 1)->id == CPRIME_PP_COLON) {
     cstr name = tk_dup(p, t);
@@ -25046,6 +27482,69 @@ static void gen_stmt_inner(CprimeP* p) {
     expect_punct(p, CPRIME_PP_COLON, "expected ':'");
     x_bind(p->obj, p->fn, cprime_label_id(p, name, 1));
     return;
+  }
+  if (t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_LPAREN) {
+    gen_expr_stmt(p);
+    return;
+  }
+  // A declaration in a block: it starts with a type, whether that type is a
+  // keyword or a name the program introduced.
+  int global_type_start = 0;
+  if (tk_punct(p, CPRIME_PP_SCOPE) && tk_at(p, 1)->kind == CPRIME_TK_IDENT) {
+    CprimeScope* saved_scope = p->scope;
+    p->scope = &p->file_scope;
+    global_type_start = cprime_is_type_tok(p, 1);
+    p->scope = saved_scope;
+  }
+  // A declaration has a decl-specifier first.  Parentheses can enclose a
+  // declarator after a type, but a statement beginning with `(` is an
+  // expression such as `(Mode::off == Mode::off);`; type probing looks
+  // through the parentheses and otherwise misclassifies it as a declaration.
+  if ((!(t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_LPAREN)
+       && cprime_is_type_tok(p, 0)) || global_type_start) {
+    int declaration_shape = 1;
+    if (t->kind == CPRIME_TK_IDENT
+        && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+        && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+      u32 close = cprime_scan_paren_close(p, p->at + 1);
+      const CprimeTok* inner = tk_at(p, 2);
+      int direct_name = close == p->at + 4 && inner->kind == CPRIME_TK_IDENT
+                        && p->pp->out.v[close].kind == CPRIME_TK_PUNCT
+                        && p->pp->out.v[close].id == CPRIME_PP_SEMI;
+      int grouped_name = 0;
+      if (close) {
+        for (u32 i = p->at + 2; i + 1 < close; i++) {
+          const CprimeTok* q = &p->pp->out.v[i];
+          if (q->kind != CPRIME_TK_PUNCT
+              || (q->id != CPRIME_PP_STAR && q->id != CPRIME_PP_AMP))
+            continue;
+          const CprimeTok* name = &p->pp->out.v[i + 1];
+          if (name->kind == CPRIME_TK_IDENT) grouped_name = 1;
+          break;
+        }
+      }
+      declaration_shape = close && (direct_name || grouped_name);
+    }
+    if (declaration_shape) {
+      int depth = 0;
+      for (u32 scan = p->at; scan < p->pp->out.n; scan++) {
+        const CprimeTok* q = &p->pp->out.v[scan];
+        if (q->kind == CPRIME_TK_END) break;
+        if (q->kind != CPRIME_TK_PUNCT) continue;
+        if (q->id == CPRIME_PP_LPAREN || q->id == CPRIME_PP_LBRACKET
+            || q->id == CPRIME_PP_LBRACE) { depth++; continue; }
+        if (q->id == CPRIME_PP_RPAREN || q->id == CPRIME_PP_RBRACKET
+            || q->id == CPRIME_PP_RBRACE) { if (depth) depth--; continue; }
+        if (depth) continue;
+        if (q->id == CPRIME_PP_EQEQ || q->id == CPRIME_PP_NE
+            || q->id == CPRIME_PP_LE || q->id == CPRIME_PP_GE) {
+          declaration_shape = 0;
+          break;
+        }
+        if (q->id == CPRIME_PP_ASSIGN || q->id == CPRIME_PP_SEMI) break;
+      }
+    }
+    if (declaration_shape) { cprime_local_declaration(p); return; }
   }
   gen_expr_stmt(p);
 }
@@ -25252,9 +27751,65 @@ static CprimeSym* cprime_find_conv_to_sym(CprimeP* p, CprimeType* cls, CprimeTyp
   char nm[96];
   cprime_conv_op_name(pt, nm, sizeof(nm));
   CprimeSym* f = cprime_find_conv_op(p, cls, nm);
-  if (f) return f;
+  if (f && f->kind != CPRIME_SYM_TEMPLATE) return f;
   cprime_conv_op_name(refer, nm, sizeof(nm));
-  return cprime_find_conv_op(p, cls, nm);
+  f = cprime_find_conv_op(p, cls, nm);
+  if (f && f->kind != CPRIME_SYM_TEMPLATE) return f;
+  // A conversion to a derived class converts to any of its bases as the
+  // standard conversion after the user-defined step (`operator C&` reaching a
+  // `B&` parameter when C derives from B).
+  if (cls->def) {
+    CprimeType* want = cprime_strip_cv(cprime_strip_ref(refer));
+    for (CprimeSym* y = cls->def->members; y; y = y->next) {
+      if (y->kind == CPRIME_SYM_TEMPLATE || !y->name
+          || !cprime_eq_n(y->name, "operator ", 9)
+          || !y->type || y->type->kind != CPRIME_TY_FUNC || y->type->nparams)
+        continue;
+      CprimeType* got = cprime_strip_cv(cprime_strip_ref(y->type->ret));
+      if (got == want
+          || (got && want && got->kind == CPRIME_TY_RECORD
+              && want->kind == CPRIME_TY_RECORD && cprime_is_base_of(got, want))
+          || (want && want->kind == CPRIME_TY_BOOL && got
+              && (got->kind == CPRIME_TY_PTR
+                  || got->kind == CPRIME_TY_MEMBERPTR)))
+        return y;
+    }
+  }
+  if (cls->def) {
+    CprimeType* targets[2];
+    targets[0] = pt;
+    targets[1] = refer;
+    for (CprimeSym* y = cls->def->members; y; y = y->next) {
+      if (y->kind != CPRIME_SYM_TEMPLATE || !y->is_operator || !y->tmpl
+          || !y->tmpl->pattern || y->tmpl->pattern->kind != CPRIME_TY_FUNC
+          || y->tmpl->nparams < 1 || y->tmpl->nparams > CPRIME_TPL_MAX) continue;
+      for (u32 ti = 0; ti < 2; ti++) {
+        if (!targets[ti]) continue;
+        CprimeType* binds[CPRIME_TPL_MAX];
+        for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = 0;
+        if (!cprime_tmpl_deduce(p, y->tmpl->pattern->ret, targets[ti],
+                                y->tmpl, binds)) continue;
+        CprimeSym* inst = cprime_instantiate_member(
+            p, y, binds, y->tmpl->nparams, 0, 0, 0);
+        if (inst) return inst;
+      }
+    }
+  }
+  return 0;
+}
+
+// Expression-name lookup chooses the ordinary entity when a type with the same
+// spelling is also visible (typically through a using-declaration importing a
+// tag and a function/variable together).
+static CprimeSym* cprime_find_value_name(CprimeP* p, const CprimeTok* name) {
+  if (!p || !name) return 0;
+  u32 h = cprime_name_hash_n(name->text, name->len) | 1u;
+  for (CprimeScope* s = p->scope; s; s = s->parent) {
+    CprimeSym* value = cprime_scope_find_tok_role(s, name, h, 0);
+    if (value) return value;
+    if (cprime_scope_find_tok_role(s, name, h, 1)) return 0;
+  }
+  return cprime_scope_find_tok_role(&p->file_scope, name, h, 0);
 }
 
 // The *converting constructor* of `cls` for a value of type `from`: the
@@ -25408,6 +27963,22 @@ static int cprime_types_same(CprimeType* a, CprimeType* b) {
       if (a->enum_vals && a->enum_vals == b->enum_vals) return 1;
       return a->name && b->name && str_eq(a->name, b->name);
     case CPRIME_TY_RECORD:
+      if (a->pfx && b->pfx && str_eq(a->pfx, b->pfx)) return 1;
+      if (a->def && b->def && a->def == b->def) return 1;
+      // A template instance's tag name carries the specialization digest before
+      // its body is replayed.  Compare that identity even while one of the two
+      // record nodes is still lazy/incomplete; falling back to the bare template
+      // name would equate `V<bool>` with `V<size_t>`.
+      {
+        int ad = 0, bd = 0;
+        for (cstr q = a->def ? a->def->name : 0; q && *q; q++)
+          if (*q == '$') { ad = 1; break; }
+        for (cstr q = b->def ? b->def->name : 0; q && *q; q++)
+          if (*q == '$') { bd = 1; break; }
+        if (ad || bd)
+          return ad && bd && a->def->name && b->def->name
+              && str_eq(a->def->name, b->def->name);
+      }
       // Repeated opaque declarations (`struct _iobuf;` in CL's platform
       // headers) can produce separate incomplete nodes for the same tag.
       // A function declaration and its call site must still agree on `FILE*`.
@@ -25514,7 +28085,13 @@ static u32 cprime_rank_one(CprimeP* p, CprimeType* A, CprimeType* P, int a_null)
   // (the `T C::*` data-member rule, which binds the function type as its member)
   // would win it.  Probe `build/inv5`.
   if (Ab->kind == CPRIME_TY_MEMBERPTR || P->kind == CPRIME_TY_MEMBERPTR) {
-    if (Ab->kind != P->kind) return CPRIME_RK_NONE;
+    if (Ab->kind != P->kind) {
+      // A member pointer has a standard boolean conversion; do not let the
+      // member-pointer conversion branch veto the bool row below.
+      if (P->kind == CPRIME_TY_BOOL && Ab->kind == CPRIME_TY_MEMBERPTR)
+        return CPRIME_RK_CONV;
+      return CPRIME_RK_NONE;
+    }
     CprimeType* am = cprime_strip_cv(Ab);
     CprimeType* mt = cprime_strip_cv(P);
     if (!am->mp_member || !mt->mp_member
@@ -25554,6 +28131,16 @@ static u32 cprime_rank_one(CprimeP* p, CprimeType* A, CprimeType* P, int a_null)
     if (Ab->base && P->base && Ab->base->kind == CPRIME_TY_FUNC
         && P->base->kind == CPRIME_TY_FUNC) {
       return cprime_types_same(Ab->base, P->base) ? CPRIME_RK_EXACT : CPRIME_RK_NONE;
+    }
+    // Multi-level qualification: `char**` converts to `const char* const*`
+    // because the intermediate pointer is itself const-qualified, while
+    // `const char**` is not a valid conversion.  The guard on P's intermediate
+    // cv is exactly that distinction.
+    if (Ab->base && P->base && Ab->base->kind == CPRIME_TY_PTR
+        && P->base->kind == CPRIME_TY_PTR
+        && (P->base->flags & (CPRIME_TF_CONST | CPRIME_TF_VOLATILE))) {
+      u32 nested = cprime_rank_one(p, Ab->base, P->base, 0);
+      if (nested >= CPRIME_RK_CONV) return CPRIME_RK_CONV;
     }
     // `T*` reaches `void*` by the pointer conversion ([conv.ptr]/2); the reverse
     // is not a conversion at all - `void*` needs a cast to become `int*`.  The
@@ -25818,25 +28405,14 @@ static u32 cprime_gather_scope_overloads(CprimeScope* s, cstr name, CprimeSym** 
 static u32 cprime_gather_adl_ops(CprimeP* p, cstr name, CprimeType** tys, u32 nty,
                              CprimeSym** out, u32 cap) {
   u32 n = 0;
-  for (u32 i = 0; i < nty; i++) {
-    CprimeType* at = cprime_strip_cv(cprime_strip_ref(tys[i]));
-    if (!at || (at->kind != CPRIME_TY_RECORD && at->kind != CPRIME_TY_ENUM)
-        || !at->name || !at->name[0]) continue;
-    char nb[128];
-    u32 k = 0;
-    for (u32 q = 0; at->name[q] && at->name[q] != '$' && k + 1 < sizeof(nb); q++) {
-      nb[k++] = at->name[q];
-    }
-    nb[k] = 0;
-    CprimeScope* sc = cprime_class_decl_scope(p, nb);
-    if (!sc) continue;
-    CprimeSym* adlv[32];
-    u32 na = cprime_gather_scope_overloads(sc, name, adlv, 32);
-    for (u32 z = 0; z < na && n < cap; z++) {
-      int dup = 0;
-      for (u32 q = 0; q < n; q++) if (out[q] == adlv[z]) dup = 1;
-      if (!dup) out[n++] = adlv[z];
-    }
+  CprimeSym* add[128];
+  u32 na = 0;
+  for (u32 i = 0; i < nty && na < 128; i++)
+    cprime_adl_consider_type(p, tys[i], name, add, &na, 0);
+  for (u32 i = 0; i < na && n < cap; i++) {
+    int dup = 0;
+    for (u32 j = 0; j < n; j++) if (out[j] == add[i]) { dup = 1; break; }
+    if (!dup) out[n++] = add[i];
   }
   return n;
 }
@@ -25898,19 +28474,23 @@ static u32 cprime_gather_owner_overloads(CprimeSym* owner, cstr name, CprimeSym*
       if (!dup && n < cap) out[n++] = c;
     }
   }
-  if (n) return n;
   if (owner->kind == CPRIME_SYM_NAMESPACE) {
     // Inline and unnamed child namespaces make their functions visible through
     // this namespace; a qualified call must gather their overloads too.
     for (CprimeSym* child = owner->members; child; child = child->next) {
       if (child->kind != CPRIME_SYM_NAMESPACE) continue;
       if (!child->is_inline && child->name && child->name[0]) continue;
-      u32 add = cprime_gather_owner_overloads(child, name, n < cap ? out + n : out,
-                                          n < cap ? cap - n : 0);
-      n += add;
+      CprimeSym* nested[128];
+      u32 add = cprime_gather_owner_overloads(child, name, nested, 128);
+      for (u32 i = 0; i < add; i++) {
+        int dup = 0;
+        for (u32 j = 0; j < n; j++) if (out[j] == nested[i]) dup = 1;
+        if (!dup && n < cap) out[n++] = nested[i];
+      }
     }
     if (n) return n;
   }
+  if (n) return n;
   // A *class* owner keeps its members on the record, not in a symbol list: a
   // qualified call `C::f(x)` has to offer every `f` the class declares, exactly
   // as `obj.f(x)` does.  Reading only the symbol's own list left one member -
@@ -26163,6 +28743,17 @@ static int cprime_shape_generic_count(CprimeType* t, int depth) {
   }
 }
 
+static u32 cprime_type_cv_count(CprimeType* t, u32 depth) {
+  if (!t || depth > 16) return 0;
+  u32 n = (t->flags & CPRIME_TF_CONST) ? 1u : 0u;
+  if (t->flags & CPRIME_TF_VOLATILE) n++;
+  if (t->kind == CPRIME_TY_PTR || t->kind == CPRIME_TY_LREF
+      || t->kind == CPRIME_TY_RREF || t->kind == CPRIME_TY_ARRAY
+      || t->kind == CPRIME_TY_MEMBERPTR)
+    n += cprime_type_cv_count(t->base, depth + 1);
+  return n;
+}
+
 // Is function template `a` at least as specialized as `b` ([temp.func.order])?
 // Every parameter shape must be at least as specific.  `a` is *more* specialized
 // than `b` when this holds one way and not the other.
@@ -26236,6 +28827,15 @@ static int cprime_cand_better(CprimeP* p, const u32* ra, const u32* rb, u32 n, C
     CprimeType* rarec = cprime_param_record(pa);
     CprimeType* rbrec = cprime_param_record(pb);
     CprimeType* arec = cprime_param_record(argt[i]);
+    if (arec && arec->def) {
+      for (CprimeSym* cv = arec->def->members; cv; cv = cv->next) {
+        if (!cv->name || !cprime_eq_n(cv->name, "operator ", 9)
+            || !cv->type || cv->type->kind != CPRIME_TY_FUNC || cv->type->nparams)
+          continue;
+        CprimeType* produced = cprime_param_record(cv->type->ret);
+        if (produced) { arec = produced; break; }
+      }
+    }
     // `cprime_is_base_of(derived, base)`: the second argument is the base.
     int aok = rarec && arec && rarec != arec && cprime_base_count(arec, rarec) == 1;
     int bok = rbrec && arec && rbrec != arec && cprime_base_count(arec, rbrec) == 1;
@@ -26264,6 +28864,12 @@ static int cprime_cand_better(CprimeP* p, const u32* ra, const u32* rb, u32 n, C
     if (ap && bs && bs->kind == CPRIME_TY_BOOL) return 1;
     if (bp && as && as->kind == CPRIME_TY_BOOL) return 0;
     if (av != bv) return bv;
+    if (ap && bp && pa && pb
+        && pa->kind == CPRIME_TY_PTR && pb->kind == CPRIME_TY_PTR) {
+      u32 acv = cprime_type_cv_count(pa, 0);
+      u32 bcv = cprime_type_cv_count(pb, 0);
+      if (acv != bcv) return acv < bcv;
+    }
   }
   // Equal conversion rows: CPrime prefers the overload whose written parameter
   // count matches the call over one that must fill a trailing default.
@@ -26290,8 +28896,8 @@ static int cprime_cand_better(CprimeP* p, const u32* ra, const u32* rb, u32 n, C
   }
   // A non-const member beats a const one, so `obj[i]` prefers the mutating
   // overload on a mutable object (the const-qualification row of the table).
-  int ac = (a->is_member && a->type && a->type->is_const_member) ? 1 : 0;
-  int bc = (b->is_member && b->type && b->type->is_const_member) ? 1 : 0;
+  int ac = (a->type && a->type->is_const_member) ? 1 : 0;
+  int bc = (b->type && b->type->is_const_member) ? 1 : 0;
   if (ac != bc) return bc;
   return 0;
 }
@@ -26704,6 +29310,175 @@ static int cprime_simd_intrinsic(CprimeP* p, cstr name, CprimeType* ftype,
   return 1;
 }
 
+static int cprime_sym_tree_contains(CprimeSym* head, CprimeSym* target, u32 depth) {
+  if (!head || !target || depth > 12) return 0;
+  for (CprimeSym* m = head; m; m = m->next) {
+    if (m == target) return 1;
+    if (m->members && cprime_sym_tree_contains(m->members, target, depth + 1))
+      return 1;
+    if (m->type && m->type->kind == CPRIME_TY_RECORD && m->type->def
+        && m->type->def->members
+        && cprime_sym_tree_contains(m->type->def->members, target, depth + 1))
+      return 1;
+  }
+  return 0;
+}
+
+static CprimeSym* cprime_namespace_containing_sym(CprimeSym* ns,
+                                                   CprimeSym* target, u32 depth) {
+  if (!ns || !target || ns->kind != CPRIME_SYM_NAMESPACE || depth > 8) return 0;
+  if (ns->members && cprime_sym_tree_contains(ns->members, target, 0)) return ns;
+  for (CprimeSym* child = ns->members; child; child = child->next) {
+    if (child->kind != CPRIME_SYM_NAMESPACE) continue;
+    CprimeSym* owner = cprime_namespace_containing_sym(child, target, depth + 1);
+    if (owner) return child->is_inline ? ns : owner;
+  }
+  return 0;
+}
+
+static void cprime_adl_add_owner(CprimeP* p, CprimeSym* owner, cstr cname,
+                                 CprimeSym** allc, u32* nall) {
+  if (!owner || !owner->members || !cname) return;
+  CprimeSym* add[128];
+  u32 na = cprime_gather_owner_overloads(owner, cname, add, 128);
+  for (u32 i = 0; i < na && *nall < 128; i++) {
+    int dup = 0;
+    for (u32 j = 0; j < *nall; j++)
+      if (allc[j] == add[i]) { dup = 1; break; }
+    if (!dup) allc[(*nall)++] = add[i];
+  }
+}
+
+static void cprime_adl_add_scope(CprimeP* p, CprimeScope* scope, cstr cname,
+                                 CprimeSym** allc, u32* nall) {
+  if (!scope || !cname) return;
+  CprimeSym* add[128];
+  u32 na = cprime_gather_scope_overloads(scope, cname, add, 128);
+  for (u32 i = 0; i < na && *nall < 128; i++) {
+    int dup = 0;
+    for (u32 j = 0; j < *nall; j++)
+      if (allc[j] == add[i]) { dup = 1; break; }
+    if (!dup) allc[(*nall)++] = add[i];
+  }
+  (void)p;
+}
+
+static void cprime_adl_consider_type(CprimeP* p, CprimeType* t, cstr cname,
+                                     CprimeSym** allc, u32* nall, u32 depth) {
+  if (!p || !t || !cname || depth > 12) return;
+  t = cprime_strip_cv(cprime_strip_ref(t));
+  while (t && t->kind == CPRIME_TY_PTR)
+    t = cprime_strip_cv(t->base);
+  if (!t || (t->kind != CPRIME_TY_RECORD && t->kind != CPRIME_TY_ENUM)) return;
+  CprimeSym* owner = t->pfx
+      ? cprime_adl_namespace_from_prefix(p, t->pfx) : 0;
+  CprimeScope* decl_scope = 0;
+  if (!owner && t->name && t->name[0]) {
+    char nb[128];
+    u32 k = 0;
+    for (u32 q = 0; t->name[q] && t->name[q] != '$' && k + 1 < sizeof(nb); q++)
+      nb[k++] = t->name[q];
+    nb[k] = 0;
+    CprimeScope* sc = cprime_class_decl_scope(p, nb);
+    if (sc && sc->ns_owner) owner = sc->ns_owner;
+    else if (sc) decl_scope = sc;
+  }
+  if (owner) cprime_adl_add_owner(p, owner, cname, allc, nall);
+  else if (decl_scope) cprime_adl_add_scope(p, decl_scope, cname, allc, nall);
+  if (t->kind != CPRIME_TY_RECORD) return;
+  CprimeClassInstance* ci = cprime_cinst_by_type(p, t);
+  if (ci && ci->tm) {
+    for (u32 i = 0; i < ci->nargs && i < 8; i++) {
+      CprimeType* a = ci->args[i];
+      if (a && a->kind == CPRIME_TY_TYPEREF && a->tmpl_sym) {
+        CprimeSym* arg_ns = 0;
+        for (CprimeSym* ns = p->file_scope.first; ns; ns = ns->next) {
+          if (ns->kind != CPRIME_SYM_NAMESPACE) continue;
+          arg_ns = cprime_namespace_containing_sym(ns, a->tmpl_sym, 0);
+          if (arg_ns) break;
+        }
+        if (arg_ns) cprime_adl_add_owner(p, arg_ns, cname, allc, nall);
+      } else {
+        cprime_adl_consider_type(p, a, cname, allc, nall, depth + 1);
+      }
+    }
+  }
+  for (u32 i = 0; i < t->nbases; i++)
+    cprime_adl_consider_type(p, t->bases[i].ty, cname, allc, nall, depth + 1);
+  if (t->base) cprime_adl_consider_type(p, t->base, cname, allc, nall, depth + 1);
+}
+
+// A function name used as a call argument is an overload set, not a typed
+// runtime value.  A target parameter of function type selects its unique
+// specialization or overload ([over.over]/4); both the binder and the call
+// emitter need the same recognition rule.
+static int cprime_val_is_function_designator(CprimeVal* v) {
+  if (!v) return 0;
+  CprimeSym* s = v->overload_sym ? v->overload_sym : v->sym;
+  if (!s) return 0;
+  if (s->kind == CPRIME_SYM_TEMPLATE)
+    return s->tmpl && !s->tmpl->is_class && !s->tmpl->is_var
+        && s->tmpl->pattern && s->tmpl->pattern->kind == CPRIME_TY_FUNC;
+  if ((s->kind == CPRIME_SYM_FUNC
+       || (s->kind == CPRIME_SYM_MEMBER && s->is_static))
+      && s->type && cprime_strip_cv(s->type)->kind == CPRIME_TY_FUNC)
+    return 1;
+  return 0;
+}
+
+// Select the function or specialization denoted by `arg` for a concrete target
+// parameter type.  `target` may be a pointer to function or a reference to one.
+static CprimeSym* cprime_select_function_target(CprimeP* p, CprimeType* target,
+                                                CprimeVal* arg) {
+  if (!cprime_val_is_function_designator(arg)) return 0;
+  CprimeType* want = cprime_strip_cv(cprime_strip_ref(target));
+  if (want && want->kind == CPRIME_TY_PTR)
+    want = cprime_strip_cv(want->base);
+  if (!want || want->kind != CPRIME_TY_FUNC) return 0;
+
+  CprimeSym* source = arg->overload_sym ? arg->overload_sym : arg->sym;
+  CprimeSym* cands[64];
+  u32 nc = 0;
+  int partial_tid = arg->type && arg->type->kind == CPRIME_TY_OVERLOAD;
+  if (partial_tid && source->name) {
+    if (arg->type->ntv_sym)
+      nc = cprime_gather_owner_overloads(
+          arg->type->ntv_sym, source->name, cands, 64);
+    else
+      nc = cprime_gather_overloads(p, source->name, cands, 64);
+  } else if (source->own_cls && source->name) {
+    nc = cprime_gather_member_overloads(
+        cprime_strip_cv(source->own_cls), source->name, cands, 64);
+  } else if (source->name) {
+    nc = cprime_gather_overloads(p, source->name, cands, 64);
+  }
+  if (!nc) cands[nc++] = source;
+
+  CprimeVal* save_vals = p->call_bind_vals;
+  p->call_bind_vals = 0;
+  CprimeSym* hit = 0;
+  for (u32 i = 0; i < nc && !hit; i++) {
+    CprimeSym* c = cands[i];
+    if (!c) continue;
+    if (c->kind == CPRIME_SYM_TEMPLATE) {
+      if (!c->tmpl || c->tmpl->is_class || c->tmpl->is_var
+          || !c->tmpl->pattern || c->tmpl->pattern->kind != CPRIME_TY_FUNC)
+        continue;
+      CprimeType** expl = partial_tid ? arg->type->pelts : 0;
+      u32 nexpl = partial_tid ? arg->type->npelt : 0;
+      c = cprime_instantiate_ex(p, c, expl, nexpl,
+                                want->params, 0, want->nparams);
+      if (!c || p->failed) { p->failed = 0; continue; }
+    }
+    if (!c->type) continue;
+    CprimeType* have = cprime_strip_cv(cprime_strip_ref(c->type));
+    if (have && have->kind == CPRIME_TY_PTR) have = cprime_strip_cv(have->base);
+    if (cprime_sig_type_same(have, want)) hit = c;
+  }
+  p->call_bind_vals = save_vals;
+  return hit;
+}
+
 // Emit a call whose arguments are already evaluated into frame temporaries.
 // Both an ordinary call and an overloaded-operator call arrive here, so there
 // is one register pass and one ABI surface.
@@ -26728,13 +29503,15 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
   p->capture_call = 0;             // conversions may recurse into another call
   // The argument types, read once so argument-dependent lookup can run before
   // the candidate table is walked (they are also what the table is walked with).
-  CprimeType* argt[32];
-  CprimeType* argo[32];
-  u8 argrv[32];
-  u8 arglv[32];
-  u8 argnull[32];
-  if (nargs > 32) { cprime_perr(p, "more than thirty-two arguments"); return; }
+  CprimeType* argt[64];
+  CprimeType* argo[64];
+  CprimeSym* resolved_func[64];
+  u8 argrv[64];
+  u8 arglv[64];
+  u8 argnull[64];
+  if (nargs > 64) { cprime_perr(p, "more than sixty-four arguments"); return; }
   for (u32 i = 0; i < nargs; i++) {
+    resolved_func[i] = 0;
     argo[i] = argv[i].type;
     argt[i] = argo[i];
     // An *array* argument decays to a pointer to its element ([conv.array]):
@@ -26794,38 +29571,32 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
   if (cands) {
     for (u32 i = 0; i < ncands && i < 128; i++) allc[nall++] = cands[i];
   }
-  if (cname && nargs && this_slot == 0) {
-    for (u32 i = 0; i < nargs && nall < 128; i++) {
-      CprimeType* at = cprime_strip_cv(cprime_strip_ref(argt[i]));
-      // A pointer to a class contributes that class's associated namespace
-      // ([basic.lookup.argdep]/2), which is how a hidden-friend stream overload
-      // such as `clStreamWrite(const clString*, ...)` is found.
-      while (at && at->kind == CPRIME_TY_PTR) at = cprime_strip_cv(at->base);
-      if (!at || (at->kind != CPRIME_TY_RECORD && at->kind != CPRIME_TY_ENUM)
-          || !at->name || !at->name[0]) continue;
-      // A class-template instance is named `S$int#3`: the scope search uses the
-      // template's own name.
-      char nb[128];
-      u32 k = 0;
-      for (u32 q = 0; at->name[q] && at->name[q] != '$' && k + 1 < sizeof(nb); q++) {
-        nb[k++] = at->name[q];
+  if (cname && nargs && this_slot == 0 && !p->call_no_adl) {
+    int suppress_adl = 0;
+    for (u32 i = 0; i < nall; i++)
+      if (allc[i] && allc[i]->blocks_adl) { suppress_adl = 1; break; }
+    if (!suppress_adl)
+      for (u32 i = 0; i < nargs && nall < 128; i++) {
+        cprime_adl_consider_type(p, argt[i], cname, allc, &nall, 0);
+        if (cprime_val_is_function_designator(&argv[i])) {
+          CprimeSym* src = argv[i].overload_sym
+                           ? argv[i].overload_sym : argv[i].sym;
+          if (src && src->name) {
+            for (CprimeSym* ns = p->file_scope.first;
+                 ns && nall < 128; ns = ns->next) {
+              if (ns->kind != CPRIME_SYM_NAMESPACE) continue;
+              int member = 0;
+              for (CprimeSym* m = ns->members; m; m = m->next) {
+                if (m->name && str_eq(m->name, src->name)) {
+                  member = 1;
+                  break;
+                }
+              }
+              if (member) cprime_adl_add_owner(p, ns, cname, allc, &nall);
+            }
+          }
+        }
       }
-      nb[k] = 0;
-      CprimeScope* sc = cprime_class_decl_scope(p, nb);
-      if (!sc) continue;
-      // The definition-time lookup can already have found a fallback
-      // (`clStreamWrite<T>`); ADL still contributes every overload declared
-      // for the operand's class.  CL's stream families have more than 32
-      // overloads, so a 32-entry window dropped the dependent operand's
-      // matching type before ranking.
-      static CprimeSym* adlv[128];
-      u32 na = cprime_gather_scope_overloads(sc, cname, adlv, 128);
-      for (u32 z = 0; z < na && nall < 128; z++) {
-        int dup = 0;
-        for (u32 q = 0; q < nall; q++) if (allc[q] == adlv[z]) dup = 1;
-        if (!dup) allc[nall++] = adlv[z];
-      }
-    }
   }
   // A named call that resolved to nothing at all is a diagnostic.  It used to
   // fall through to the indirect-call arm below, which loads the callee's
@@ -26860,6 +29631,9 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
     CprimeSym* conc[128];
     CprimeTmpl* conc_tmpl[128];
     u32 nconc = 0;
+    int subst_failed = 0;
+    cstr subst_msg = 0, subst_file = 0;
+    u32 subst_line = 0, subst_col = 0;
     for (u32 i = 0; i < nall && i < 128; i++) {
       CprimeSym* add = allc[i];
       CprimeTmpl* add_tmpl = 0;
@@ -26867,9 +29641,26 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
         add_tmpl = allc[i]->tmpl;
         CprimeTmplInstance* instances_before = p->tinsts;
         p->defer_return_probe++;
+        CprimeVal* save_bind_vals = p->call_bind_vals;
+        p->call_bind_vals = argv;
         add = cprime_instantiate_ex(p, allc[i], exargs, nexargs, argo, arglv, nargs);
+        p->call_bind_vals = save_bind_vals;
         p->defer_return_probe--;
-        if (!add) continue;
+        if (!add || p->failed) {
+          // Signature substitution is in the immediate context of overload
+          // resolution.  Keep its diagnostic only as a last-resort fallback;
+          // another candidate may still make this a valid call.
+          if (!subst_failed) {
+            subst_failed = 1;
+            subst_msg = p->err_msg;
+            subst_line = p->err_line;
+            subst_col = p->err_col;
+            subst_file = p->err_file;
+          }
+          p->failed = 0;
+          p->err_msg = 0;
+          continue;
+        }
         // Gathered template candidates are only possibilities until the rank
         // table chooses one.  A newly created loser must remain unused so an
         // invalid body for this argument list is not diagnosed: CL's
@@ -26907,6 +29698,24 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
         }
         if (is_duplicate_instance || exargs) continue;
       }
+      // A function/template name supplied as an argument is selected by the
+      // candidate's now-concrete target parameter.  Updating the ranking type
+      // here lets the ordinary conversion table compare the selected function
+      // signature instead of the overload set's uninstantiated placeholder.
+      if (add && add->type && add->type->kind == CPRIME_TY_FUNC) {
+        for (u32 ai = 0; ai < nargs && ai < add->type->nparams; ai++) {
+          CprimeSym* picked =
+              cprime_select_function_target(p, add->type->params[ai], &argv[ai]);
+          if (!picked) continue;
+          resolved_func[ai] = picked;
+          CprimeType* want = cprime_strip_cv(cprime_strip_ref(add->type->params[ai]));
+          CprimeType* valtype = want && want->kind == CPRIME_TY_PTR
+                                ? cprime_ty_ptr(p->c, picked->type)
+                                : picked->type;
+          argo[ai] = valtype;
+          argt[ai] = valtype;
+        }
+      }
       // A member called on a const object must be a const member: the
       // cv-qualification row of the overload table.
       if (obj_const && add->is_member && !add->is_static
@@ -26942,7 +29751,7 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
         // linker name but are distinct candidates for overload selection.
         if (!add_tmpl && !conc_tmpl[k]
             && conc[k]->type && add->type
-            && cprime_types_same(conc[k]->type, add->type)) { dup = 1; break; }
+            && cprime_sig_type_same(conc[k]->type, add->type)) { dup = 1; break; }
         if (!add_tmpl && !conc_tmpl[k]
             && conc[k]->asm_name && add->asm_name
             && str_eq(conc[k]->asm_name, add->asm_name)
@@ -26985,6 +29794,14 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
       if (!dup && nconc < 128) { conc_tmpl[nconc] = add_tmpl; conc[nconc++] = add; }
     }
     if (nconc == 0) {
+      if (subst_failed) {
+        p->failed = 1;
+        p->err_msg = subst_msg;
+        p->err_line = subst_line;
+        p->err_col = subst_col;
+        p->err_file = subst_file;
+        return;
+      }
       cprime_why_call(p, cname, argt, nargs, 0, 0, 0);
       cprime_perr(p, "no function template or overload matches this call");
       return;
@@ -27089,6 +29906,29 @@ static void gen_call_emit(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u32 nc
       if (selected->fn) selected->fn->used = 1;
       selected->selected = 1;
     }
+  }
+  // Materialize the selected function address into the argument slot.  A bare
+  // function-template name emitted no relocation while its overload set was
+  // still unresolved, so this is also what removes any placeholder value that
+  // the ordinary argument materializer left in the slot.
+  for (u32 i = 0; i < nargs; i++) {
+    CprimeType* pt = (csym && csym->type && csym->type->kind == CPRIME_TY_FUNC
+                      && i < csym->type->nparams)
+                     ? csym->type->params[i] : 0;
+    CprimeSym* picked = cprime_select_function_target(p, pt, &argv[i]);
+    if (picked) resolved_func[i] = picked;
+    if (!resolved_func[i]) continue;
+    picked = resolved_func[i];
+    x_lea_sym(p->obj, X_AX, cprime_sym_index(p, picked->asm_name), 0);
+    x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, argslots[i]), X_AX);
+    CprimeType* want = pt ? cprime_strip_cv(cprime_strip_ref(pt)) : 0;
+    argv[i].type = want && want->kind == CPRIME_TY_PTR
+                   ? cprime_ty_ptr(p->c, picked->type) : picked->type;
+    argv[i].lval = 0;
+    argv[i].home = 0;
+    argv[i].sym = picked;
+    argv[i].overload_sym = 0;
+    resolved_func[i]->used = 1;
   }
   cprime_deduce_call_return(p, csym);
   if (p->failed) return;
@@ -27742,7 +30582,7 @@ static int cprime_expand_call_arg(CprimeP* p, u32* argslots, u32* argaddrs, Cpri
   }
   u32 after = ell + 1;
   for (u32 e = 0; e < count; e++) {
-    if (*nargs >= 32) { cprime_perr(p, "more than thirty-two arguments"); return 1; }
+    if (*nargs >= 64) { cprime_perr(p, "more than sixty-four arguments"); return 1; }
     p->at = from;
     CprimeScope sc;
     cprime_scope_open(&sc, p->scope);
@@ -28085,23 +30925,25 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
       callee_slot = 0xFFFFFFFFu;
     }
   }
-  u32 argslots[32];
-  u32 argaddrs[32];         // the object's address, for a by-reference parameter
-  CprimeVal argv[32];
-  CprimeSym* argobjs[32];       // the temporary each argument *is*, for elision
+  u32 argslots[64];
+  u32 argaddrs[64];         // the object's address, for a by-reference parameter
+  CprimeVal argv[64];
+  CprimeSym* argobjs[64];       // the temporary each argument *is*, for elision
   u32 nargs = 0;
-  for (u32 i = 0; i < 32; i++) argobjs[i] = 0;
-  for (u32 i = 0; i < nprefix && nargs < 32; i++) {
+  for (u32 i = 0; i < 64; i++) argobjs[i] = 0;
+  for (u32 i = 0; i < nprefix && nargs < 64; i++) {
     CprimeVal a = prefix[i];
     a.lval_arg = (u8)((a.lval && !a.rv && !a.prv) ? 1 : 0);
     argaddrs[nargs] = 0;
-    if (a.lval) {
+    int unresolved_function = cprime_val_is_function_designator(&a);
+    if (a.lval && !unresolved_function) {
       argaddrs[nargs] = cprime_temp_push(p) + 1;
       gen_lvalue_addr(p, &a);
       x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, argaddrs[nargs] - 1), X_AX);
       a.sym = 0;
     }
-    cprime_materialize_call_arg(p, &a);
+    if (!unresolved_function) cprime_materialize_call_arg(p, &a);
+    else x_xor_rr32(tbuf(p), X_AX, X_AX);
     if (p->failed) return;
     argslots[nargs] = cprime_temp_push(p);
     gen_save_to_temp(p, &a, argslots[nargs]);
@@ -28111,7 +30953,7 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
   expect_punct(p, CPRIME_PP_LPAREN, "expected '(' in a call");
   if (!tk_punct(p, CPRIME_PP_RPAREN)) {
     for (;;) {
-      if (nargs >= 32) { cprime_perr(p, "more than thirty-two arguments"); return; }
+      if (nargs >= 64) { cprime_perr(p, "more than sixty-four arguments"); return; }
       // `xs...`: a function parameter pack written as a call's argument list.
       // The pack's elements are the parameters the replay declared for it, named
       // `<pack>..<index>`, so the expansion is one argument per element - each an
@@ -28133,7 +30975,7 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
           CprimeSym* el = cprime_find_name(p, nm);
           if (!el) break;
           if (e == 0) { tk_next(p); tk_next(p); }   // the name and the `...`
-          if (nargs >= 32) { cprime_perr(p, "more than thirty-two arguments"); return; }
+          if (nargs >= 64) { cprime_perr(p, "more than sixty-four arguments"); return; }
           CprimeVal a;
           cprime_val_init(&a);
           // A pack element whose type is a *reference* is the referent, not the
@@ -28307,7 +31149,8 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
       // a by-reference parameter is passed the object, not a copy of its value.
       // The address is in RAX for every lvalue read.
       argaddrs[nargs] = 0;
-      if (a.lval) {
+      int unresolved_function = cprime_val_is_function_designator(&a);
+      if (a.lval && !unresolved_function) {
         // Stored as index + 1 so that 0 unambiguously means "no address kept".
         argaddrs[nargs] = cprime_temp_push(p) + 1;
         gen_lvalue_addr(p, &a);
@@ -28319,7 +31162,8 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
         // parameter on to another call is exactly this shape.
         a.sym = 0;
       }
-      cprime_materialize_call_arg(p, &a);
+      if (!unresolved_function) cprime_materialize_call_arg(p, &a);
+      else x_xor_rr32(tbuf(p), X_AX, X_AX);
       if (p->failed) return;
       argslots[nargs] = cprime_temp_push(p);
       gen_save_to_temp(p, &a, argslots[nargs]);
@@ -28376,6 +31220,32 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
   }
   // Omitted trailing arguments with defaults: their expressions are replayed
   // here, so `add(1)` passes `add(1, 10)`.
+  CprimeSym* default_template = 0;
+  if (csym && csym->kind == CPRIME_SYM_TEMPLATE)
+    default_template = csym;
+  for (u32 ci = 0; !default_template && ci < ncands; ci++)
+    if (cands[ci] && cands[ci]->kind == CPRIME_SYM_TEMPLATE)
+      default_template = cands[ci];
+  if (ftype && ftype->kind == CPRIME_TY_FUNC && nargs < ftype->nparams
+      && ftype->dflt_start && default_template && default_template->tmpl
+      && default_template->tmpl->pattern
+      && default_template->tmpl->pattern->kind == CPRIME_TY_FUNC) {
+    // Replay defaults against the concrete specialization, not the pattern:
+    // `template<class T> f(Boxed<T> x = 0)` needs Boxed<int>::Boxed(int) in
+    // scope before the omitted argument can be initialized.
+    CprimeType* earlyt[32];
+    u8 earlylv[32];
+    for (u32 i = 0; i < nargs && i < 32; i++) {
+      earlyt[i] = argv[i].type;
+      earlylv[i] = (u8)(argv[i].lval_arg ? 1 : 0);
+    }
+    CprimeSym* early = cprime_instantiate_ex(
+        p, default_template, exargs, nexargs, earlyt, earlylv, nargs);
+    if (early && early->type && early->type->kind == CPRIME_TY_FUNC) {
+      ftype = early->type;
+      default_owner = early;
+    }
+  }
   if (ftype && ftype->kind == CPRIME_TY_FUNC && nargs < ftype->nparams
       && ftype->dflt_start) {
     for (u32 i = nargs; i < ftype->nparams && i < 64 && nargs < 16; i++) {
@@ -28391,6 +31261,7 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
       CprimeScope dscope;
       CprimeScope* saved_scope = p->scope;
       CprimeSym* saved_class = p->class_sym;
+      CprimeType* saved_cls = p->cls;
       if (ftype->dflt_cls) {
         // The default was written beside the class, so it replays in the class's
         // *declaring* scope - `namespace std` for a shipped header, which is where
@@ -28407,6 +31278,7 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
         cprime_scope_open(&dscope, dparent);
         p->scope = &dscope;
         p->class_sym = ftype->dflt_cls;
+        p->cls = dct;
         if (ftype->dflt_cls->name && ftype->dflt_cls->name[0]) {
           CprimeSym* self_sym = cprime_sym_new(p, ftype->dflt_cls->name,
                                        ftype->dflt_cls->type, CPRIME_SYM_TYPEDEF);
@@ -28416,10 +31288,40 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
       p->at = ds;
       CprimeVal a;
       CprimeType* dpt = (i < ftype->nparams) ? cprime_strip_ref(ftype->params[i]) : 0;
+      if (dpt && dpt->kind == CPRIME_TY_TYPEREF && dpt->name) {
+        CprimeSym* bound = cprime_find_name(p, dpt->name);
+        CprimeType* bt = bound ? cprime_strip_cv(bound->type) : 0;
+        if (bt && bt->kind == CPRIME_TY_RECORD) {
+          dpt = bt;
+          if (ftype->params[i] != dpt) ftype->params[i] = dpt;
+        }
+      }
       if (tk_punct(p, CPRIME_PP_LBRACE) && dpt && cprime_strip_cv(dpt)->kind == CPRIME_TY_RECORD)
         (void)gen_temp_construct(p, dpt, &a);
       else
         gen_binary(p, 1, &a);
+      // A default argument is an initialization of the parameter, so its
+      // expression may need the parameter class's explicit converting
+      // constructor even though an ordinary implicit conversion cannot use
+      // an explicit one.
+      if (!p->failed && dpt && cprime_strip_cv(dpt)->kind == CPRIME_TY_RECORD
+          && a.type
+          && cprime_strip_cv(cprime_strip_ref(a.type)) != cprime_strip_cv(dpt)) {
+        CprimeType* target = cprime_strip_cv(dpt);
+        CprimeSym* conv = cprime_find_conv_ctor(p, target, a.type, a.null_lit);
+        if (!conv) conv = cprime_find_explicit_conv_ctor(p, target, a.type, a.null_lit);
+        if (conv) {
+          CprimeSym* temp = cprime_local_new(p, "..defaultarg", target);
+          gen_conv_ctor_call(p, conv, temp, &a);
+          if (!p->failed) {
+            cprime_val_init(&a);
+            a.type = target;
+            a.lval = 1;
+            a.sym = temp;
+            a.home = temp;
+          }
+        }
+      }
       p->at = save;
       p->scope = saved_scope;
       p->class_sym = saved_class;
@@ -28437,6 +31339,26 @@ static void gen_call_prefixed(CprimeP* p, CprimeSym* csym, CprimeSym** cands, u3
     cands[0] = default_owner;
     ncands = 1;
   }
+  if (cname && (str_eq(cname, "operator delete")
+                || str_eq(cname, "operator delete[]")) && ncands && cands) {
+    u32 kept = cprime_prefer_user_delete(cands, ncands, 1);
+    if (kept < ncands) {
+      ncands = kept;
+      if (nargs > 1) nargs = 1;  // sized delete forwards to unsized replacement
+    } else if (nargs > 1) {
+      int unsized = 0;
+      for (u32 i = 0; i < ncands; i++) {
+        CprimeSym* d = cands[i];
+        if (d && d->asm_name && str_eq(d->asm_name, "_cprime_free")
+            && d->type && d->type->kind == CPRIME_TY_FUNC && d->type->nparams == 1)
+          unsized = 1;
+      }
+      if (unsized) nargs = 1;
+    }
+  }
+  if (cname && (str_eq(cname, "operator new")
+                || str_eq(cname, "operator new[]")) && ncands && cands)
+    ncands = cprime_prefer_user_new(cands, ncands, nargs);
   p->capture_call = requested_capture;
   gen_call_emit(p, csym, cands, ncands, cname, this_slot, ftype, argslots, argaddrs,
                 argv, nargs, argobjs, callee_slot, out, virt, obj_const, exargs,
@@ -28503,7 +31425,7 @@ static u32 cprime_prefer_user_delete(CprimeSym** cands, u32 n, u32 nargs) {
   int has_user = 0;
   for (u32 i = 0; i < n; i++) {
     cstr a = cands[i] ? cands[i]->asm_name : 0;
-    if (cands[i] && cands[i]->defined && a && !str_eq(a, "_cprime_free")
+    if (cands[i] && a && !str_eq(a, "_cprime_free")
         && cands[i]->type && cands[i]->type->kind == CPRIME_TY_FUNC
         && cands[i]->type->nparams == nargs) {
       has_user = 1;
@@ -28515,6 +31437,27 @@ static u32 cprime_prefer_user_delete(CprimeSym** cands, u32 n, u32 nargs) {
   for (u32 i = 0; i < n; i++) {
     cstr a = cands[i] ? cands[i]->asm_name : 0;
     if (a && str_eq(a, "_cprime_free")) continue;
+    cands[keep++] = cands[i];
+  }
+  return keep;
+}
+
+static u32 cprime_prefer_user_new(CprimeSym** cands, u32 n, u32 nargs) {
+  int has_user = 0;
+  for (u32 i = 0; i < n; i++) {
+    cstr a = cands[i] ? cands[i]->asm_name : 0;
+    if (cands[i] && a && !str_eq(a, "_cprime_alloc")
+        && cands[i]->type && cands[i]->type->kind == CPRIME_TY_FUNC
+        && cands[i]->type->nparams == nargs) {
+      has_user = 1;
+      break;
+    }
+  }
+  if (!has_user) return n;
+  u32 keep = 0;
+  for (u32 i = 0; i < n; i++) {
+    cstr a = cands[i] ? cands[i]->asm_name : 0;
+    if (a && str_eq(a, "_cprime_alloc")) continue;
     cands[keep++] = cands[i];
   }
   return keep;
@@ -28782,6 +31725,23 @@ static int gen_overload_binary(CprimeP* p, cstr opname, u32 lhs_slot,
   CprimeSym* chosen = cprime_pick_binary_operator(
       p, opname, lhs_type, lhs_lval, rhs, argt, rows, &ambiguous,
       &member, &had_candidates);
+  {
+    CprimeType* la = lhs_type ? cprime_strip_cv(cprime_strip_ref(lhs_type)) : 0;
+    CprimeType* ra = rhs && rhs->type
+                     ? cprime_strip_cv(cprime_strip_ref(rhs->type)) : 0;
+    int record_operand = (la && la->kind == CPRIME_TY_RECORD)
+                         || (ra && ra->kind == CPRIME_TY_RECORD);
+    int enum_operand = (la && la->kind == CPRIME_TY_ENUM)
+                       || (ra && ra->kind == CPRIME_TY_ENUM);
+    // An enum's built-in operators remain candidates beside ADL functions.
+    // A free operator reached through an enum's namespace is still a valid
+    // user candidate, but a merely viable conversion must not hide the
+    // built-in meaning or diagnose a call that has one.
+    if (!record_operand && enum_operand
+        && (!chosen || rows[0] < CPRIME_RK_EXACT
+                     || rows[1] < CPRIME_RK_EXACT))
+      return 0;
+  }
   if (!chosen) {
     if (!had_candidates) return 0;
     cprime_why_call(p, opname, argt, 2, 0, rows, ambiguous);
@@ -28839,7 +31799,22 @@ static int gen_overload_unary(CprimeP* p, cstr opname, CprimeVal* val, CprimeVal
     nc = cprime_gather_member_overloads(val_type, opname, cands, 128);
   }
   if (!nc) nc = cprime_gather_overloads(p, opname, cands, 128);
-  if (!nc) return 0;
+  if (!nc) {
+    return 0;
+  }
+  {
+    int obj_rvalue = (val->rv || val->prv
+                      || (val->type && val->type->kind == CPRIME_TY_RREF)) ? 1 : 0;
+    u32 kept = 0;
+    for (u32 i = 0; i < nc; i++) {
+      CprimeType* cft = cands[i] ? cands[i]->type : 0;
+      u8 rq = cft && cft->kind == CPRIME_TY_FUNC ? cft->is_ref_qualified : 0;
+      if ((rq == 1 && obj_rvalue) || (rq == 2 && !obj_rvalue)) continue;
+      cands[kept++] = cands[i];
+    }
+    nc = kept;
+    if (!nc) return 0;
+  }
   u32 argslots[32];
   u32 argaddrs[32];
   CprimeVal argv[32];
@@ -29370,9 +32345,16 @@ static int cprime_instance_member_value(CprimeP* p, CprimeSym* y, CprimeVal* v) 
   for (;;) {
     if (!tk_punct(p, CPRIME_PP_SCOPE)) { cprime_perr(p, "expected '::'"); return 1; }
     tk_next(p);
-    if (!tk_ident_any(p)) { cprime_perr(p, "expected a member name"); return 1; }
-    m = cprime_instance_member(p, inst, tk(p));
-    tk_next(p);
+    if (tk_kw(p, CPRIME_KW_OPERATOR)) {
+      CprimeType* conversion_type = 0;
+      cstr opname = cprime_operator_id(p, &conversion_type);
+      if (p->failed) return 1;
+      m = cprime_class_find_member(p, inst, opname);
+    } else {
+      if (!tk_ident_any(p)) { cprime_perr(p, "expected a member name"); return 1; }
+      m = cprime_instance_member(p, inst, tk(p));
+      tk_next(p);
+    }
     if (!m) { cprime_perr(p, "no member with that name"); return 1; }
     // A *type* member of the instance (`typedef Holder<Wrap<T>::text> Alias;`)
     // is not a value: the qualified name continues through it, so
@@ -29404,6 +32386,11 @@ static int cprime_instance_member_value(CprimeP* p, CprimeSym* y, CprimeVal* v) 
   // references the instance.  Taking the template's own symbol emitted an `lea`
   // nothing defined (`cannot link: Ret$llong#1$go`).
   if (m->kind == CPRIME_SYM_TEMPLATE && m->type && m->type->kind == CPRIME_TY_FUNC) {
+    if (tk_punct(p, CPRIME_PP_LT)) {
+      p->ex_n = cprime_explicit_tmpl_args(p, m, p->ex_args, CPRIME_TPL_MAX);
+      p->ex_have = 1;
+      if (p->failed) return 1;
+    }
     v->type = m->type;
     return 1;
   }
@@ -29691,6 +32678,8 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
     }
   }
   const CprimeTok* after_body = (body_end < p->pp->out.n) ? &p->pp->out.v[body_end] : 0;
+  p->lambda_immediate = after_body && after_body->kind == CPRIME_TK_PUNCT
+                        && after_body->id == CPRIME_PP_LPAREN;
   int whole_initializer = after_body && after_body->kind == CPRIME_TK_PUNCT
                           && (after_body->id == CPRIME_PP_SEMI
                               || after_body->id == CPRIME_PP_COMMA)
@@ -29725,6 +32714,7 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
 
   CprimeType* ty = cprime_ty_record(p->c, prefix, 0);
   ty->flags |= CPRIME_TF_CLASS | CPRIME_TF_LAMBDA;
+  if (p->cls && p->cls->kind == CPRIME_TY_RECORD) ty->outer_type = p->cls;
   int captureless_fptr = empty_capture && !generic_lambda && ncap == 0;
   if (captureless_fptr) ty->flags |= CPRIME_TF_LAMBDA_FPTR;
   CprimeSym* tag = cprime_sym_new(p, prefix, ty, CPRIME_SYM_TYPEDEF);
@@ -29757,7 +32747,26 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
       int save_failed = p->failed;
       cstr save_msg = p->err_msg;
       p->at = cap_init_from[i];
-      CprimeType* it = cprime_type_of_unevaluated_ex(p, 1);
+      CprimeType* it = 0;
+      if (tk_punct(p, CPRIME_PP_LBRACE)) {
+        tk_next(p);                         // '{'
+        if (!tk_punct(p, CPRIME_PP_RBRACE))
+          it = cprime_type_of_unevaluated_ex(p, 1);
+        if (it) {
+          CprimeSym* ns = cprime_scope_find_in(&p->file_scope, "std");
+          CprimeSym* il = ns && ns->kind == CPRIME_SYM_NAMESPACE
+                          ? cprime_ns_lookup(ns, "initializer_list", 0) : 0;
+          if (il && il->kind == CPRIME_SYM_TEMPLATE && il->tmpl
+              && il->tmpl->is_class) {
+            CprimeType* elem = cprime_strip_cv(cprime_strip_ref(it));
+            it = cprime_instantiate_class(p, il, &elem, 1);
+          } else {
+            it = 0;
+          }
+        }
+      } else {
+        it = cprime_type_of_unevaluated_ex(p, 1);
+      }
       p->at = save_at;
       p->failed = save_failed;
       p->err_msg = save_msg;
@@ -29873,6 +32882,8 @@ static CprimeType* gen_lambda(CprimeP* p, CprimeSym** object_out) {
   ty->members = (CprimeMember*)head;
   cprime_layout_record(p, ty);
   ty->flags |= CPRIME_TF_COMPLETE;
+  if (captureless_fptr && ft->ret_auto)
+    cprime_deduce_call_return(p, op);
 
   // `auto f = [captures] { body };` constructs the closure directly in `f`.
   // C++17 guarantees that elision.  Building a hidden closure and byte-copying
@@ -30096,7 +33107,9 @@ static int gen_temp_construct(CprimeP* p, CprimeType* ct, CprimeVal* v) {
       x_mov_mr(tbuf(p), X_CX, (i32)k2, X_AX);
     for (; k2 < sz; k2++)
       x_mov_mr_sz(tbuf(p), X_CX, (i32)k2, X_AX, 1);
-    cprime_construct_object(p, ct, tmp, 0, 0, 0);
+    CprimeSym* default_ctor = cprime_find_ctor(ct, 0);
+    if (default_ctor) gen_ctor(p, default_ctor, tmp, 0);
+    else cprime_construct_object(p, ct, tmp, 0, 0, 0);
     if (p->failed) return 1;
     gen_addr_of_sym(p, tmp);
     cprime_temp_object(p, tmp, ct);
@@ -31644,6 +34657,209 @@ static int cprime_implicit_object_const(CprimeP* p) {
   return 1;
 }
 
+static int cprime_stmt_expr_candidate(CprimeP* p) {
+  const CprimeTok* t = tk(p);
+  if (t->kind == CPRIME_TK_KEYWORD) {
+    switch (t->id) {
+      case CPRIME_KW_IF: case CPRIME_KW_FOR: case CPRIME_KW_WHILE:
+      case CPRIME_KW_DO: case CPRIME_KW_SWITCH: case CPRIME_KW_RETURN:
+      case CPRIME_KW_BREAK: case CPRIME_KW_CONTINUE: case CPRIME_KW_TRY:
+      case CPRIME_KW_STATIC_ASSERT: case CPRIME_KW_INT: case CPRIME_KW_CHAR:
+      case CPRIME_KW_BOOL: case CPRIME_KW_VOID: case CPRIME_KW_AUTO:
+      case CPRIME_KW_CONST: case CPRIME_KW_STATIC: case CPRIME_KW_EXTERN:
+      case CPRIME_KW_TYPEDEF: case CPRIME_KW_STRUCT: case CPRIME_KW_CLASS:
+      case CPRIME_KW_ENUM: case CPRIME_KW_UNION:
+        return 0;
+      default: break;
+    }
+    return 1;
+  }
+  if (t->kind != CPRIME_TK_IDENT) return 1;
+  if (!cprime_is_type_tok(p, 0)) return 1;
+  // A type followed by `(` is a functional temporary; a type followed by a
+  // name is a declaration.
+  return tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+         && tk_at(p, 1)->id == CPRIME_PP_LPAREN;
+}
+
+static int cprime_stmt_expr_final(CprimeP* p) {
+  if (!cprime_stmt_expr_candidate(p)) return 0;
+  int depth = 0;
+  for (u32 i = p->at; i < p->pp->out.n; i++) {
+    const CprimeTok* t = &p->pp->out.v[i];
+    if (t->kind == CPRIME_TK_END) return 0;
+    if (t->kind != CPRIME_TK_PUNCT) continue;
+    if (t->id == CPRIME_PP_LPAREN || t->id == CPRIME_PP_LBRACKET
+        || t->id == CPRIME_PP_LBRACE) {
+      depth++;
+    } else if (t->id == CPRIME_PP_RPAREN || t->id == CPRIME_PP_RBRACKET) {
+      if (depth) depth--;
+    } else if (t->id == CPRIME_PP_RBRACE) {
+      if (depth) depth--;
+      else return 0;
+    } else if (t->id == CPRIME_PP_SEMI && depth == 0) {
+      return i + 1 < p->pp->out.n
+             && p->pp->out.v[i + 1].kind == CPRIME_TK_PUNCT
+             && p->pp->out.v[i + 1].id == CPRIME_PP_RBRACE;
+    }
+  }
+  return 0;
+}
+
+// GNU statement expression: `({ statements; value; })`.  The statements are
+// emitted in their own scope.  Named objects are destroyed on leaving that
+// scope; temporaries made by the final expression live to the enclosing full
+// expression, exactly as if the statement expression were an ordinary operand.
+static int gen_statement_expression(CprimeP* p, CprimeVal* out) {
+  if (!tk_punct(p, CPRIME_PP_LPAREN) || tk_at(p, 1)->kind != CPRIME_TK_PUNCT
+      || tk_at(p, 1)->id != CPRIME_PP_LBRACE)
+    return 0;
+  tk_next(p);                              // '('
+  tk_next(p);                              // '{'
+  CprimeScope scope;
+  CprimeScope* outer_scope = p->scope;
+  cprime_scope_open(&scope, outer_scope);
+  p->scope = &scope;
+  u32 clean_mark = p->ncleanups;
+  u32 vla_mark = p->nvla;
+  int have_result = 0;
+  CprimeVal result;
+  cprime_val_init(&result);
+  u32 result_temp_mark = 0;
+  while (!tk_punct(p, CPRIME_PP_RBRACE) && !tk_end(p)) {
+    if (p->failed) return 1;
+    if (tk_punct(p, CPRIME_PP_SEMI)) {
+      tk_next(p);
+      continue;
+    }
+    if (!cprime_stmt_expr_final(p)) {
+      gen_stmt(p);
+      continue;
+    }
+    result_temp_mark = p->ntemps;
+    cprime_val_init(&result);
+    gen_expr(p, &result);
+    if (p->failed) return 1;
+    expect_punct(p, CPRIME_PP_SEMI, "expected ';' after a statement expression value");
+    have_result = 1;
+    break;
+  }
+  if (p->failed) return 1;
+  expect_punct(p, CPRIME_PP_RBRACE, "expected '}' in a statement expression");
+  if (p->failed) return 1;
+  expect_punct(p, CPRIME_PP_RPAREN, "expected ')' in a statement expression");
+  if (p->failed) return 1;
+
+  // Detach temporaries created by the final expression.  They belong to the
+  // surrounding full-expression, not to this block.
+  CprimeCleanup held_temps[64];
+  CprimeCleanup held_cleanups[128];
+  u32 nheld_temps = 0, nheld_cleanups = 0;
+  if (have_result) {
+    // Only the value itself survives the statement-expression boundary.
+    // Operand temporaries belong to the statement expression's full-expression
+    // and are destroyed before the value is handed to its caller.
+    CprimeType* rt = result.type ? cprime_strip_cv(cprime_strip_ref(result.type)) : 0;
+    if (rt && rt->kind == CPRIME_TY_RECORD && result.prv && result.sym) {
+      for (u32 i = result_temp_mark; i < p->ntemps && nheld_temps < 64; i++) {
+        if (p->temps[i].obj == result.sym)
+          held_temps[nheld_temps++] = p->temps[i];
+      }
+    }
+    p->ntemps = result_temp_mark;
+    u32 kept = clean_mark;
+    for (u32 i = clean_mark; i < p->ncleanups; i++) {
+      int is_temp = 0;
+      for (u32 k = 0; k < nheld_temps; k++) {
+        if (held_temps[k].obj == p->cleanups[i].obj) {
+          if (nheld_cleanups < 128)
+            held_cleanups[nheld_cleanups++] = p->cleanups[i];
+          is_temp = 1;
+          break;
+        }
+      }
+      if (!is_temp && kept < 128) p->cleanups[kept++] = p->cleanups[i];
+    }
+    p->ncleanups = kept;
+  }
+
+  // A final lvalue class result is copied to an object in the enclosing scope
+  // before this block destroys the source.
+  CprimeSym* materialized = 0;
+  CprimeType* result_type = result.type
+                            ? cprime_strip_cv(cprime_strip_ref(result.type)) : 0;
+  int materialize_record = have_result && result_type
+      && result_type->kind == CPRIME_TY_RECORD && !result.prv;
+  u32 scalar_slot = 0;
+  int have_scalar_slot = 0;
+  if (materialize_record) {
+    p->scope = outer_scope;
+    materialized = cprime_local_new(p, "..stmtval", result_type);
+    p->scope = &scope;
+    gen_addr(p, &result);
+    CprimeSym* copy = cprime_find_copy_ctor(result_type);
+    if (copy) {
+      x_mov_rr(tbuf(p), X_DX, X_AX);
+      gen_addr_of_sym(p, materialized);
+      x_mov_rr(tbuf(p), X_CX, X_AX);
+      x_call_sym(p->obj, cprime_sym_index(p, copy->asm_name));
+      copy->used = 1;
+    } else {
+      u32 src = cprime_temp_push(p);
+      x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, src), X_AX);
+      u32 dst = cprime_temp_push(p);
+      gen_addr_of_sym(p, materialized);
+      x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, dst), X_AX);
+      cprime_memberwise_op(p, result_type, dst, src, 0, 0, 1);
+      cprime_temp_pop(p);
+      cprime_temp_pop(p);
+    }
+  } else if (have_result && !(result_type && result_type->kind == CPRIME_TY_RECORD)) {
+    scalar_slot = cprime_temp_push(p);
+    have_scalar_slot = 1;
+    gen_materialize(p, &result);
+    gen_save_to_temp(p, &result, scalar_slot);
+  }
+
+  // Destroy this block's named objects and restore VLAs.
+  while (p->ncleanups > clean_mark && !p->failed) {
+    p->ncleanups--;
+    gen_cleanup_destruct(p, p->ncleanups);
+  }
+  while (p->nvla > vla_mark && !p->failed) {
+    p->nvla--;
+    x_mov_rm(tbuf(p), X_AX, X_LOC, (i32)(-p->vla_slots[p->nvla]));
+    x_add_rr(tbuf(p), X_SP, X_AX);
+  }
+  p->scope = outer_scope;
+
+  // Reattach final-expression temporaries to the enclosing full-expression.
+  for (u32 i = 0; i < nheld_temps; i++)
+    if (p->ntemps < 64) p->temps[p->ntemps++] = held_temps[i];
+  for (u32 i = 0; i < nheld_cleanups; i++)
+    if (p->ncleanups < 128) p->cleanups[p->ncleanups++] = held_cleanups[i];
+  if (have_result) {
+    if (materialized) {
+      cprime_val_init(out);
+      out->type = result_type;
+      out->sym = materialized;
+      out->lval = 1;
+      out->prv = 1;
+      cprime_temp_object(p, materialized, result_type);
+    } else if (have_scalar_slot) {
+      cprime_val_init(out);
+      out->type = result.type;
+      gen_load_temp(p, scalar_slot, result.xmm, 0);
+      cprime_temp_pop(p);
+      out->xmm = result.xmm;
+    } else {
+      *out = result;
+    }
+  }
+  eh_set_count(p);
+  return 1;
+}
+
 static void gen_primary(CprimeP* p, CprimeVal* v) {
   cprime_val_init(v);
   if (p->failed) return;
@@ -31652,6 +34868,42 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
   // loop to pick up.
   p->q_owner = 0;
   const CprimeTok* t = tk(p);
+
+  if (t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_LPAREN
+      && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+      && tk_at(p, 1)->id == CPRIME_PP_LBRACE) {
+    if (gen_statement_expression(p, v)) return;
+  }
+
+  // `decltype(expr)(args)` is a functional cast to the deduced type.
+  if (tk_kw(p, CPRIME_KW_DECLTYPE)) {
+    CprimeType* dt = cprime_type_name(p);
+    if (p->failed) return;
+    if (!dt) { cprime_perr(p, "expected a type in a decltype expression"); return; }
+    if (dt->kind == CPRIME_TY_RECORD) {
+      if (gen_temp_construct(p, dt, v)) return;
+    } else if (tk_punct(p, CPRIME_PP_LPAREN)) {
+      tk_next(p);
+      if (tk_punct(p, CPRIME_PP_RPAREN)) {
+        tk_next(p);
+        x_xor_rr(tbuf(p), X_AX, X_AX);
+        v->type = dt;
+        v->has_const = 1;
+        v->cval = 0;
+        return;
+      }
+      CprimeVal inner;
+      cprime_val_init(&inner);
+      gen_expr(p, &inner);
+      if (p->failed) return;
+      gen_materialize(p, &inner);
+      expect_punct(p, CPRIME_PP_RPAREN, "expected ')' after a decltype cast");
+      if (p->failed) return;
+      gen_conv(p, &inner, dt);
+      *v = inner;
+      return;
+    }
+  }
 
   if (t->kind == CPRIME_TK_IDENT && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
       && tk_at(p, 1)->id == CPRIME_PP_LPAREN
@@ -31726,6 +34978,65 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     }
   }
 
+  // MSVC's interlocked operations are intrinsic calls on Windows.  Their
+  // Win64 encodings are one locked XADD on the 32-bit cell: the old value
+  // returns in EAX for ExchangeAdd, and the updated value is returned by
+  // Increment/Decrement.
+  if (t->kind == CPRIME_TK_IDENT && tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+      && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+    int interlocked = 0;
+    if (t->len == 23
+        && cprime_eq_n(t->text, "_InterlockedExchangeAdd", 23))
+      interlocked = 1;
+    else if (t->len == 21
+             && cprime_eq_n(t->text, "_InterlockedIncrement", 21))
+      interlocked = 2;
+    else if (t->len == 21
+             && cprime_eq_n(t->text, "_InterlockedDecrement", 21))
+      interlocked = 3;
+    if (interlocked) {
+      tk_next(p);
+      tk_next(p);
+      CprimeVal target;
+      cprime_val_init(&target);
+      gen_binary(p, 1, &target);
+      if (p->failed) return;
+      gen_materialize(p, &target);
+      CprimeBuf* b = tbuf(p);
+      u32 ptr_slot = cprime_temp_push(p);
+      x_mov_mr(b, X_BP, (i32)cprime_temp_slot(p, ptr_slot), X_AX);
+      if (interlocked == 1) {
+        expect_punct(p, CPRIME_PP_COMMA,
+                     "expected ',' after the interlocked target");
+        CprimeVal delta;
+        cprime_val_init(&delta);
+        gen_binary(p, 1, &delta);
+        if (p->failed) return;
+        gen_materialize(p, &delta);
+        gen_conv(p, &delta, &p->c->t_long);
+      } else {
+        x_mov_ri32(b, X_AX, interlocked == 2 ? 1u : 0xFFFFFFFFu);
+      }
+      expect_punct(p, CPRIME_PP_RPAREN,
+                   "expected ')' after the interlocked arguments");
+      if (p->failed) return;
+      b = tbuf(p);
+      gen_load_temp(p, ptr_slot, 0, X_CX);
+      x_mov_rr(b, X_DX, X_AX);
+      x_mov_rm_sz(b, X_AX, X_CX, 0, 4, 0);
+      cprime_emit_byte(b, 0xF0);
+      cprime_emit_byte(b, 0x0F);
+      cprime_emit_byte(b, 0xC1);
+      cprime_emit_byte(b, 0x11);
+      if (interlocked != 1) x_mov_rr(b, X_AX, X_DX);
+      x_movsxd(b, X_AX, X_AX);
+      cprime_temp_pop(p);
+      v->type = &p->c->t_long;
+      v->lval = 0;
+      return;
+    }
+  }
+
   // An explicit unqualified member-operator call: `operator[](index)` inside a
   // member body has an implicit object exactly like `At(index)` does.  Read the
   // canonical operator name, find the class's overload set, and leave the
@@ -31742,6 +35053,19 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         cprime_val_init(v);
         v->type = ops[0]->type;
         v->sym = ops[0];
+        v->lval = 1;
+        v->cst = cprime_implicit_object_const(p);
+        return;
+      }
+    }
+    if (!p->failed && conversion && tk_punct(p, CPRIME_PP_LPAREN)) {
+      CprimeSym* op = cprime_find_conv_to_sym(
+          p, p->cls, conversion, cprime_strip_cv(conversion));
+      if (op) {
+        gen_load_this_reg(p, tbuf(p), X_AX);
+        cprime_val_init(v);
+        v->type = op->type;
+        v->sym = op;
         v->lval = 1;
         v->cst = cprime_implicit_object_const(p);
         return;
@@ -31903,7 +35227,14 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     i64 bq = 0;
     if (cprime_builtin_query(p, &bq)) {
       x_mov_ri(tbuf(p), X_AX, (u64)bq);
-      v->type = &p->c->t_int;
+      int boolean_result = t->kind == CPRIME_TK_IDENT
+          && ((t->len >= 5 && cprime_eq_n(t->text, "__is_", 5))
+              || (t->len >= 6 && cprime_eq_n(t->text, "__has_", 6))
+              || (t->len == 28
+                  && cprime_eq_n(t->text, "__builtin_types_compatible_p", 28))
+              || (t->len == 31
+                  && cprime_eq_n(t->text, "__builtin_is_constant_evaluated", 31)));
+      v->type = boolean_result ? &p->c->t_bool : &p->c->t_int;
       v->has_const = 1;
       v->cval = bq;
       return;
@@ -31981,6 +35312,24 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
   // into a fresh `Dest` object, and the object is the value.  The two types must
   // be the same size, the same rejection a constant bit-cast makes
   // (build/bkxvh4.cpp, build/bxbc5.cpp).
+  if (t->kind == CPRIME_TK_IDENT && t->len == 16
+      && cprime_eq_n(t->text, "__builtin_expect", 16)
+      && tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+    tk_next(p);
+    tk_next(p);
+    CprimeVal expected, hint;
+    cprime_val_init(&expected);
+    cprime_val_init(&hint);
+    gen_binary(p, 1, &expected);
+    expect_punct(p, CPRIME_PP_COMMA, "expected ',' after __builtin_expect value");
+    gen_binary(p, 1, &hint);
+    (void)hint;
+    expect_punct(p, CPRIME_PP_RPAREN, "expected ')' after __builtin_expect");
+    if (p->failed) return;
+    *v = expected;
+    v->lval = 0;
+    return;
+  }
   if (t->kind == CPRIME_TK_IDENT && t->len == 18
       && cprime_eq_n(t->text, "__builtin_bit_cast", 18)
       && tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
@@ -32184,28 +35533,47 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     CprimeVal inner;
     cprime_val_init(&inner);
     int is_expr = 0;
+    int dynamic_expr = 0;
     if (cprime_is_type_tok(p, 0)) {
       qt = cprime_type_name(p);
     } else {
-      // `typeid(expr)`'s operand is unevaluated too.
-      int save_ne = p->ne_probe;
-      p->ne_probe = 0;
-      gen_binary(p, 1, &inner);
-      p->ne_probe = save_ne;
+      // `typeid(expr)` is unevaluated unless its operand is a polymorphic
+      // glvalue.  Probe first with the full rollback so an ordinary call cannot
+      // leak side effects, then replay only the dynamic case.
+      u32 expr_at = p->at;
+      CprimeType* probed = cprime_type_of_unevaluated_ex2(p, 0, 1);
+      CprimeType* pl = probed ? cprime_strip_cv(cprime_strip_ref(probed)) : 0;
+      if (pl && pl->kind == CPRIME_TY_RECORD && pl->nvt > 0
+          && probed && (probed->kind == CPRIME_TY_LREF
+                        || probed->kind == CPRIME_TY_RREF)) {
+        p->at = expr_at;
+        int save_ne = p->ne_probe;
+        p->ne_probe = 0;
+        gen_binary(p, 1, &inner);
+        p->ne_probe = save_ne;
+        dynamic_expr = 1;
+        qt = inner.type;
+      } else {
+        qt = probed;
+      }
       is_expr = 1;
-      qt = inner.type;
     }
     expect_punct(p, CPRIME_PP_RPAREN, "expected ')' after typeid");
     if (p->failed) return;
     if (!qt) qt = &p->c->t_void;
     CprimeType* base_q = cprime_strip_cv(cprime_strip_ref(qt));
+    if (base_q && base_q->kind == CPRIME_TY_ARRAY) {
+      CprimeType* elem = cprime_strip_cv(base_q->base);
+      base_q = cprime_ty_array(p->c, elem, base_q->count);
+    }
     CprimeType* cls = cprime_type_info_class(p);
     if (!cls) { cprime_perr(p, "typeid needs <typeinfo>"); return; }
     // A *polymorphic glvalue* answers with its dynamic type: the object's vptr
     // names its most-derived class, and vftable[-2] is that class's `type_info`.
     // Anything else - a type, a pointer, a non-polymorphic value - answers with
     // the static type.
-    if (is_expr && inner.lval && base_q && base_q->kind == CPRIME_TY_RECORD && base_q->nvt > 0) {
+    if (is_expr && dynamic_expr && inner.lval && base_q
+        && base_q->kind == CPRIME_TY_RECORD && base_q->nvt > 0) {
       // A polymorphic glvalue's `typeid` reads the object's vptr, and a null one
       // throws `std::bad_typeid`: the expression is potentially throwing, which
       // is what `!noexcept(typeid(*base))` asks.
@@ -32213,6 +35581,12 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       // The object's address, materialized on demand (a deferred home, or the
       // referent a reference variable names), then its vptr and type_info.
       gen_addr(p, &inner);
+      CprimeBuf* tb2 = tbuf(p);
+      x_test_rr(tb2, X_AX, X_AX);
+      u32 have_object = x_label(p->fn);
+      x_jcc_label(p->obj, p->fn, XC_NE, have_object);
+      gen_throw_bad_typeid(p);
+      x_bind(p->obj, p->fn, have_object);
       x_mov_rm(tbuf(p), X_AX, X_AX, 0);        // the vptr
       x_mov_rm(tbuf(p), X_AX, X_AX, -16);      // vftable[-2]: type_info
     } else {
@@ -32239,6 +35613,42 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         p->at = m->cap_init_start;
         CprimeVal ci;
         cprime_val_init(&ci);
+        CprimeType* il_elem = 0;
+        if (tk_punct(p, CPRIME_PP_LBRACE)
+            && cprime_init_list_elem(p, m->type, &il_elem)) {
+          cprime_build_init_list(p, m->type, il_elem, obj, m->offset);
+          if (p->failed) return;
+          CprimeSym* backing = p->last_init_list_backing;
+          u64 count = p->last_init_list_count;
+          CprimeSym* dtor = cprime_find_dtor(il_elem);
+          if (backing && dtor) {
+            u64 esz = il_elem->size ? il_elem->size : 1;
+            for (u64 j = 0; j < count; j++) {
+              CprimeSym* item = (CprimeSym*)cprime_alloc0(
+                  p->c->arena, sizeof(CprimeSym), 8);
+              if (!item) { cprime_perr(p, "out of memory"); return; }
+              *item = *backing;
+              item->name = "..ilitem";
+              item->offset = backing->offset - (i64)(j * esz);
+              if (p->lambda_immediate) {
+                cprime_temp_object(p, item, il_elem);
+              } else if (p->ncleanups < 128) {
+                CprimeCleanup* c = &p->cleanups[p->ncleanups++];
+                c->obj = item;
+                c->dtor = dtor;
+                c->flag = 0;
+                c->guard = p->cond_flag;
+                c->is_place = 0;
+                c->place_n = 0;
+                if (p->fn && p->ncleanups > p->fn->max_cleanups)
+                  p->fn->max_cleanups = p->ncleanups;
+                eh_set_count(p);
+              }
+            }
+          }
+          p->at = after;
+          continue;
+        }
         gen_expr(p, &ci);
         int capture_lvalue = ci.lval;
         p->at = m->cap_init_end;
@@ -32396,7 +35806,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         for (u32 i = 0; i < plen; i++)
           pa[i] = cprime_ty_ntval_arg(p, &p->c->t_char, (u8)t->text[i]);
         CprimeTmpl* tm = pack_template->tmpl;
-        CprimeType* binds[8];
+        CprimeType* binds[CPRIME_TPL_MAX];
         for (u32 i = 0; i < 8; i++) binds[i] = 0;
         if (!cprime_bind_func(p, tm, pa, plen, 0, 0, 0, binds)) {
           if (!p->failed) cprime_perr(p, "literal template arguments do not match");
@@ -32405,7 +35815,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         CprimeTmplEnv tenv;
         tenv.tm = tm;
         tenv.n = 0;
-        for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+        for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
           tenv.names[tenv.n] = tm->pnames[i];
           tenv.types[tenv.n] = binds[i];
           tenv.n++;
@@ -32692,7 +36102,8 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         if (p->ne_probe && is_ref) p->ne_throwing = 1;
         CprimeType* pointee = (tgt && tgt->kind == CPRIME_TY_PTR) ? cprime_strip_cv(tgt->base)
                         : (is_ref ? cprime_strip_cv(tgt->base) : 0);
-        if (!pointee || pointee->kind != CPRIME_TY_RECORD) {
+        if (!pointee || (pointee->kind != CPRIME_TY_RECORD
+                         && !(pointee->kind == CPRIME_TY_VOID && !is_ref))) {
           cprime_perr(p, "dynamic_cast needs a pointer or reference to a class");
           return;
         }
@@ -32703,6 +36114,17 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         }
         if (!source || source->kind != CPRIME_TY_RECORD) {
           cprime_perr(p, "dynamic_cast needs a polymorphic class operand");
+          return;
+        }
+        cprime_complete_class_instance(p, source);
+        if (pointee->kind == CPRIME_TY_RECORD)
+          cprime_complete_class_instance(p, pointee);
+        if (p->failed) return;
+        if (pointee->kind == CPRIME_TY_RECORD
+            && cprime_types_same(source, pointee)) {
+          cprime_val_init(v);
+          v->type = tgt;
+          v->lval = is_ref ? 1 : 0;
           return;
         }
         CprimeBuf* db = tbuf(p);
@@ -32717,7 +36139,9 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
           x_test_rr(db, X_AX, X_AX);
           x_jcc_label(p->obj, p->fn, XC_E, l_done);
         }
-        cprime_emit_rtti_adjust(p, source, pointee, l_miss);
+        int direct_public = pointee->kind == CPRIME_TY_RECORD
+                            && cprime_public_base_of(p, pointee, source, 0);
+        cprime_emit_rtti_adjust(p, source, pointee, l_miss, direct_public);
         x_mov_rr(db, X_CX, X_AX);
         x_jmp_label(p->obj, p->fn, l_done);
         x_bind(p->obj, p->fn, l_miss);
@@ -32733,6 +36157,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         x_mov_rr(db, X_AX, X_CX);
         cprime_val_init(v);
         v->type = tgt;
+        v->lval = is_ref ? 1 : 0;
         return;
       }
       gen_cast(p, &inner, ty);
@@ -32812,9 +36237,20 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         // argument to a user placement allocation function.  This distinction is
         // what keeps `new (storage) T` in a container independent of whether the
         // unit also declares a tagged `operator new(size_t, tag)`.
+        if (tk_at(p, 1)->kind == CPRIME_TK_PUNCT
+            && (tk_at(p, 1)->id == CPRIME_PP_AMP
+                || tk_at(p, 1)->id == CPRIME_PP_LPAREN))
+          custom_placement = 0;
         if (custom_placement && tk_at(p, 1)->kind == CPRIME_TK_IDENT) {
           CprimeSym* first = cprime_find_name(p, tk_dup(p, tk_at(p, 1)));
-          if (first && first->type && first->type->kind == CPRIME_TY_PTR)
+          if (first && first->type
+              && (first->type->kind == CPRIME_TY_PTR
+                  || first->type->kind == CPRIME_TY_ARRAY))
+            custom_placement = 0;
+          else if (first && tk_at(p, 2)->kind == CPRIME_TK_PUNCT
+                   && (tk_at(p, 2)->id == CPRIME_PP_DOT
+                       || tk_at(p, 2)->id == CPRIME_PP_ARROW
+                       || tk_at(p, 2)->id == CPRIME_PP_LBRACKET))
             custom_placement = 0;
           else if (first && first->type && first->type->kind == CPRIME_TY_FUNC
                    && tk_at(p, 2)->kind == CPRIME_TK_PUNCT
@@ -32863,6 +36299,8 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       CprimeSym* place_storage = 0;
       CprimeSym* place_done = 0;
       u32 l_new_null = 0;
+      if (custom_placement && tk_punct(p, CPRIME_PP_LBRACKET))
+        custom_placement = 0;
       if (custom_placement) {
         if (tk_punct(p, CPRIME_PP_LBRACKET)) {
           cprime_perr(p, "a placement allocation of an array is not built yet");
@@ -32995,14 +36433,47 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         x_test_rr(tbuf(p), X_AX, X_AX);
         x_jcc_label(p->obj, p->fn, XC_E, l_new_null);
       } else {
+        CprimeSym* class_alloc = 0;
+        if (ty && ty->kind == CPRIME_TY_RECORD) {
+          CprimeSym* ac[64];
+          u32 anc = cprime_gather_member_overloads(
+              ty, is_array ? "operator new[]" : "operator new", ac, 64);
+          for (u32 ai = 0; ai < anc; ai++) {
+            if (ac[ai] && ac[ai]->kind == CPRIME_SYM_MEMBER && ac[ai]->is_static
+                && ac[ai]->type && ac[ai]->type->kind == CPRIME_TY_FUNC
+                && ac[ai]->type->nparams == 1) {
+              class_alloc = ac[ai];
+              break;
+            }
+          }
+        }
+        int class_cookie = class_alloc && is_array;
         if (count_rt) {
           gen_load_temp(p, count_slot, 0, X_AX);
           x_imul_ri(tbuf(p), X_AX, (i32)ty->size);
+          if (class_cookie) x_add_ri(tbuf(p), X_AX, 8);
           x_mov_rr(tbuf(p), X_CX, X_AX);
         } else {
-          x_mov_ri32(tbuf(p), X_CX, (i32)(ty->size * count));
+          x_mov_ri32(tbuf(p), X_CX,
+                     (i32)(ty->size * count + (class_cookie ? 8 : 0)));
         }
-        x_call_sym(p->obj, cprime_sym_index(p, "_cprime_alloc"));
+        if (class_alloc) {
+          x_call_sym(p->obj, cprime_sym_index(p, class_alloc->asm_name));
+          class_alloc->used = 1;
+        } else {
+          x_call_sym(p->obj, cprime_sym_index(p, "_cprime_alloc"));
+        }
+        if (class_cookie) {
+          if (count_rt) {
+            gen_load_temp(p, count_slot, 0, X_DX);
+            x_imul_ri(tbuf(p), X_DX, (i32)ty->size);
+            x_add_ri(tbuf(p), X_DX, 8);
+          } else {
+            x_mov_ri(tbuf(p), X_DX, ty->size * count + 8);
+          }
+          x_mov_mr(tbuf(p), X_AX, 0, X_DX);
+          x_add_ri(tbuf(p), X_AX, 8);
+        }
         // `new T[n]` where T is a class with a constructor: **every element is
         // constructed** ([expr.new]/20), not just the block.  The count may be a
         // constant or a run-time value, so the walk is a loop over a cursor in
@@ -33047,6 +36518,51 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
           }
         }
         if (count_rt) cprime_temp_pop(p);
+      }
+      if (is_array && tk_punct(p, CPRIME_PP_LBRACE)) {
+        if (count_rt || (ty && ty->kind == CPRIME_TY_RECORD)
+            || (ty && ty->kind == CPRIME_TY_ARRAY)) {
+          cprime_perr(p, "braced new-array initialization is only built for a constant scalar array");
+          return;
+        }
+        u32 array_base = cprime_temp_push(p);
+        x_mov_mr(tbuf(p), X_BP, (i32)cprime_temp_slot(p, array_base), X_AX);
+        tk_next(p);
+        u64 written = 0;
+        while (!tk_punct(p, CPRIME_PP_RBRACE) && !tk_end(p)) {
+          if (written >= count) {
+            cprime_perr(p, "too many initializers for a new array");
+            return;
+          }
+          CprimeVal elem;
+          cprime_val_init(&elem);
+          gen_binary(p, 1, &elem);
+          if (p->failed) return;
+          gen_materialize(p, &elem);
+          gen_conv(p, &elem, ty);
+          u32 elem_slot = cprime_temp_push(p);
+          gen_save_to_temp(p, &elem, elem_slot);
+          gen_load_temp(p, array_base, 0, X_AX);
+          if (written) x_add_ri(tbuf(p), X_AX, (i32)(written * ty->size));
+          x_mov_rr(tbuf(p), X_CX, X_AX);
+          if (elem.xmm) gen_load_temp(p, elem_slot, 1, 0);
+          else gen_load_temp(p, elem_slot, 0, X_AX);
+          gen_store(p, ty, X_CX, elem.xmm);
+          cprime_temp_pop(p);
+          written++;
+          if (!eat_punct(p, CPRIME_PP_COMMA)) break;
+        }
+        expect_punct(p, CPRIME_PP_RBRACE, "expected '}' in a new-array initializer");
+        if (p->failed) return;
+        if (written < count) {
+          gen_load_temp(p, array_base, 0, X_AX);
+          x_add_ri(tbuf(p), X_AX, (i32)(written * ty->size));
+          x_mov_rr(tbuf(p), X_CX, X_AX);
+          x_xor_rr(tbuf(p), X_AX, X_AX);
+          gen_zero_mem(tbuf(p), X_CX, 0, (u32)((count - written) * ty->size));
+        }
+        gen_load_temp(p, array_base, 0, X_AX);
+        cprime_temp_pop(p);
       }
       if (!is_array && ty->kind == CPRIME_TY_RECORD && ty->name && ty->name[0]) {
         if (tk_punct(p, CPRIME_PP_LPAREN)) {
@@ -33239,7 +36755,11 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     if (t->id == CPRIME_KW_DELETE) {
       tk_next(p);
       p->needs_heap = 1;
-      eat_punct(p, CPRIME_PP_LBRACKET) ? (void)eat_punct(p, CPRIME_PP_RBRACKET) : (void)0;
+      int delete_array = 0;
+      if (eat_punct(p, CPRIME_PP_LBRACKET)) {
+        delete_array = 1;
+        expect_punct(p, CPRIME_PP_RBRACKET, "expected ']' after delete");
+      }
       CprimeVal inner;
       gen_unary(p, &inner);
       gen_materialize(p, &inner);
@@ -33296,22 +36816,64 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         }
       }
       gen_load_temp(p, delete_ptr, 0, X_AX);
-      CprimeSym* dcands[64];
-      u32 dnc = cprime_gather_overloads(p, "operator delete", dcands, 64);
-  dnc = cprime_prefer_user_delete(dcands, dnc, 1);
-      if (dnc && pt) {
-        u32 dslot = cprime_temp_push(p);
-        gen_save_to_temp(p, &inner, dslot);
-        CprimeVal darg;
-        cprime_val_init(&darg);
-        darg.type = inner.type;
-        CprimeVal ignored;
-        cprime_val_init(&ignored);
-        gen_call_emit(p, 0, dcands, dnc, "operator delete", 0, 0, &dslot, 0,
-                      &darg, 1, 0, 0, &ignored, 0, 0, 0, 0);
+      CprimeSym* class_del = 0;
+      int class_cookie = 0;
+      if (pt && pt->kind == CPRIME_TY_RECORD) {
+        cstr delname = delete_array ? "operator delete[]" : "operator delete";
+        CprimeSym* dels[64];
+        u32 ndel = cprime_gather_member_overloads(pt, delname, dels, 64);
+        if (delete_array) {
+          CprimeSym* news[64];
+          u32 nnew = cprime_gather_member_overloads(pt, "operator new[]", news, 64);
+          for (u32 i = 0; i < nnew; i++)
+            if (news[i] && news[i]->kind == CPRIME_SYM_MEMBER && news[i]->is_static
+                && news[i]->type && news[i]->type->kind == CPRIME_TY_FUNC
+                && news[i]->type->nparams == 1)
+              class_cookie = 1;
+        }
+        for (u32 i = 0; i < ndel; i++) {
+          if (!dels[i] || dels[i]->kind != CPRIME_SYM_MEMBER || !dels[i]->is_static
+              || !dels[i]->type || dels[i]->type->kind != CPRIME_TY_FUNC)
+            continue;
+          if ((class_cookie && dels[i]->type->nparams == 2)
+              || (!class_cookie && dels[i]->type->nparams == 1)) {
+            class_del = dels[i];
+            break;
+          }
+        }
+      }
+      if (class_del) {
+        if (class_cookie) {
+          x_sub_ri(tbuf(p), X_AX, 8);          // allocation pointer
+          x_mov_rr(tbuf(p), X_CX, X_AX);
+          if (class_del->type->nparams == 2)
+            x_mov_rm(tbuf(p), X_DX, X_AX, 0);  // exact allocation size
+        } else {
+          x_mov_rr(tbuf(p), X_CX, X_AX);
+          if (class_del->type->nparams == 2) {
+            x_mov_ri32(tbuf(p), X_DX, (i32)(pt && pt->size ? pt->size : 1));
+          }
+        }
+        x_call_sym(p->obj, cprime_sym_index(p, class_del->asm_name));
+        class_del->used = 1;
       } else {
-        x_mov_rr(tbuf(p), X_CX, X_AX);
-        x_call_sym(p->obj, cprime_sym_index(p, "_cprime_free"));
+        CprimeSym* dcands[64];
+        u32 dnc = cprime_gather_overloads(p, "operator delete", dcands, 64);
+        dnc = cprime_prefer_user_delete(dcands, dnc, 1);
+        if (dnc && pt) {
+          u32 dslot = cprime_temp_push(p);
+          gen_save_to_temp(p, &inner, dslot);
+          CprimeVal darg;
+          cprime_val_init(&darg);
+          darg.type = inner.type;
+          CprimeVal ignored;
+          cprime_val_init(&ignored);
+          gen_call_emit(p, 0, dcands, dnc, "operator delete", 0, 0, &dslot, 0,
+                        &darg, 1, 0, 0, &ignored, 0, 0, 0, 0);
+        } else {
+          x_mov_rr(tbuf(p), X_CX, X_AX);
+          x_call_sym(p->obj, cprime_sym_index(p, "_cprime_free"));
+        }
       }
       cprime_temp_pop(p);
       x_bind(p->obj, p->fn, l_done);
@@ -33332,6 +36894,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
   if ((tk_punct(p, CPRIME_PP_SCOPE) && tk_at(p, 1)->kind == CPRIME_TK_KEYWORD
        && tk_at(p, 1)->id == CPRIME_KW_OPERATOR)
       || tk_kw(p, CPRIME_KW_OPERATOR)) {
+    int leading_global_operator = tk_punct(p, CPRIME_PP_SCOPE);
     u32 save = p->at;
     if (tk_punct(p, CPRIME_PP_SCOPE)) tk_next(p);
     const CprimeTok* n1 = tk_at(p, 1);
@@ -33359,7 +36922,12 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       // A program's own declaration always wins (the run-157 rule): the lookup
       // comes first, and only when nothing declares the name does the compiler
       // supply its own allocation call.
-      CprimeSym* y = cprime_find_name(p, nm);
+      int force_global_operator = leading_global_operator
+          && (str_eq(nm, "operator new") || str_eq(nm, "operator new[]")
+              || str_eq(nm, "operator delete") || str_eq(nm, "operator delete[]"));
+      CprimeSym* y = force_global_operator
+          ? cprime_scope_find_in(&p->file_scope, nm)
+          : cprime_find_name(p, nm);
       if (!y) {
         // cprime has no prelude, so `operator new(n)` reaches the same entry this
         // compiler's own `new` uses - `_cprime_alloc` with the size in RCX - and
@@ -33387,6 +36955,10 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       v->cst = y->is_const ? 1 : 0;
       v->sym = y;
       v->home = y;
+      if (force_global_operator) {
+        p->q_qualified = 1;
+        p->q_global = 1;
+      }
       return;
     }
     p->at = save;
@@ -33437,6 +37009,11 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     cstr name = tk_dup(p, t);
     tk_next(p);
     CprimeSym* y = cprime_find_name(p, name);
+    if (cprime_sym_is_type_entity(y)) {
+      CprimeSym* value = cprime_find_value_name(p, t);
+      if (value) y = value;
+    }
+    y = cprime_qualified_head_for(p, t, y);
     i64 atomic_order = 0;
     if (!y && cprime_atomic_order_const(name, &atomic_order)) {
       x_mov_ri(tbuf(p), X_AX, (u64)atomic_order);
@@ -33508,7 +37085,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       if (m->kind == CPRIME_SYM_TEMPLATE && m->tmpl && !m->tmpl->is_class
           && m->type && m->type->kind == CPRIME_TY_FUNC) {
         if (tk_punct(p, CPRIME_PP_LT)) {
-          p->ex_n = cprime_explicit_tmpl_args(p, m, p->ex_args, 8);
+          p->ex_n = cprime_explicit_tmpl_args(p, m, p->ex_args, CPRIME_TPL_MAX);
           p->ex_have = 1;
           if (p->failed) return;
         }
@@ -33538,9 +37115,16 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     while (tk_punct(p, CPRIME_PP_SCOPE)) {
       tk_next(p);
       if (tk_kw(p, CPRIME_KW_TEMPLATE)) tk_next(p);
-      if (!tk_ident_any(p)) { cprime_perr(p, "expected a name after '::'"); return; }
-      cstr part = tk_dup(p, tk(p));
-      tk_next(p);
+      CprimeType* operator_conversion = 0;
+      cstr part = 0;
+      if (tk_kw(p, CPRIME_KW_OPERATOR)) {
+        part = cprime_operator_id(p, &operator_conversion);
+        if (p->failed) return;
+      } else {
+        if (!tk_ident_any(p)) { cprime_perr(p, "expected a name after '::'"); return; }
+        part = tk_dup(p, tk(p));
+        tk_next(p);
+      }
       CprimeSym* next = 0;
       // Inside `Box<T>`'s own members, `Box::x` means the *current
       // instantiation*'s `x` (the injected-class-name), not the template's.
@@ -33607,15 +37191,46 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       if (ci && ci->tm && ci->tm->sym && ci->tm->name && y->name
           && str_eq(ci->tm->name, y->name)) y = ci->tm->sym;
     }
-    if (y && y->kind == CPRIME_SYM_FUNC && y->name
+    if (y && (y->kind == CPRIME_SYM_FUNC
+              || (y->kind == CPRIME_SYM_TEMPLATE && y->tmpl
+                  && !y->tmpl->is_class && !y->tmpl->is_var))
+        && y->name
         && (tk_punct(p, CPRIME_PP_LT) || cprime_paren_args_tell(p))) {
       CprimeSym* cands[128];
       u32 nc = p->q_owner
                ? cprime_gather_owner_overloads(p->q_owner, y->name, cands, 128)
                : cprime_gather_overloads(p, y->name, cands, 128);
-      for (u32 i = 0; i < nc; i++) {
-        if (cands[i]->kind == CPRIME_SYM_TEMPLATE) { y = cands[i]; break; }
+      int argument_kind = 0;              // 1 type, 2 value, 0 undecided
+      if (tk_punct(p, CPRIME_PP_LT)) {
+        const CprimeTok* first = tk_at(p, 1);
+        if (first->kind == CPRIME_TK_NUMBER || first->kind == CPRIME_TK_CHAR
+            || first->kind == CPRIME_TK_STRING
+            || (first->kind == CPRIME_TK_KEYWORD
+                && (first->id == CPRIME_KW_TRUE || first->id == CPRIME_KW_FALSE))) {
+          argument_kind = 2;
+        } else {
+          CprimeType* bound = first->kind == CPRIME_TK_IDENT
+                              ? cprime_tmpl_env_type(p, first) : 0;
+          if (bound && (bound->kind == CPRIME_TY_NTVAL || bound->is_tpack)) {
+            argument_kind = 2;
+          } else if (cprime_is_type_tok(p, 1)) {
+            argument_kind = 1;
+          }
+        }
       }
+      CprimeSym* fallback = 0;
+      for (u32 i = 0; i < nc; i++) {
+        if (cands[i]->kind != CPRIME_SYM_TEMPLATE) continue;
+        if (!fallback) fallback = cands[i];
+        CprimeTmpl* ct = cands[i]->tmpl;
+        if (argument_kind && ct && ct->nparams
+            && (argument_kind == 2 ? ct->is_value[0] : !ct->is_value[0])) {
+          y = cands[i];
+          fallback = y;
+          break;
+        }
+      }
+      if (fallback) y = fallback;
     }
     if (y && y->kind == CPRIME_SYM_TEMPLATE && y->tmpl && y->tmpl->is_class
         && tk_punct(p, CPRIME_PP_LT)) {
@@ -33637,11 +37252,12 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
     // call.  The argument list is parked on the parser so the call - which is
     // where the argument types are known - can deduce the rest (M2).
     if (y && y->kind == CPRIME_SYM_TEMPLATE && y->tmpl && !y->tmpl->is_class
+        && !y->tmpl->is_var
         && tk_punct(p, CPRIME_PP_LT)) {
       u32 gt_after = cprime_scan_tmpl_gt(p, p->at);
       const CprimeTok* after = gt_after ? tk_at(p, gt_after - p->at) : 0;
       if (after && after->kind == CPRIME_TK_PUNCT && after->id == CPRIME_PP_LPAREN) {
-        p->ex_n = cprime_explicit_tmpl_args(p, y, p->ex_args, 8);
+        p->ex_n = cprime_explicit_tmpl_args(p, y, p->ex_args, CPRIME_TPL_MAX);
         p->ex_have = 1;
         if (p->failed) return;
         cprime_val_init(v);
@@ -33649,10 +37265,44 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         v->type = y->type;
         return;
       }
-      if (p->addr_template_operand) {
-        CprimeType* exa[8];
-        u32 nexpl = cprime_explicit_tmpl_args(p, y, exa, 8);
+      int address_operand = p->addr_template_operand
+          || (after && after->kind == CPRIME_TK_PUNCT
+              && (after->id == CPRIME_PP_COMMA || after->id == CPRIME_PP_RPAREN
+                  || after->id == CPRIME_PP_RBRACKET || after->id == CPRIME_PP_RBRACE));
+      if (address_operand) {
+        CprimeType* exa[CPRIME_TPL_MAX];
+        u32 nexpl = cprime_explicit_tmpl_args(p, y, exa, CPRIME_TPL_MAX);
         if (p->failed) return;
+        int needs_target = y->tmpl->nparams > nexpl;
+        if (!needs_target && y->name) {
+          CprimeSym* family[64];
+          u32 nf = cprime_gather_overloads(p, y->name, family, 64);
+          for (u32 fi = 0; fi < nf && !needs_target; fi++) {
+            CprimeSym* f = family[fi];
+            if (f && f->kind == CPRIME_SYM_TEMPLATE && f->tmpl
+                && !f->tmpl->is_class && f->tmpl->nparams > nexpl)
+              needs_target = 1;
+          }
+        }
+        if (needs_target) {
+          CprimeType* marker = cprime_ty_new(
+              p->c, CPRIME_TY_OVERLOAD, 8, 8);
+          if (!marker) { cprime_perr(p, "out of memory"); return; }
+          marker->tmpl_sym = y;
+          marker->ntv_sym = p->q_owner;
+          marker->npelt = nexpl;
+          if (nexpl) {
+            marker->pelts = (CprimeType**)cprime_alloc0(
+                p->c->arena, (u64)nexpl * sizeof(CprimeType*), 8);
+            if (!marker->pelts) { cprime_perr(p, "out of memory"); return; }
+            for (u32 ei = 0; ei < nexpl; ei++) marker->pelts[ei] = exa[ei];
+          }
+          cprime_val_init(v);
+          v->type = marker;
+          v->sym = 0;
+          v->overload_sym = y;
+          return;
+        }
         CprimeSym* inst = cprime_instantiate_ex(p, y, exa, nexpl, 0, 0, 0);
         if (p->failed) return;
         if (!inst) {
@@ -33678,7 +37328,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
           && p->pp->out.v[close].kind == CPRIME_TK_PUNCT
           && p->pp->out.v[close].id == CPRIME_PP_LPAREN) {
         int ok = 0;
-        p->ex_n = cprime_expl_args_both(p, y, p->ex_args, 8, &ok);
+        p->ex_n = cprime_expl_args_both(p, y, p->ex_args, CPRIME_TPL_MAX, &ok);
         p->ex_have = 1;
         if (p->failed || !ok) return;
         cprime_val_init(v);
@@ -33840,7 +37490,7 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       if (!qual_tmpl || qual_tmpl->kind != CPRIME_SYM_TEMPLATE
           || !qual_tmpl->tmpl || !qual_tmpl->tmpl->is_class) {
         qual_tmpl = 0;
-        for (CprimeScope* qs = p->scope; qs && !qual_tmpl;
+      for (CprimeScope* qs = p->scope; qs && !qual_tmpl;
              qs = qs->parent) {
           for (CprimeSym* q = qs->first; q; q = q->next) {
             if (q->kind == CPRIME_SYM_TEMPLATE && q->tmpl && q->tmpl->is_class
@@ -33929,12 +37579,21 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
       }
     }
     v->sym = y;
+    if (y->type && cprime_strip_cv(y->type)->kind == CPRIME_TY_FUNC)
+      v->overload_sym = y;
     // `Name<Args>::member`: a class-template name is not a value on its own.
     if (cprime_instance_member_value(p, y, v)) return;
     // A static const member carries its value, so `T::limit` is a constant.
     if (y->has_cval && !p->want_lvalue_result) {
       x_mov_ri(tbuf(p), X_AX, (u64)y->enum_val);
       v->type = y->type;
+      if (cprime_ce_is_float_type(y->type)) {
+        if (cprime_strip_cv(y->type)->kind == CPRIME_TY_FLOAT)
+          x_movd_xr(tbuf(p), 0, X_AX);
+        else
+          x_movq_xr(tbuf(p), 0, X_AX);
+        v->xmm = 1;
+      }
       v->has_const = 1;
       v->cval = y->enum_val;
       return;
@@ -34041,7 +37700,21 @@ static void gen_primary(CprimeP* p, CprimeVal* v) {
         // hidden clStreamRead(clBitList*) when clStreamRead<clVector2> wins).
         int direct_call = tk_at(p, 0)->kind == CPRIME_TK_PUNCT
                           && tk_at(p, 0)->id == CPRIME_PP_LPAREN;
-        if (!direct_call) {
+        CprimeSym* family[64];
+        u32 nfamily = 0;
+        if (y->ovl) {
+          for (CprimeSym* q = y; q; q = q->ovl) nfamily++;
+        } else if (p->q_owner) {
+          nfamily = cprime_gather_owner_overloads(
+              p->q_owner, y->name, family, 64);
+        } else if (y->own_cls) {
+          nfamily = cprime_gather_member_overloads(
+              cprime_strip_cv(y->own_cls), y->name, family, 64);
+        } else {
+          nfamily = cprime_gather_overloads(
+              p, y->name, family, 64);
+        }
+        if (!direct_call && nfamily <= 1) {
           x_lea_sym(p->obj, X_AX, cprime_sym_index(p, y->asm_name), 0);
           y->used = 1;         // a function named as a value must be emitted
         }
@@ -34161,7 +37834,29 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
         x_mov_mr(b, X_BP, (i32)cprime_temp_slot(p, lhs_slot), X_AX);
         CprimeVal idx;
         cprime_val_init(&idx);
-        gen_expr(p, &idx);
+        if (tk_punct(p, CPRIME_PP_LBRACE)) {
+          CprimeSym* pick = 0;
+          for (u32 ci = 0; ci < nc; ci++) {
+            CprimeSym* c = cands[ci];
+            if (!c || !c->type || c->type->kind != CPRIME_TY_FUNC
+                || c->type->nparams != 1)
+              continue;
+            if (v->cst && !c->type->is_const_member) continue;
+            if (!pick || (pick->type->is_const_member
+                          && !c->type->is_const_member))
+              pick = c;
+          }
+          CprimeType* ip = (pick && pick->type->nparams)
+                           ? cprime_strip_ref(pick->type->params[0]) : 0;
+          ip = cprime_strip_cv(ip);
+          if (!ip || ip->kind != CPRIME_TY_RECORD
+              || !gen_temp_construct(p, ip, &idx)) {
+            cprime_perr(p, "a braced subscript needs a class parameter");
+            return;
+          }
+        } else {
+          gen_expr(p, &idx);
+        }
         if (p->failed) return;
         gen_materialize(p, &idx);
         expect_punct(p, CPRIME_PP_RBRACKET, "expected ']'");
@@ -34234,11 +37929,11 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
       // the parser by the primary expression.  Take them now and clear the slot,
       // so a nested call inside one of the arguments cannot inherit them, then
       // hand them to the call for the callee resolution to use.
-      CprimeType* exa[8];
+      CprimeType* exa[CPRIME_TPL_MAX];
       u32 exn = p->ex_n;
       int exh = p->ex_have;
       if (exh) {
-        for (u32 i = 0; i < exn && i < 8; i++) exa[i] = p->ex_args[i];
+        for (u32 i = 0; i < exn && i < CPRIME_TPL_MAX; i++) exa[i] = p->ex_args[i];
         p->ex_n = 0;
         p->ex_have = 0;
       }
@@ -34271,6 +37966,7 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
       CprimeType* vtr = cprime_strip_ref(ft);
       if (vtr && vtr->kind == CPRIME_TY_RECORD) {
         // A class in call position is `operator()`: the object is `this`.
+        if (!cprime_complete_class_instance(p, vtr)) return;
         u32 nc = cprime_gather_member_overloads(vtr, "operator()", cands, 128);
         if (!nc) { cprime_perr(p, "no operator() matches this class"); return; }
         u32 this_slot = cprime_temp_push(p);
@@ -34437,11 +38133,26 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
         // `ft` is the *function* type the call's parameters come from: the
         // callee is either the function itself or the pointer to it.
         ft = (vtr->kind == CPRIME_TY_PTR) ? vtr->base : vtr;
-        gen_materialize(p, v);
+        if (!(v->type && (v->type->kind == CPRIME_TY_LREF
+                          || v->type->kind == CPRIME_TY_RREF)
+              && vtr->kind == CPRIME_TY_FUNC && !v->lval))
+          gen_materialize(p, v);
         // `(o.*f)(args)`: the `.*` operator parked the object's address; that is
         // this call's `this`.  The slot stays reserved until the call is emitted,
         // so the callee-address temporary gen_call pushes cannot land on it.
         if (p->mp_this) { this_slot = p->mp_this; p->mp_this = 0; this_temp = 1; }
+      } else if (vtr && (vtr->kind == CPRIME_TY_TYPEREF
+                         || (vtr->flags & CPRIME_TF_DEPENDENT))) {
+        // A dependent callable cannot be selected until template replay.  The
+        // argument tokens still form one balanced call expression; skip them
+        // and retain the dependent result for the enclosing decltype/return.
+        u32 close = cprime_scan_paren_close(p, p->at);
+        if (!close) { cprime_perr(p, "expected ')' in a dependent call"); return; }
+        p->at = close;
+        p->ce_last_ty = 0;
+        v->lval = 0;
+        v->sym = 0;
+        continue;
       } else {
         cprime_perr(p, "a called object is not a function");
         return;
@@ -34456,10 +38167,13 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
       // class's member function that called its own virtual member ran the
       // base's body on a derived object - a silent wrong answer (probes
       // `build/v4b.cpp`, `build/v3b.cpp`).
+      int saved_call_no_adl = p->call_no_adl;
+      p->call_no_adl = (q_qualified || q_owner) ? 1 : 0;
       gen_call(p, csym, cands, ncands, cname, this_slot, ft, &carrier,
                q_owner ? 0 : 1,
                cprime_implicit_object_const(p),
                exh ? exa : 0, exn);
+      p->call_no_adl = saved_call_no_adl;
       if (this_temp) cprime_temp_pop(p);
       *v = carrier;
       continue;
@@ -34483,6 +38197,7 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
       CprimeType* qual = 0;
       int qual_dtor = 0;
       CprimeType* member_scope = 0;
+      CprimeType* conversion_type = 0;
       cprime_object_member_scope(p, &member_scope);
       if (tk_punct(p, CPRIME_PP_TILDE)) {
         tk_next(p);
@@ -34505,7 +38220,6 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
         dtor_call = 1;
       } else {
         if (tk_kw(p, CPRIME_KW_OPERATOR)) {
-          CprimeType* conversion_type = 0;
           name = cprime_operator_id(p, &conversion_type);
           if (p->failed) return;
         } else {
@@ -34551,6 +38265,8 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
       // a const containing object can make a pointer member itself const, but
       // must not make the object it points to const.
       int obj_const = v->cst ? 1 : 0;
+      int obj_rvalue = (v->rv || v->prv
+                        || (v->type && v->type->kind == CPRIME_TY_RREF)) ? 1 : 0;
       // `ref.member` needs the *address* the reference holds, which is what the
       // arrow path supplies, but it is not `ref->member` on a smart pointer: the
       // address is the object itself, so the operator-> chain must be skipped.
@@ -34636,6 +38352,43 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
         name = nm;
       }
       CprimeMember* m = cprime_type_member(p, lookup_rec, name);
+      CprimeSym* conversion_inst = 0;
+      if (!m && conversion_type && lookup_rec->def) {
+        CprimeType* binds[CPRIME_TPL_MAX];
+        CprimeSym* pick = 0;
+        int best_specific = -1;
+        for (u32 i = 0; i < 8; i++) binds[i] = 0;
+        for (CprimeSym* q = lookup_rec->def->members; q; q = q->next) {
+          if (q->kind != CPRIME_SYM_TEMPLATE || !q->is_operator || !q->tmpl
+              || !q->tmpl->pattern || q->tmpl->pattern->kind != CPRIME_TY_FUNC
+              || q->tmpl->nparams < 1 || q->tmpl->nparams > CPRIME_TPL_MAX) continue;
+          CprimeType* trial[CPRIME_TPL_MAX];
+          for (u32 i = 0; i < CPRIME_TPL_MAX; i++) trial[i] = 0;
+          if (!cprime_tmpl_deduce(p, q->tmpl->pattern->ret, conversion_type,
+                                  q->tmpl, trial)) continue;
+          CprimeType* pr = cprime_strip_cv(q->tmpl->pattern->ret);
+          int specific = (pr && pr->kind == CPRIME_TY_PTR) ? 2 : 1;
+          if (specific > best_specific) {
+            pick = q;
+            best_specific = specific;
+            for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = trial[i];
+          }
+        }
+        if (pick) {
+          conversion_inst = cprime_instantiate_member(
+              p, pick, binds, pick->tmpl->nparams, 0, 0, 0);
+          if (conversion_inst && conversion_inst->type) {
+            CprimeMember* view = (CprimeMember*)cprime_alloc0(
+                p->c->arena, sizeof(CprimeMember), 8);
+            if (view) {
+              view->name = name;
+              view->type = conversion_inst->type;
+              view->sym = conversion_inst;
+              m = view;
+            }
+          }
+        }
+      }
       if (!m && dtor_call) {
         // A destructor that this tree does not model as a member is the
         // *implicit* one that does nothing: the class's destructor member is
@@ -34711,7 +38464,7 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
         // A member *template* with a written argument list (`t.get<0>()`): the
         // explicit arguments are read here, because the postfix loop would read
         // the `<` as a comparison.  They travel with the call.
-        CprimeType* exa[8];
+        CprimeType* exa[CPRIME_TPL_MAX];
         u32 exn = 0;
         int exh = 0;
         if (m->sym->kind == CPRIME_SYM_TEMPLATE && m->sym->tmpl
@@ -34719,7 +38472,7 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
           u32 gt_after = cprime_scan_tmpl_gt(p, p->at);
           const CprimeTok* after = gt_after ? tk_at(p, gt_after - p->at) : 0;
           if (after && after->kind == CPRIME_TK_PUNCT && after->id == CPRIME_PP_LPAREN) {
-            exn = cprime_explicit_tmpl_args(p, m->sym, exa, 8);
+            exn = cprime_explicit_tmpl_args(p, m->sym, exa, CPRIME_TPL_MAX);
             if (p->failed) return;
             exh = 1;
           }
@@ -34728,6 +38481,22 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
         // collect them all so the same table decides (G3.2).
         CprimeSym* cands[128];
         u32 ncands = cprime_gather_member_overloads(lookup_rec, name, cands, 128);
+        if (ncands) {
+          u32 kept = 0;
+          for (u32 ci = 0; ci < ncands; ci++) {
+            CprimeSym* cand = cands[ci];
+            CprimeType* cft = cand ? cand->type : 0;
+            u8 rq = cft && cft->kind == CPRIME_TY_FUNC
+                    ? cft->is_ref_qualified : 0;
+            if ((rq == 1 && obj_rvalue) || (rq == 2 && !obj_rvalue)) continue;
+            cands[kept++] = cand;
+          }
+          ncands = kept;
+        }
+        if (!ncands && conversion_inst) {
+          cands[0] = conversion_inst;
+          ncands = 1;
+        }
         if (!ncands) { cprime_perr(p, "member function lookup failed"); return; }
         // A *called* member function is what this path emits.  A member function
         // named as a value (`s.f` with no call - a bound member pointer, which
@@ -34882,6 +38651,80 @@ static void gen_postfix(CprimeP* p, CprimeVal* v) {
   }
 }
 
+// Whether a qualified-id beginning at `at` ends in an enumerator, rather than
+// naming a type.  `Mode::off` begins with the type name `Mode`, so use as the
+// operand of a parenthesised expression previously entered the C-style-cast
+// parser and diagnosed the enumerator as an unknown member type.
+static int cprime_qualified_enum_value_at(CprimeP* p, u32 at) {
+  const CprimeTok* v = p->pp->out.v;
+  u32 n = p->pp->out.n;
+  if (at >= n) return 0;
+  u32 pos = at;
+  int global = 0;
+  if (v[pos].kind == CPRIME_TK_PUNCT && v[pos].id == CPRIME_PP_SCOPE) {
+    global = 1;
+    pos++;
+  }
+  if (pos >= n || v[pos].kind != CPRIME_TK_IDENT) return 0;
+  // A cast type-id must end at its closing `)` (apart from pointer/reference
+  // or array declarators, which cannot be followed by a binary operator).
+  // This shape is unambiguously an expression even before lookup, and keeps
+  // speculative name resolution from masking `Mode::off == ...` behind a
+  // failed type-id probe.
+  u32 first = pos;
+  u32 last = pos;
+  while (last + 2 < n && v[last + 1].kind == CPRIME_TK_PUNCT
+         && v[last + 1].id == CPRIME_PP_SCOPE
+         && v[last + 2].kind == CPRIME_TK_IDENT)
+    last += 2;
+  if (last != first && last + 1 < n) {
+    const CprimeTok* after = &v[last + 1];
+    if (after->kind == CPRIME_TK_PUNCT
+        && (after->id == CPRIME_PP_EQEQ || after->id == CPRIME_PP_NE
+            || after->id == CPRIME_PP_LE || after->id == CPRIME_PP_GE
+            || after->id == CPRIME_PP_ANDAND || after->id == CPRIME_PP_OROR
+            || after->id == CPRIME_PP_QUESTION || after->id == CPRIME_PP_ASSIGN
+            || after->id == CPRIME_PP_SLASH || after->id == CPRIME_PP_PERCENT
+            || after->id == CPRIME_PP_CARET || after->id == CPRIME_PP_PIPE
+            || after->id == CPRIME_PP_COMMA))
+      return 1;
+  }
+  CprimeSym* y = 0;
+  if (global) {
+    CprimeScope* save = p->scope;
+    p->scope = &p->file_scope;
+    y = cprime_find_name(p, tk_dup(p, &v[pos]));
+    p->scope = save;
+  } else {
+    y = cprime_find_name(p, tk_dup(p, &v[pos]));
+  }
+  while (y && pos + 2 < n && v[pos + 1].kind == CPRIME_TK_PUNCT
+         && v[pos + 1].id == CPRIME_PP_SCOPE
+         && v[pos + 2].kind == CPRIME_TK_IDENT) {
+    CprimeType* yt = y->type ? cprime_strip_cv(cprime_strip_ref(y->type)) : 0;
+    const CprimeTok* member = &v[pos + 2];
+    if (yt && yt->kind == CPRIME_TY_ENUM) {
+      for (CprimeEnumVal* e = yt->enum_vals; e; e = e->next) {
+        if (cprime_eq_n(e->name, member->text, member->len)
+            && e->name[member->len] == 0) {
+          return !(pos + 3 < n && v[pos + 3].kind == CPRIME_TK_PUNCT
+                   && v[pos + 3].id == CPRIME_PP_SCOPE);
+        }
+      }
+      return 0;
+    }
+    if (y->kind == CPRIME_SYM_NAMESPACE) {
+      y = cprime_ns_lookup_live(p, y, tk_dup(p, member));
+    } else if (yt && yt->kind == CPRIME_TY_RECORD) {
+      y = cprime_instance_member(p, yt, member);
+    } else {
+      return 0;
+    }
+    pos += 2;
+  }
+  return 0;
+}
+
 // The prefix operators, the address and dereference operators, and the C-style
 // cast, which is the one place a `(` starts a type rather than a value.
 static void gen_unary(CprimeP* p, CprimeVal* v) {
@@ -35002,6 +38845,8 @@ static void gen_unary(CprimeP* p, CprimeVal* v) {
     gen_unary(p, v);
     p->addr_template_operand = save_addr_template;
     if (p->failed) return;
+    if (v->type && v->type->kind == CPRIME_TY_OVERLOAD && v->overload_sym)
+      return;
     // `&f` for a function is the function's address, not an object's: the value
     // gen_primary left is not an lvalue, but the code for it is already in RAX
     // (`x_lea_sym`), so it only needs the pointer type.
@@ -35159,7 +39004,15 @@ static void gen_unary(CprimeP* p, CprimeVal* v) {
     v->bit_width = inc_bit_width;
     return;
   }
-  if (t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_LPAREN && cprime_is_type_tok(p, 1)) {
+  if (t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_LPAREN
+      && cprime_qualified_enum_value_at(p, p->at + 1)) {
+    tk_next(p);
+    gen_expr(p, v);
+    expect_punct(p, CPRIME_PP_RPAREN, "expected ')'");
+    return;
+  }
+  if (t->kind == CPRIME_TK_PUNCT && t->id == CPRIME_PP_LPAREN
+      && cprime_is_type_tok(p, 1)) {
     // The cast is parsed before its operand, so this branch can be rejected -
     // `(T)` with no `)`, `(T)x` with a bad `x`, or a cast the type table
     // refuses - before a single field of `v` has been written.  Every *other*
@@ -35840,6 +39693,7 @@ static int cprime_emit_ctor_init(CprimeP* p, CprimeSym* fn) {
     if (tk_punct(p, CPRIME_PP_SCOPE)) tk_next(p);
     if (!tk_ident_any(p)) { cprime_perr(p, "expected a member name in an initializer list"); break; }
     cstr nm = tk_dup(p, tk(p));
+    CprimeType* named_env = cprime_tmpl_env_type(p, tk(p));
     CprimeSym* named = cprime_find(p, tk(p));
     if (named && !cprime_arena_contains(p->c->arena, named)) named = 0;
     tk_next(p);
@@ -35881,7 +39735,9 @@ static int cprime_emit_ctor_init(CprimeP* p, CprimeSym* fn) {
         CprimeType* bc = p->cls->bases[i].ty;
         if (!bc) continue;
         int same = (named && named->type
-                    && cprime_strip_cv(named->type) == cprime_strip_cv(bc));
+                    && cprime_strip_cv(named->type) == cprime_strip_cv(bc))
+                   || (named_env && cprime_strip_cv(named_env)
+                                   == cprime_strip_cv(bc));
         if (!same && (!bc->name || !str_eq(bc->name, nm))) continue;
         sub = bc;
         is_virtual = p->cls->bases[i].is_virtual;
@@ -36069,9 +39925,22 @@ static int cprime_emit_ctor_init(CprimeP* p, CprimeSym* fn) {
         }
         if (cprime_count_args(p) == 0) {
           CprimeSym* ctor = cprime_find_ctor(sub, 0);
-          if (!ctor) { cprime_perr(p, "no constructor matches this initializer"); break; }
-          gen_subctor_most(p, sub, ctor, (int)obj_slot, 1,
-                           m ? 1 : is_virtual);
+          if (ctor) {
+            gen_subctor_most(p, sub, ctor, (int)obj_slot, 1,
+                             m ? 1 : is_virtual);
+          } else {
+            // `member()` / `member{}` on an aggregate with no user constructor
+            // value-initializes the subobject.  The temporary already holds its
+            // address; zero the scalar storage rather than rejecting the valid
+            // defaulted member initializer.
+            gen_load_temp(p, obj_slot, 0, X_CX);
+            x_xor_rr(tbuf(p), X_AX, X_AX);
+            u64 z = 0, zsz = sub->size;
+            for (; z + 8 <= zsz; z += 8)
+              x_mov_mr(tbuf(p), X_CX, (i32)z, X_AX);
+            for (; z < zsz; z++)
+              x_mov_mr_sz(tbuf(p), X_CX, (i32)z, X_AX, 1);
+          }
         } else {
           CprimeSym* ctors[128];
           u32 nc = sub->def
@@ -36233,19 +40102,23 @@ static void cprime_resolve_instance_return(CprimeP* p, CprimeSym* fn) {
 
   if (pd) {
     CprimeTmplEnv env;
-    env.tm = pd->tm;
-    env.n = 0;
-    for (u32 i = 0; i < pd->tm->nparams && i < 8; i++) {
-      env.names[env.n] = pd->tm->pnames[i];
-      env.types[env.n] = pd->binds[i];
-      env.n++;
+    if (pd->env) {
+      env = *pd->env;
+    } else {
+      env.tm = pd->tm;
+      env.n = 0;
+      for (u32 i = 0; i < pd->tm->nparams && i < 8; i++) {
+        env.names[env.n] = pd->tm->pnames[i];
+        env.types[env.n] = pd->binds[i];
+        env.n++;
+      }
     }
     p->pending_busy = pd;
     u32 saved_depth = p->inst_depth;
     p->inst_depth = pd->depth;
     p->scope = cprime_tmpl_scope(p, pd->tm);
-    p->class_sym = 0;
-    p->cls = 0;
+    p->class_sym = pd->tm->cls_sym;
+    p->cls = pd->tm->cls;
     p->tmpl_env = &env;
     p->declare_only = 0;
     p->at = pd->body_at;
@@ -36814,6 +40687,7 @@ static CprimeSym* cprime_find_member_sig(CprimeSym* cls_sym, cstr name, CprimeTy
     if (!o || o->kind != CPRIME_TY_FUNC) continue;
     if (o->nparams != ft->nparams || o->variadic != ft->variadic) continue;
     if (o->is_const_member != ft->is_const_member) continue;
+    if (o->is_ref_qualified != ft->is_ref_qualified) continue;
     // By `cprime_same_param`, not by pointer: a parameter written as a
     // function-pointer type is an uninterned wrapper (see `cprime_sig_type_same`),
     // and top-level cv is not part of a signature.
@@ -36906,7 +40780,8 @@ static void cprime_define_out_of_line(CprimeP* p, CprimeType* ret, CprimeSpec* s
   if (!y && member && member->is_member && member->type
       && member->type->kind == CPRIME_TY_FUNC
       && member->type->nparams == ft->nparams
-      && member->type->is_const_member == ft->is_const_member) {
+      && member->type->is_const_member == ft->is_const_member
+      && member->type->is_ref_qualified == ft->is_ref_qualified) {
     u32 same_name = 0;
     for (CprimeSym* q = cls_sym->members; q; q = q->next)
       if (q->is_member && q->name && str_eq(q->name, name)
@@ -36980,6 +40855,10 @@ static void cprime_define_out_of_line(CprimeP* p, CprimeType* ret, CprimeSpec* s
   CprimeScope* saved_scope = p->scope;
   CprimeSym* saved_class = p->class_sym;
   CprimeType* saved_cls = p->cls;
+  CprimeScope body_class_scope;
+  cprime_scope_open(&body_class_scope, saved_scope);
+  body_class_scope.owner = cls_sym;
+  p->scope = &body_class_scope;
   p->class_sym = cls_sym;
   p->cls = cls;
   cprime_function_body(p, y, ft, 1);
@@ -37290,6 +41169,55 @@ static void cprime_init_global(CprimeP* p, CprimeType* ty, u32 section, u64 at, 
     return;
   }
   if (ty->kind == CPRIME_TY_PTR || ty->kind == CPRIME_TY_LREF || ty->kind == CPRIME_TY_RREF) {
+    // A pointer constant may be written as an expression over earlier
+    // constexpr objects (`constexpr int *p = row + 2`).  Evaluate it in the
+    // constant object model, then translate the resulting address back to the
+    // symbol and byte addend that the image relocation needs.
+    {
+      u32 save_at = p->at;
+      int save_failed = p->failed;
+      cstr save_msg = p->err_msg;
+      p->ce_last_ty = 0;
+      i64 pv = cprime_const_expr(p);
+      CprimeSym* target = 0;
+      i64 addend = 0;
+      u32 si = 0;
+      if (!p->failed && cprime_ce_sym_of(p, pv, &si, &addend)
+          && si < p->ce_nsym)
+        target = p->ce_syms[si].sym;
+      if (!p->failed && !target) {
+        u64 best_size = 0;
+        int best_pointer = 2;
+        for (u32 i = 0; i < p->ce_nsym; i++) {
+          i64 obj = p->ce_syms[i].obj;
+          CprimeSym* sym = p->ce_syms[i].sym;
+          if (!obj || !sym || !sym->type) continue;
+          u64 sz = sym->type->size ? sym->type->size : 1;
+          if (pv >= obj && (u64)(pv - obj) < sz) {
+            CprimeType* st = cprime_strip_cv(sym->type);
+            int is_pointer = st && (st->kind == CPRIME_TY_PTR
+                                    || st->kind == CPRIME_TY_MEMBERPTR);
+            if (!target || is_pointer < best_pointer
+                || (is_pointer == best_pointer && sz > best_size)) {
+              target = sym;
+              addend = pv - obj;
+              best_pointer = is_pointer;
+              best_size = sz;
+            }
+          }
+        }
+      }
+      if (!p->failed && target
+          && (tk_punct(p, CPRIME_PP_COMMA) || tk_punct(p, CPRIME_PP_SEMI)
+              || tk_punct(p, CPRIME_PP_RBRACE))) {
+        cprime_obj_reloc_add(p->obj, at, CPRIME_REL_ABS64, section,
+                             cprime_sym_index(p, target->asm_name), addend);
+        return;
+      }
+      p->at = save_at;
+      p->failed = save_failed;
+      p->err_msg = save_msg;
+    }
     // A null pointer constant zeroes the slot: `{0, 0}` ending a hand-written
     // table, or `char* p = nullptr;`.  This is a static initializer, so there is
     // no relocation - the value is simply eight zero bytes.
@@ -37483,8 +41411,23 @@ static void cprime_init_global(CprimeP* p, CprimeType* ty, u32 section, u64 at, 
             || tk_punct(p, CPRIME_PP_RBRACE))) {
       CprimeType* named = cprime_strip_cv(mt->kind == CPRIME_TY_MEMBERPTR ? mt->base : 0);
       CprimeType* target = cprime_strip_cv(ty->base);
+      u32 target_si = 0;
+      i64 target_off = 0;
+      int function_target = mt->mp_member && mt->mp_member->kind == CPRIME_TY_FUNC
+                            && a > 0
+                            && cprime_ce_sym_of(p, a, &target_si, &target_off)
+                            && target_si < p->ce_nsym
+                            && p->ce_syms[target_si].sym;
       u32 adj = 0;
       if (named && target && named != target) (void)cprime_base_adjust_of(target, named, &adj);
+      if (function_target) {
+        CprimeSym* fn = p->ce_syms[target_si].sym;
+        cprime_write_int_at(p->obj, section, at, 8, 0);
+        cprime_obj_reloc_add(p->obj, at, CPRIME_REL_ABS64, section,
+                             cprime_sym_index(p, fn->asm_name),
+                             (i64)((u64)adj << 48) + target_off);
+        return;
+      }
       if (adj) {
         if (a < 0) a -= (i64)adj * 65536;     // a virtual member's slot encoding
         else if (mt->mp_member && mt->mp_member->kind == CPRIME_TY_FUNC)
@@ -37699,6 +41642,12 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
     }
     has_init = 1;
   }
+  // A parenthesized value is a direct-initializer, not the static member's
+  // parameter list.  The constant filler below reads it as an expression; a
+  // call is retained for the pre-main initializer replay.
+  else if (cprime_paren_cannot_be_params(p)) {
+    has_init = 1;
+  }
   // A namespace-scope initializer_list owns backing storage whose lifetime is
   // the program's.  Keep that array as a global object and register one replay
   // that constructs it and writes the two-word view.
@@ -37739,6 +41688,10 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
       if (!pi) { cprime_perr(p, "out of memory"); return; }
       pi->sym = y; pi->ty = ty; pi->at = p->at; pi->kind = 6;
       pi->backing = backing; pi->elem = il_elem; pi->count = il_count;
+      pi->scope = cprime_durable_scope(p, p->scope);
+      if (!pi->scope) pi->scope = &p->file_scope;
+      pi->class_sym = p->class_sym;
+      pi->cls = p->cls;
       if (p->ginit_tail) p->ginit_tail->next = pi; else p->ginits = pi;
       p->ginit_tail = pi;
     }
@@ -37783,6 +41736,10 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
       pi->ty = ty;
       pi->at = p->at;
       pi->kind = (u8)(own_ctor ? 4 : 3);  // 4: call the class's own ctor
+      pi->scope = cprime_durable_scope(p, p->scope);
+      if (!pi->scope) pi->scope = &p->file_scope;
+      pi->class_sym = p->class_sym;
+      pi->cls = p->cls;
       pi->next = 0;
       if (p->ginit_tail) p->ginit_tail->next = pi; else p->ginits = pi;
       p->ginit_tail = pi;
@@ -37849,6 +41806,10 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
   pi->ty = ty;
   pi->at = init_at;
   pi->kind = (u8)(braced ? 1 : 2);
+  pi->scope = cprime_durable_scope(p, p->scope);
+  if (!pi->scope) pi->scope = &p->file_scope;
+  pi->class_sym = p->class_sym;
+  pi->cls = p->cls;
   pi->next = 0;
   if (p->ginit_tail) p->ginit_tail->next = pi; else p->ginits = pi;
   p->ginit_tail = pi;
@@ -37858,6 +41819,13 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
   } else {
     int d3 = 0;
     while (!tk_end(p)) {
+      if (d3 == 0 && tk_punct(p, CPRIME_PP_LT) && p->at >= 2
+          && p->pp->out.v[p->at - 1].kind == CPRIME_TK_IDENT
+          && p->pp->out.v[p->at - 2].kind == CPRIME_TK_PUNCT
+          && p->pp->out.v[p->at - 2].id == CPRIME_PP_SCOPE) {
+        u32 after = cprime_scan_tmpl_gt(p, p->at);
+        if (after) { p->at = after; continue; }
+      }
       if (tk_punct(p, CPRIME_PP_LPAREN) || tk_punct(p, CPRIME_PP_LBRACKET)
           || tk_punct(p, CPRIME_PP_LBRACE)) d3++;
       else if (tk_punct(p, CPRIME_PP_RPAREN) || tk_punct(p, CPRIME_PP_RBRACKET)
@@ -37954,7 +41922,8 @@ static void cprime_inclass_static_storage(CprimeP* p, CprimeSym* y) {
 // (`= ...`, `{...}` or nothing) written into it.  Both spellings that reach a
 // definition - `Type Class::name = init;` and the concrete template-id form -
 // come here so they cannot name two objects.
-static void cprime_static_member_storage(CprimeP* p, CprimeSym* member, CprimeType* ty) {
+static void cprime_static_member_storage_inner(CprimeP* p, CprimeSym* member,
+                                               CprimeType* ty) {
   CprimeType* mty = member->type ? member->type : ty;
   // The declarator's own bounds belong to the type the class already declared:
   // `int Data::array[2] = {3, 5};` carries `int[2]` on the member, so the
@@ -37992,7 +41961,8 @@ static void cprime_static_member_storage(CprimeP* p, CprimeSym* member, CprimeTy
   CprimeSym* y = cprime_sym_new(p, member->name, mty, CPRIME_SYM_GLOBAL);
   y->asm_name = member->asm_name;
   int has_written_initializer = tk_punct(p, CPRIME_PP_ASSIGN)
-                                || tk_punct(p, CPRIME_PP_LBRACE);
+                                || tk_punct(p, CPRIME_PP_LBRACE)
+                                || cprime_paren_cannot_be_params(p);
   int has_folded_value = member->has_cval;
   i64 folded_value = member->enum_val;
   u32 folded_size = (has_folded_value && mty && mty->size && mty->size <= 8)
@@ -38014,6 +41984,66 @@ static void cprime_static_member_storage(CprimeP* p, CprimeSym* member, CprimeTy
   if (p->failed) return;
   while (!tk_punct(p, CPRIME_PP_SEMI) && !tk_end(p)) tk_next(p);
   expect_punct(p, CPRIME_PP_SEMI, "expected ';' after a static member definition");
+}
+
+// Every spelling of an out-of-line static data member definition funnels
+// through this wrapper, including parenthesized pointer declarators and
+// concrete class-template ids.  Parse and later replay its initializer in the
+// complete-class lexical chain.
+static void cprime_static_member_storage(CprimeP* p, CprimeSym* member, CprimeType* ty) {
+  CprimeType* chain[16];
+  CprimeScope frames[16];
+  u32 n = 0;
+  CprimeType* ct = member && member->own_cls
+      ? cprime_strip_cv(member->own_cls) : 0;
+  for (CprimeType* q = ct; q && n < 16; q = q->outer_type) {
+    q = cprime_strip_cv(q);
+    if (!q || q->kind != CPRIME_TY_RECORD) break;
+    chain[n++] = q;
+  }
+  CprimeScope* saved_scope = p->scope;
+  CprimeSym* saved_class_sym = p->class_sym;
+  CprimeType* saved_cls = p->cls;
+  CprimeScope* parent = saved_scope;
+  for (u32 i = n; i-- > 0;) {
+    cprime_scope_open(&frames[i], parent);
+    frames[i].owner = chain[i]->def;
+    frames[i].borrowed = 1;
+    parent = &frames[i];
+  }
+  p->scope = parent;
+  if (ct) {
+    p->class_sym = ct->def;
+    p->cls = ct;
+  }
+  cprime_static_member_storage_inner(p, member, ty);
+  // A tag or enumerator introduced inside the initializer is declared in the
+  // lexical context where the definition was written, even though lookup during
+  // the initializer preferred the class scope.  The borrowed class frames did
+  // not belong to the class body, so move declarations they received outward.
+  if (n && frames[0].first) {
+    CprimeSym* list = frames[0].first;
+    frames[0].first = 0;
+    CprimeSym* rev = 0;
+    while (list) {
+      CprimeSym* next = list->next;
+      list->next = rev;
+      rev = list;
+      list = next;
+    }
+    CprimeScope* class_scope = p->scope;
+    p->scope = saved_scope;
+    while (rev) {
+      CprimeSym* next = rev->next;
+      rev->next = 0;
+      cprime_declare(p, rev);
+      rev = next;
+    }
+    p->scope = class_scope;
+  }
+  p->scope = saved_scope;
+  p->class_sym = saved_class_sym;
+  p->cls = saved_cls;
 }
 
 static void cprime_define_static_member(CprimeP* p, CprimeType* ty, CprimeSpec* sp) {
@@ -38060,13 +42090,13 @@ static void cprime_instance_member_def(CprimeP* p, CprimeType* inst, CprimeSym* 
   env.tm = tm;
   env.n = 0;
   if (tm->has_outer) {
-    for (u32 i = 0; i < tm->outer.n && env.n < 8; i++) {
+    for (u32 i = 0; i < tm->outer.n && env.n < CPRIME_TPL_MAX; i++) {
       env.names[env.n] = tm->outer.names[i];
       env.types[env.n] = tm->outer.types[i];
       env.n++;
     }
   }
-  for (u32 i = 0; i < tm->nparams && env.n < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && env.n < CPRIME_TPL_MAX; i++) {
     env.names[env.n] = tm->pnames[i];
     env.types[env.n] = ci->args[i];
     env.n++;
@@ -38363,7 +42393,7 @@ static cstr cprime_function_instance_name(CprimeP* p, CprimeSym* ts, CprimeTmpl*
   cprime_identity_text(&h, base);
   if (tm) {
     h = cprime_dig_mix(h, tm->nparams);
-    for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+    for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
       h = cprime_dig_mix(h, (u8)(tm->is_value[i] ? 3 : tm->is_pack[i] ? 2 : 1));
     }
     if (tm->pattern && tm->pattern->kind == CPRIME_TY_FUNC) {
@@ -38693,7 +42723,14 @@ static void cprime_global_declaration(CprimeP* p) {
       return;
     }
   }
-  if (eat_punct(p, CPRIME_PP_SEMI)) return;
+  if (tk_punct(p, CPRIME_PP_SEMI)) {
+    CprimeType* anon = cprime_strip_cv(base);
+    if (anon && anon->kind == CPRIME_TY_RECORD
+        && (!anon->name || !anon->name[0]))
+      cprime_inject_anon_record(p, anon, sp.is_static, 1);
+    tk_next(p);
+    return;
+  }
 
   for (;;) {
     CprimeTypeDecl d;
@@ -38705,20 +42742,43 @@ static void cprime_global_declaration(CprimeP* p) {
     CprimeType* ty = 0;
     int dyn_init = 0;
     if (base && base->kind == CPRIME_TY_RECORD && tk_ident_any(p)
-        && tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LPAREN
-        // A *value* list, not a parameter list: `P g(5)` is an object, while
-        // `P g(int)` (and `P g(A())`) declares a function returning P.  The same
-        // test `cprime_local_declaration` uses.
-        && !(tk_at(p, 2)->kind == CPRIME_TK_PUNCT && tk_at(p, 2)->id == CPRIME_PP_RPAREN)
-        && !cprime_is_type_tok(p, 2)
-        && cprime_find_ctor(base, cprime_count_args(p))) {
-      d.name = tk_dup(p, tk(p));
-      d.is_abstract = 0;
-      tk_next(p);                      // the name; the cursor sits at '('
-      ty = base;
-      dyn_init = 1;
+        && tk_at(p, 1)->kind == CPRIME_TK_PUNCT && tk_at(p, 1)->id == CPRIME_PP_LPAREN) {
+      const CprimeTok* inner = tk_at(p, 2);
+      int value_list = !(inner->kind == CPRIME_TK_PUNCT && inner->id == CPRIME_PP_RPAREN)
+                       && !cprime_is_type_tok(p, 2);
+      CprimeSym* chosen = cprime_find_ctor(base, cprime_count_args(p));
+      CprimeType* typed_type = 0;
+      if (!value_list && cprime_is_type_tok(p, 2)) {
+        u32 save = p->at;
+        p->at += 2;
+        typed_type = cprime_type_of_unevaluated_ex2(p, 1, 1);
+        p->at = save;
+      }
+      if (typed_type && cprime_strip_cv(cprime_strip_ref(typed_type))
+          == cprime_strip_cv(base)) {
+        // `T outer(T(args))` is one object built directly in `outer`; C++17
+        // elides the inner temporary and does not select `T(T)`.
+        d.name = tk_dup(p, tk(p));
+        d.is_abstract = 0;
+        tk_next(p);
+        ty = base;
+        dyn_init = 3;
+      } else if (chosen && (value_list || typed_type)) {
+        d.name = tk_dup(p, tk(p));
+        d.is_abstract = 0;
+        tk_next(p);                    // the name; the cursor sits at '('
+        ty = base;
+        dyn_init = 1;
+      }
     }
-    if (!ty) ty = cprime_declarator(p, base, &d);
+    if (!ty) {
+      if (cprime_qualified_value_initializer(p, base, &d)) {
+        ty = base;
+        dyn_init = 3;
+      } else {
+        ty = cprime_declarator(p, base, &d);
+      }
+    }
     if (p->failed) return;
     if (!d.name) d.name = "";
     // `T g{args};` where T has a constructor: the same run-time build.
@@ -38744,6 +42804,7 @@ static void cprime_global_declaration(CprimeP* p) {
     // a store - which is what `static Text text = "ok";` needs and what the
     // constant path below refused.
     if (!dyn_init && ty->kind == CPRIME_TY_RECORD && tk_punct(p, CPRIME_PP_ASSIGN)
+        && !sp.is_constexpr
         // A *braced* initializer stays with the constant path: `= { ... }` is an
         // aggregate's bytes, and the list may define a type (`sizeof(struct
         // Nested { ... })`), which only the parsing path can do.
@@ -38891,11 +42952,21 @@ static void cprime_global_declaration(CprimeP* p) {
       y->is_weak = (u8)((sp.is_inline && cprime_replaceable_alloc(d.name)) ? 1 : 0);
       // A redeclaration with an identical signature is the same function, not
       // a new overload; it reuses the existing symbol and its assembler name.
-      CprimeSym* dup = p->inst_no_reuse ? 0 : cprime_find_same_sig(p, d.name, ty);
+      int replaceable_definition = cprime_replaceable_alloc(d.name)
+          && (tk_punct(p, CPRIME_PP_LBRACE) || tk_kw(p, CPRIME_KW_TRY));
+      CprimeSym* dup = (p->inst_no_reuse || replaceable_definition)
+          ? 0 : cprime_find_same_sig(p, d.name, ty);
       if (dup) {
         // The definition's parameter names are the ones its body will use, so
         // they replace the ones on the bare declaration it reuses.
         cprime_sym_take_params(p, dup, ty);
+        // A later redeclaration may add a default argument that the first
+        // declaration omitted.  Keep the first declaration's type when it
+        // already carries defaults (a definition frequently repeats none), but
+        // adopt the new signature when it supplies a default the old one lacks.
+        if (ty->dflt_start
+            && (!dup->type || !dup->type->dflt_start))
+          dup->type = ty;
         y = dup;
       } else {
         cstr base = cprime_qualified_name(p, d.name, &sp);
@@ -39015,7 +43086,25 @@ static void cprime_global_declaration(CprimeP* p) {
       u64 n = cprime_brace_element_count(p, p->at + 1);
       if (n) { ty = cprime_ty_array(p->c, ty->base, n); y->type = ty; }
     }
-    y->asm_name = cprime_qualified_name(p, d.name, &sp);
+    if (d.scope_name && d.scope_name[0]) {
+      char qn[320];
+      u32 qk = 0;
+      for (u32 i = 0; d.scope_name[i] && qk + 2 < sizeof(qn); i++)
+        qn[qk++] = d.scope_name[i];
+      qn[qk++] = '$';
+      for (u32 i = 0; d.name[i] && qk + 1 < sizeof(qn); i++)
+        qn[qk++] = d.name[i];
+      qn[qk] = 0;
+      char* keepq = (char*)cprime_alloc(p->c->arena, qk + 1, 1);
+      if (keepq) {
+        for (u32 i = 0; i <= qk; i++) keepq[i] = qn[i];
+        y->asm_name = keepq;
+      } else {
+        y->asm_name = cprime_qualified_name(p, d.name, &sp);
+      }
+    } else {
+      y->asm_name = cprime_qualified_name(p, d.name, &sp);
+    }
     CprimeOutSym* prior = cprime_obj_sym(p->obj, y->asm_name);
     if (prior->defined && !sp.is_extern) {
       // A redeclaration: reuse the storage.
@@ -39030,6 +43119,11 @@ static void cprime_global_declaration(CprimeP* p) {
         // A declaration only: the definition is elsewhere.
         y->section = 0;
       } else if (dyn_init) {
+        CprimeScope init_scopes[16];
+        CprimeScope* saved_init_scope = p->scope;
+        if (d.scope_name && d.scope_name[0])
+          p->scope = cprime_open_qualifier_scopes(
+              p, d.scope_name, init_scopes, 16);
         // Storage in .bss; the constructor runs from `__cprime_init` before main.
         // The initializer's tokens are skipped here and re-read there, so the
         // argument types are parsed once, in the function that emits the call.
@@ -39072,12 +43166,39 @@ static void cprime_global_declaration(CprimeP* p) {
         pi->next = 0;
         if (p->ginit_tail) p->ginit_tail->next = pi; else p->ginits = pi;
         p->ginit_tail = pi;
+        // A constexpr class object whose constructor is also emitted for
+        // runtime initialization still needs its written brace initializer when
+        // it is read in a constant expression.  Keep that span for the
+        // evaluator; the runtime constructor path does not consume it twice.
+        if (sp.is_constexpr && dyn_init == 2) {
+          y->cinit_start = p->at;
+          int cdepth = 0;
+          u32 cend = p->at;
+          for (; cend < p->pp->out.n; cend++) {
+            const CprimeTok* ct = &p->pp->out.v[cend];
+            if (ct->kind == CPRIME_TK_END) break;
+            if (ct->kind != CPRIME_TK_PUNCT) continue;
+            if (ct->id == CPRIME_PP_LBRACE) cdepth++;
+            else if (ct->id == CPRIME_PP_RBRACE && --cdepth == 0) {
+              cend++;
+              break;
+            }
+          }
+          y->cinit_end = cend;
+        }
         if (dyn_init == 2) {
           cprime_skip_braces(p);
         } else if (dyn_init == 3) {
           // The expression runs to the next top-level `,` or `;`.
           int d3 = 0;
           while (!tk_end(p)) {
+            if (d3 == 0 && tk_punct(p, CPRIME_PP_LT) && p->at >= 2
+                && p->pp->out.v[p->at - 1].kind == CPRIME_TK_IDENT
+                && p->pp->out.v[p->at - 2].kind == CPRIME_TK_PUNCT
+                && p->pp->out.v[p->at - 2].id == CPRIME_PP_SCOPE) {
+              u32 after = cprime_scan_tmpl_gt(p, p->at);
+              if (after) { p->at = after; continue; }
+            }
             if (tk_punct(p, CPRIME_PP_LPAREN) || tk_punct(p, CPRIME_PP_LBRACKET)
                 || tk_punct(p, CPRIME_PP_LBRACE)) d3++;
             else if (tk_punct(p, CPRIME_PP_RPAREN) || tk_punct(p, CPRIME_PP_RBRACKET)
@@ -39093,6 +43214,7 @@ static void cprime_global_declaration(CprimeP* p) {
             tk_next(p);
           }
         }
+        p->scope = saved_init_scope;
       } else {
         // A `constexpr` namespace-scope *object* keeps its initializer's tokens:
         // the evaluator builds its own copy of it, because the image's bytes are
@@ -39140,7 +43262,13 @@ static void cprime_global_declaration(CprimeP* p) {
           }
           y->cinit_end = i2;
         }
+        CprimeScope qualifier_scopes[16];
+        CprimeScope* saved_init_scope = p->scope;
+        if (d.scope_name && d.scope_name[0])
+          p->scope = cprime_open_qualifier_scopes(
+              p, d.scope_name, qualifier_scopes, 16);
         cprime_global_object(p, y, ty);
+        p->scope = saved_init_scope;
         // A const (or constexpr) global's value is already written into the
         // image; keep it on the symbol so it can be used where a constant is
         // required - an array bound, a static_assert, a template argument.
@@ -39149,9 +43277,12 @@ static void cprime_global_declaration(CprimeP* p) {
         // f();` to 0 at every use after `__cprime_init` had assigned the real
         // answer.
         int runtime_init = p->ginit_tail && p->ginit_tail->sym == y;
+        CprimeType* const_ty = cprime_strip_cv(ty);
         if (!p->failed && (sp.is_const || sp.is_constexpr) && y->section
             && !runtime_init
-            && cprime_ty_is_int(cprime_strip_cv(ty)) && ty->size && ty->size <= 8) {
+            && (cprime_ty_is_int(const_ty)
+                || (sp.is_constexpr && cprime_ce_is_float_type(const_ty)))
+            && ty->size && ty->size <= 8) {
           const CprimeBuf* sb = &p->obj->sec[y->section];
           u64 v = 0;
           for (u32 i = 0; i < ty->size && (u64)y->offset + i < sb->n; i++) {
@@ -39163,8 +43294,8 @@ static void cprime_global_declaration(CprimeP* p) {
           // register, not left as `0x00000000ffffffff`.  Otherwise `const i32
           // CL_LOC_INVALID = -1;` compared unequal to a loaded `i32` -1 and
           // attributes were left with location -1 (GL_INVALID_VALUE).
-          CprimeType* const_ty = cprime_strip_cv(ty);
-          if (!cprime_ty_unsigned(const_ty) && const_ty->size && const_ty->size < 8) {
+          if (cprime_ty_is_int(const_ty)
+              && !cprime_ty_unsigned(const_ty) && const_ty->size && const_ty->size < 8) {
             u32 shift = (8 - const_ty->size) * 8;
             v = (u64)(((i64)(v << shift)) >> shift);
           }
@@ -39190,6 +43321,39 @@ static CprimeSym* cprime_scope_func_tail(CprimeScope* s, cstr name) {
     return t;
   }
   return 0;
+}
+
+// Match the argument lists of two instances of the same class template.  A
+// pack pattern may bind the whole argument pack or expand pairwise.
+static int cprime_tmpl_deduce_record_args(CprimeP* p, CprimeClassInstance* pi,
+                                          CprimeClassInstance* ai,
+                                          CprimeTmpl* tm, CprimeType** binds) {
+  for (u32 i = 0; i < pi->tm->nparams; i++) {
+    CprimeType* pa = pi->args[i];
+    CprimeType* aa = ai->args[i];
+    if (pa && pa->is_tpack) {
+      u32 pack_j = 0xFFFFFFFFu;
+      for (u32 j = 0; j < tm->nparams && j < 8; j++) {
+        if (!tm->is_pack[j]) continue;
+        if (pa->base == tm->ph[j]) pack_j = j;
+        for (u32 e = 0; e < pa->npelt && e < 8; e++)
+          if (pa->pelts[e] == tm->ph[j]) pack_j = j;
+      }
+      if (pack_j != 0xFFFFFFFFu) {
+        if (!aa || !aa->is_tpack) return 0;
+        if (binds[pack_j]) { if (binds[pack_j] != aa) return 0; }
+        else binds[pack_j] = aa;
+        continue;
+      }
+      if (!aa || !aa->is_tpack || pa->npelt != aa->npelt) return 0;
+      for (u32 e = 0; e < pa->npelt && e < 16; e++)
+        if (!cprime_tmpl_deduce(p, pa->pelts[e], aa->pelts[e], tm, binds))
+          return 0;
+      continue;
+    }
+    if (!cprime_tmpl_deduce(p, pa, aa, tm, binds)) return 0;
+  }
+  return 1;
 }
 
 // Match one parameter pattern against an argument type, binding the template's
@@ -39327,7 +43491,7 @@ static int cprime_class_tmpl_redeclares(CprimeTmpl* prior, CprimeTmpl* tm) {
 
 static int cprime_tmpl_deduce(CprimeP* p, CprimeType* pat, CprimeType* arg, CprimeTmpl* tm, CprimeType** binds) {
   if (!pat) return 1;
-  for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
     int direct_param = pat == tm->ph[i];
     int same_param = direct_param;
     if (!same_param && pat->unqual && pat->name && tm->pnames[i]
@@ -39377,7 +43541,7 @@ static int cprime_tmpl_deduce(CprimeP* p, CprimeType* pat, CprimeType* arg, Cpri
       // it through the by-value rule below stripped the cv and left the
       // parameter as `Color*`, which the ranking then (rightly) refused.
       if (pat->base) {
-        for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+          for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
           if (pat->base != tm->ph[i]) continue;
           CprimeType* ab = a->base ? a->base : 0;
           if (!ab) break;              // not a pointer to an object: the general
@@ -39454,9 +43618,20 @@ static int cprime_tmpl_deduce(CprimeP* p, CprimeType* pat, CprimeType* arg, Cpri
       // pointer's signature does not: `int (C::*)(int&)` binds A1=int&.
       int saved_ref_exact = p->ref_exact;
       int saved_keep_ref = p->deduce_keep_ref;
-      p->ref_exact = 1;
-      p->deduce_keep_ref = 1;
-      int member_ok = cprime_tmpl_deduce(p, pat->mp_member, a->mp_member, tm, binds);
+      CprimeType* pm = pat->mp_member;
+      CprimeType* am = a->mp_member;
+      int member_ok;
+      // `const T C::*` accepts an `int C::*` by a qualification conversion,
+      // binding T=int, just as `const T*` accepts `int*`.  Keep exact cv for
+      // class partial specializations, where `const T` is its own pattern.
+      if (pm && pm->unqual && !saved_ref_exact)
+        member_ok = cprime_tmpl_deduce(
+            p, cprime_strip_cv(pm), cprime_strip_cv(am), tm, binds);
+      else {
+        p->ref_exact = 1;
+        p->deduce_keep_ref = 1;
+        member_ok = cprime_tmpl_deduce(p, pm, am, tm, binds);
+      }
       int owner_ok = member_ok
                      && cprime_tmpl_deduce(p, pat->base, a->base, tm, binds);
       p->ref_exact = saved_ref_exact;
@@ -39473,37 +43648,42 @@ static int cprime_tmpl_deduce(CprimeP* p, CprimeType* pat, CprimeType* arg, Cpri
       pi = cprime_cinst_by_type(p, pat);
       ai = cprime_cinst_by_type(p, a);
       if (pi && ai && pi->tm == ai->tm) {
-        for (u32 i = 0; i < pi->tm->nparams; i++) {
-          CprimeType* pa = pi->args[i];
-          CprimeType* aa = ai->args[i];
-          if (pa && pa->is_tpack) {
-            // A *pack* argument (`B<Ts...>` against `B<int, double>`): if the
-            // pattern's elements are one of this template's pack parameters, the
-            // parameter binds to the argument's whole pack; otherwise the two
-            // packs are deduced element by element.
-            u32 pack_j = 0xFFFFFFFFu;
-            for (u32 j = 0; j < tm->nparams && j < 8; j++) {
-              if (!tm->is_pack[j]) continue;
-              if (pa->base == tm->ph[j]) pack_j = j;
-              for (u32 e = 0; e < pa->npelt && e < 8; e++) {
-                if (pa->pelts[e] == tm->ph[j]) pack_j = j;
-              }
-            }
-            if (pack_j != 0xFFFFFFFFu) {
-              if (!aa || !aa->is_tpack) return 0;
-              if (binds[pack_j]) { if (binds[pack_j] != aa) return 0; }
-              else binds[pack_j] = aa;
-              continue;
-            }
-            if (!aa || !aa->is_tpack || pa->npelt != aa->npelt) return 0;
-            for (u32 e = 0; e < pa->npelt && e < 16; e++) {
-              if (!cprime_tmpl_deduce(p, pa->pelts[e], aa->pelts[e], tm, binds)) return 0;
-            }
-            continue;
-          }
-          if (!cprime_tmpl_deduce(p, pa, aa, tm, binds)) return 0;
+        CprimeType* trial[CPRIME_TPL_MAX];
+        for (u32 i = 0; i < CPRIME_TPL_MAX; i++) trial[i] = binds[i];
+        if (cprime_tmpl_deduce_record_args(p, pi, ai, tm, trial)) {
+          for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = trial[i];
+          return 1;
         }
-        return 1;
+        // A function parameter written as one class-template specialization can
+        // bind an argument derived from it, either directly or through a
+        // further base of the same template ([temp.deduct.call]/4).  When the
+        // visible argument has a different specialization, deduce from its
+        // bases and keep the partial pattern's already-valid bindings.
+        for (u32 bi = 0; bi < a->nbases; bi++) {
+          CprimeType* ab = cprime_strip_cv(a->bases[bi].ty);
+          if (!ab || ab->kind != CPRIME_TY_RECORD) continue;
+          for (u32 i = 0; i < CPRIME_TPL_MAX; i++) trial[i] = binds[i];
+          if (cprime_tmpl_deduce(p, pat, ab, tm, trial)) {
+            for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = trial[i];
+            return 1;
+          }
+        }
+        return 0;
+      }
+      if (pi && !ai) {
+        // The argument is a concrete class derived from a class-template
+        // specialization: `IntBox : Box<int>` matches a `const Box<U>&`
+        // parameter by deducing through that base subobject.
+        for (u32 bi = 0; bi < a->nbases; bi++) {
+          CprimeType* ab = cprime_strip_cv(a->bases[bi].ty);
+          if (!ab || ab->kind != CPRIME_TY_RECORD) continue;
+          CprimeType* trial[CPRIME_TPL_MAX];
+          for (u32 i = 0; i < CPRIME_TPL_MAX; i++) trial[i] = binds[i];
+          if (cprime_tmpl_deduce(p, pat, ab, tm, trial)) {
+            for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = trial[i];
+            return 1;
+          }
+        }
       }
       // A **template-template parameter** applied to written types: the pattern's
       // instance is registered under the placeholder's *synthetic* template
@@ -39531,11 +43711,11 @@ static int cprime_tmpl_deduce(CprimeP* p, CprimeType* pat, CprimeType* arg, Cpri
         if (binds[j]) { if (binds[j] != bt) return 0; }
         else binds[j] = bt;
         u32 na = pi->tm->nparams;
-        if (na > 8) na = 8;
+        if (na > CPRIME_TPL_MAX) na = CPRIME_TPL_MAX;
         for (u32 i = 0; i < na; i++) {
           CprimeType* pa = pi->args[i];
           if (!pa) continue;
-          CprimeType* aa = i < 8 ? ai->args[i] : 0;
+          CprimeType* aa = i < CPRIME_TPL_MAX ? ai->args[i] : 0;
           if (!cprime_tmpl_deduce(p, pa, aa, tm, binds)) return 0;
         }
         return 1;
@@ -39654,12 +43834,14 @@ static int cprime_type_mentions_cv(CprimeP* p, CprimeType* t, CprimeType* ph, in
       if (cprime_type_mentions_cv(p, t->params[i], ph, cv)) return 1;
     }
   }
+  if (t->kind == CPRIME_TY_MEMBERPTR
+      && cprime_type_mentions_cv(p, t->mp_member, ph, cv)) return 1;
   // A class-template *instance* carries its arguments - including a pattern's
   // stand-in pack (`f(B<Ts...> b)`).
   if (t->kind == CPRIME_TY_RECORD) {
     CprimeClassInstance* c = cprime_cinst_by_type(p, t);
     if (c) {
-      for (u32 i = 0; i < c->tm->nparams && i < 8; i++) {
+      for (u32 i = 0; i < c->tm->nparams && i < CPRIME_TPL_MAX; i++) {
         if (cprime_type_mentions_cv(p, c->args[i], ph, cv)) return 1;
       }
     }
@@ -39680,7 +43862,7 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
   // The function's parameter list has the type model's sixty-four slots and
   // may legitimately be longer than eight (`CreateMatrix` takes sixteen
   // coefficients), so deduction must walk every supplied function parameter.
-  if (np > 64 || tm->nparams > 8) return 0;
+  if (np > 64 || tm->nparams > CPRIME_TPL_MAX) return 0;
   // A *variadic* pattern (`int f(int n, ...)`) accepts more arguments than it
   // writes, exactly as a non-template one does: only the too-few case fails.
   // The row table already ranks the extra arguments as an ellipsis match; the
@@ -39690,6 +43872,7 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
   // arguments to deduce from: its runtime parameters are still part of the
   // selected function type, so only the explicit template arguments are bound.
   int explicit_only = (!argt && !arglv && nargs == 0);
+  CprimeVal* bind_vals = p->call_bind_vals;
   if (!explicit_only) {
     // Parameters omitted from the call are filled by their declaration's
     // default arguments after ranking.  Deduction still only looks at the
@@ -39708,14 +43891,14 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
   // argument would conflict over a reference (`f<int&>(x)` for a `T&`
   // parameter deduces T = int from the argument, not the written `int&`), which
   // dropped the very candidate the line was run to select.
-  u8 from_expl[8];
-  for (u32 i = 0; i < 8; i++) from_expl[i] = 0;
+  u8 from_expl[CPRIME_TPL_MAX];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) from_expl[i] = 0;
   // Seed from the explicit argument list (`f<Args>(...)`).  A *pack* parameter
   // takes every remaining written argument, so `n_types<int, char>` binds two
   // elements to one template parameter and `n_types<>` binds none.
   {
     u32 ei = 0;
-    for (u32 j = 0; j < tm->nparams && j < 8; j++) {
+    for (u32 j = 0; j < tm->nparams && j < CPRIME_TPL_MAX; j++) {
       if (tm->is_pack[j]) {
         u32 n = nexpl - ei;
         if (!n) {
@@ -39732,8 +43915,8 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
           if (!mentioned) binds[j] = cprime_ty_pack(p->c, 0, 0, 0);
           continue;
         }
-        if (n > 32) return 0;
-        CprimeType* elts[32];
+        if (n > CPRIME_TPL_MAX) return 0;
+        CprimeType* elts[CPRIME_TPL_MAX];
         for (u32 i = 0; i < n; i++) {
           if (!expl[ei + i]) return 0;
           // The pack's kind is the parameter's kind, element by element.
@@ -39767,6 +43950,12 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
     if (ei < nexpl) return 0;
   }
   for (u32 i = 0; !explicit_only && i < fp && i < nargs; i++) {
+    // A function name/template has no concrete argument type until the target
+    // parameter is known.  Deduce the ordinary arguments first, then revisit
+    // this argument below; instantiating the candidate produces the concrete
+    // target signature used by the call emitter.
+    if (bind_vals && cprime_val_is_function_designator(&bind_vals[i]))
+      continue;
     CprimeType* ppat = tm->pattern->params[i];
     // A *forwarding reference* - the parameter is exactly `T&&` for one of this
     // template's own parameters - binds `T` to `U&` when the argument is an
@@ -39827,6 +44016,116 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
     }
     if (!cprime_tmpl_deduce(p, tm->pattern->params[i], argi, tm, binds)) return 0;
   }
+  // Some target parameters can be deduced from a concrete overload's signature
+  // (`int (*fn)(T)` receiving `int(int)`).  This is still deduction from the
+  // argument type, but the argument is a function designator rather than an
+  // ordinary pointer object.
+  if (!explicit_only && bind_vals) {
+    for (u32 i = 0; i < fp && i < nargs; i++) {
+      if (!cprime_val_is_function_designator(&bind_vals[i])) continue;
+      CprimeType* ppat = tm->pattern->params[i];
+      int need = 0;
+      for (u32 j = 0; j < tm->nparams && j < 8; j++)
+        if (!binds[j] && cprime_type_mentions_cv(p, ppat, tm->ph[j], 1))
+          need = 1;
+      CprimeSym* source = bind_vals[i].overload_sym
+                          ? bind_vals[i].overload_sym : bind_vals[i].sym;
+      if (!need) continue;
+      // A template-id with only some arguments written can still denote one
+      // function when the parameter is a bare deduced type `F` and exactly one
+      // overload has all of its template parameters supplied by the explicit
+      // list (`invoke(pick<int>)`).  A target signature, when present, uses
+      // the more general selection below and may complete the remaining
+      // template arguments.
+      if (ppat && ppat->kind == CPRIME_TY_TYPEREF
+          && bind_vals[i].type && bind_vals[i].type->kind == CPRIME_TY_OVERLOAD) {
+        u32 pj = tm->nparams;
+        for (u32 j = 0; j < tm->nparams && j < 8; j++)
+          if (ppat == tm->ph[j]) { pj = j; break; }
+        if (pj < tm->nparams) {
+          CprimeType* marker = bind_vals[i].type;
+          CprimeSym* dc[64];
+          u32 ndc = 0;
+          if (marker->ntv_sym && source && source->name)
+            ndc = cprime_gather_owner_overloads(
+                marker->ntv_sym, source->name, dc, 64);
+          else if (source && source->name)
+            ndc = cprime_gather_overloads(p, source->name, dc, 64);
+          CprimeSym* one = 0;
+          int multiple = 0;
+          int save_failed = p->failed;
+          cstr save_msg = p->err_msg;
+          u32 save_line = p->err_line, save_col = p->err_col;
+          cstr save_file = p->err_file;
+          CprimeVal* save_vals = p->call_bind_vals;
+          p->call_bind_vals = 0;
+          for (u32 ci = 0; ci < ndc; ci++) {
+            CprimeSym* c = dc[ci];
+            if (!c || c->kind != CPRIME_SYM_TEMPLATE || !c->tmpl
+                || c->tmpl->is_class || c->tmpl->is_var
+                || !c->tmpl->pattern || c->tmpl->pattern->kind != CPRIME_TY_FUNC
+                || c->tmpl->nparams > marker->npelt)
+              continue;
+            p->failed = save_failed;
+            p->err_msg = save_msg;
+            p->err_line = save_line;
+            p->err_col = save_col;
+            p->err_file = save_file;
+            CprimeSym* inst = cprime_instantiate_ex(
+                p, c, marker->pelts, marker->npelt, 0, 0, 0);
+            if (!inst || p->failed || !inst->type
+                || inst->type->kind != CPRIME_TY_FUNC)
+              continue;
+            if (one && one != inst
+                && !(one->asm_name && inst->asm_name
+                     && str_eq(one->asm_name, inst->asm_name)))
+              multiple = 1;
+            else if (!one) one = inst;
+          }
+          p->call_bind_vals = save_vals;
+          p->failed = save_failed;
+          p->err_msg = save_msg;
+          p->err_line = save_line;
+          p->err_col = save_col;
+          p->err_file = save_file;
+          if (!one || multiple) return 0;
+          binds[pj] = cprime_ty_ptr(p->c, one->type);
+          continue;
+        }
+      }
+      if (source && source->kind == CPRIME_SYM_TEMPLATE) continue;
+      CprimeSym* cands[64];
+      u32 nc = 0;
+      if (source && source->ovl) {
+        for (CprimeSym* q = source; q && nc < 64; q = q->ovl)
+          cands[nc++] = q;
+      } else if (source && source->own_cls && source->name) {
+        nc = cprime_gather_member_overloads(
+            cprime_strip_cv(source->own_cls), source->name, cands, 64);
+      } else if (source && source->name) {
+        nc = cprime_gather_overloads(p, source->name, cands, 64);
+      }
+      if (!nc && source) cands[nc++] = source;
+      CprimeType* trial[CPRIME_TPL_MAX];
+      int bound = 0;
+      for (u32 ci = 0; ci < nc && !bound; ci++) {
+        CprimeSym* c = cands[ci];
+        if (!c || c->kind == CPRIME_SYM_TEMPLATE || !c->type
+            || c->type->kind != CPRIME_TY_FUNC) continue;
+        CprimeType* actual = c->type;
+        CprimeType* target = ppat ? cprime_strip_cv(cprime_strip_ref(ppat)) : 0;
+        if (target && target->kind == CPRIME_TY_PTR
+            && actual->kind == CPRIME_TY_FUNC)
+          actual = cprime_ty_ptr(p->c, actual);
+        for (u32 b = 0; b < CPRIME_TPL_MAX; b++) trial[b] = binds[b];
+        if (cprime_tmpl_deduce(p, ppat, actual, tm, trial)) {
+          for (u32 b = 0; b < CPRIME_TPL_MAX; b++) binds[b] = trial[b];
+          bound = 1;
+        }
+      }
+      if (!bound) return 0;
+    }
+  }
   if (!explicit_only && fp < np) {
     // The pack: one element per remaining argument.  The element *shape* decides
     // what each element is - `Ts...` is the argument itself, `Ts&&...` follows the
@@ -39846,11 +44145,11 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
     core = cprime_strip_cv(core);      // `const Ts*...`: the qualifier is the element's
                                    // shape, not part of the name to bind
     u32 k = tm->nparams;
-    for (u32 j = 0; j < tm->nparams && j < 8; j++) if (tm->ph[j] == core) { k = j; break; }
+    for (u32 j = 0; j < tm->nparams && j < CPRIME_TPL_MAX; j++) if (tm->ph[j] == core) { k = j; break; }
     if (k >= tm->nparams) return 0;
     u32 n = nargs > fp ? nargs - fp : 0;
-    if (n > 32) return 0;
-    CprimeType* elts[32];
+    if (n > CPRIME_TPL_MAX) return 0;
+    CprimeType* elts[CPRIME_TPL_MAX];
     for (u32 i = 0; i < n; i++) {
       CprimeType* base = cprime_strip_cv(cprime_strip_ref(argt[fp + i]));
       // `T*...`: the argument is the pointer, and the deduced `T` is its
@@ -39876,17 +44175,8 @@ static int cprime_bind_func(CprimeP* p, CprimeTmpl* tm, CprimeType** expl, u32 n
   // names; replaying one while discovery is still in progress recursively
   // instantiates the constrained function it is checking.  Keep the declaration
   // node for those and replay only the defaults a body can actually name.
-  for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+  for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
     if (binds[i] || !tm->has_default[i]) continue;
-    cstr pn = tm->pnames[i];
-    if (pn && pn[0] == '\x01') {
-      // An unnamed type default is the `typename = constraint` idiom.  Its
-      // replay is a SFINAE probe; the candidate's body remains the hard check
-      // for the types CL actually calls, and probing it during deduction cycles
-      // through clList's mutually converting constructors.
-      binds[i] = &p->c->t_void;
-      continue;
-    }
     int save_failed = p->failed;
     cstr save_msg = p->err_msg;
     u32 save_line = p->err_line, save_col = p->err_col;
@@ -39959,7 +44249,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
   CprimeTmpl* tm = ts->tmpl;
   if (!tm || !tm->pattern || tm->pattern->kind != CPRIME_TY_FUNC) return 0;
   u32 np = tm->pattern->nparams;
-  CprimeType* binds[8];
+  CprimeType* binds[CPRIME_TPL_MAX];
   if (!cprime_bind_func(p, tm, expl, nexpl, argt, arglv, nargs, binds)) return 0;
   // A member function template may have an explicit specialization declared
   // out of class.  It is recorded on the primary just like a free function
@@ -39968,7 +44258,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
   for (CprimeFuncSpec* fs = tm->fspec; fs; fs = fs->next) {
     if (fs->n != tm->nparams || !fs->fn) continue;
     int same = 1;
-    for (u32 i = 0; i < fs->n && i < 8; i++) {
+    for (u32 i = 0; i < fs->n && i < CPRIME_TPL_MAX; i++) {
       if (!cprime_types_same(fs->args[i], binds[i])) { same = 0; break; }
     }
     if (same) return fs->fn;
@@ -39979,7 +44269,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
   for (CprimeTmplInstance* it = p->tinst_tm_buckets[tb]; it; it = it->tm_hnext) {
     if (it->tm != tm) continue;
     int same = 1;
-    for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+    for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
       if (!cprime_types_same(it->binds[i], binds[i])) same = 0;
     }
     if (same) return it->fn;
@@ -40006,14 +44296,14 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
   env.tm = tm;
   env.n = 0;
   if (tm->has_outer) {
-    for (u32 i = 0; i < tm->outer.n && env.n < 8; i++) {
+    for (u32 i = 0; i < tm->outer.n && env.n < CPRIME_TPL_MAX; i++) {
       env.names[env.n] = tm->outer.names[i];
       env.types[env.n] = tm->outer.types[i];
       env.n++;
     }
   }
   for (u32 i = 0; i < tm->nparams; i++) {
-    if (env.n >= 8) break;
+    if (env.n >= CPRIME_TPL_MAX) break;
     env.names[env.n] = tm->pnames[i];
     env.types[env.n] = binds[i];
     env.n++;
@@ -40032,7 +44322,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
     fnft->pnames = (const char**)cprime_alloc0(
         p->c->arena, (u64)fnft->nparams * sizeof(const char*), 8);
     if (!fnft->pnames) { cprime_perr(p, "out of memory"); return 0; }
-    for (u32 i = 0; i < fnft->nparams && i < 8; i++) {
+    for (u32 i = 0; i < fnft->nparams && i < CPRIME_TPL_MAX; i++) {
       fnft->params[i] = tm->pattern->params[i];
       if (fnft->params[i] == tm->ph[0]) fnft->params[i] = binds[0];
       fnft->pconst[i] = tm->pattern->pconst[i];
@@ -40113,7 +44403,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
     CprimeTmplInstance* ti = (CprimeTmplInstance*)cprime_alloc0(
         p->c->arena, sizeof(CprimeTmplInstance), 8);
     ti->tm = tm;
-    for (u32 i = 0; i < 8; i++) ti->binds[i] = binds[i];
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) ti->binds[i] = binds[i];
     ti->fn = fn;
     cprime_tinst_add(p, ti);
     return fn;
@@ -40235,7 +44525,7 @@ static CprimeSym* cprime_instantiate_member_1(CprimeP* p, CprimeSym* ts, CprimeT
   if (p->failed || !fn) return 0;
   CprimeTmplInstance* ti = (CprimeTmplInstance*)cprime_alloc0(p->c->arena, sizeof(CprimeTmplInstance), 8);
   ti->tm = tm;
-  for (u32 i = 0; i < 8; i++) ti->binds[i] = binds[i];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) ti->binds[i] = binds[i];
   ti->fn = fn;
   cprime_tinst_add(p, ti);
   return fn;
@@ -40247,7 +44537,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   if (!tm || !tm->pattern || tm->pattern->kind != CPRIME_TY_FUNC) return 0;
   if (tm->is_member) return cprime_instantiate_member(p, ts, expl, nexpl, argt, arglv, nargs);
   u32 np = tm->pattern->nparams;
-  CprimeType* binds[8];
+  CprimeType* binds[CPRIME_TPL_MAX];
   if (!cprime_bind_func(p, tm, expl, nexpl, argt, arglv, nargs, binds)) return 0;
   // An explicit specialization for exactly these arguments is the function:
   // the primary's tokens are never replayed for it, so a specialization with a
@@ -40256,7 +44546,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   for (CprimeFuncSpec* fs = tm->fspec; fs; fs = fs->next) {
     if (fs->n != tm->nparams || !fs->fn) continue;
     int same = 1;
-    for (u32 i = 0; i < fs->n && i < 8; i++)
+    for (u32 i = 0; i < fs->n && i < CPRIME_TPL_MAX; i++)
       if (!cprime_types_same(fs->args[i], binds[i])) { same = 0; break; }
     if (same) return fs->fn;
   }
@@ -40266,7 +44556,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   for (CprimeTmplInstance* it = p->tinst_tm_buckets[tb]; it; it = it->tm_hnext) {
     if (it->tm != tm) continue;
     int same = 1;
-    for (u32 i = 0; i < tm->nparams && i < 8; i++) {
+    for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
       if (!cprime_types_same(it->binds[i], binds[i])) same = 0;
     }
     if (same) return it->fn;
@@ -40289,7 +44579,15 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   CprimeTmplEnv env;
   env.tm = tm;
   env.n = 0;
+  if (tm->has_outer) {
+    for (u32 i = 0; i < tm->outer.n && env.n < CPRIME_TPL_MAX; i++) {
+      env.names[env.n] = tm->outer.names[i];
+      env.types[env.n] = tm->outer.types[i];
+      env.n++;
+    }
+  }
   for (u32 i = 0; i < tm->nparams; i++) {
+    if (env.n >= CPRIME_TPL_MAX) break;
     env.names[env.n] = tm->pnames[i];
     env.types[env.n] = binds[i];
     env.n++;
@@ -40298,6 +44596,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   u32 saved_at = p->at;
   CprimeScope* saved_scope = p->scope;
   CprimeSym* saved_class = p->class_sym;
+  CprimeType* saved_cls = p->cls;
   CprimeSym* saved_cur = p->cur_func;
   CprimeFnState* saved_fn = p->fn;
   int saved_in = p->in_func;
@@ -40311,7 +44610,8 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
 
   p->tmpl_env = &env;
   p->scope = decl_scope;
-  p->class_sym = 0;
+  p->class_sym = tm->cls_sym;
+  p->cls = tm->cls;
   p->cur_func = 0;
   p->fn = 0;
   p->in_func = 0;
@@ -40342,6 +44642,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   p->at = saved_at;
   p->scope = saved_scope;
   p->class_sym = saved_class;
+  p->cls = saved_cls;
   p->cur_func = saved_cur;
   p->fn = saved_fn;
   p->in_func = saved_in;
@@ -40350,7 +44651,7 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   if (p->failed || !inst) return 0;
   CprimeTmplInstance* ti = (CprimeTmplInstance*)cprime_alloc0(p->c->arena, sizeof(CprimeTmplInstance), 8);
   ti->tm = tm;
-  for (u32 i = 0; i < 8; i++) ti->binds[i] = binds[i];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) ti->binds[i] = binds[i];
   ti->fn = inst;
   cprime_tinst_add(p, ti);
   if (!p->pending_tail) p->pending_tail = &p->pending;
@@ -40387,7 +44688,10 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
     CprimePending* pd = (CprimePending*)cprime_alloc0(p->c->arena, sizeof(CprimePending), 8);
     pd->fn = inst;
     pd->tm = tm;
-    for (u32 i = 0; i < 8; i++) pd->binds[i] = binds[i];
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) pd->binds[i] = binds[i];
+    CprimeTmplEnv* keep_env = (CprimeTmplEnv*)cprime_alloc(
+        p->c->arena, sizeof(CprimeTmplEnv), 8);
+    if (keep_env) { *keep_env = env; pd->env = keep_env; }
     pd->body_at = body_at;
     pd->depth = p->inst_depth;
     inst->body_pending = pd;
@@ -40482,16 +44786,21 @@ static int cprime_drain_instances(CprimeP* p) {
         continue;
       }
       CprimeTmplEnv env;
-      env.tm = tm;
-      env.n = 0;
-      for (u32 i = 0; i < tm->nparams && i < 8; i++) {
-        env.names[env.n] = tm->pnames[i];
-        env.types[env.n] = it->binds[i];
-        env.n++;
+      if (it->env) {
+        env = *it->env;
+      } else {
+        env.tm = tm;
+        env.n = 0;
+        for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
+          env.names[env.n] = tm->pnames[i];
+          env.types[env.n] = it->binds[i];
+          env.n++;
+        }
       }
       u32 saved_at = p->at;
       CprimeScope* saved_scope = p->scope;
       CprimeSym* saved_class = p->class_sym;
+      CprimeType* saved_cls = p->cls;
       CprimeSym* saved_cur = p->cur_func;
       CprimeFnState* saved_fn = p->fn;
       int saved_in = p->in_func;
@@ -40501,7 +44810,8 @@ static int cprime_drain_instances(CprimeP* p) {
       CprimeTmplEnv* saved_env = p->tmpl_env;
       p->tmpl_env = &env;
       p->scope = cprime_tmpl_scope(p, tm);
-      p->class_sym = 0;
+      p->class_sym = tm->cls_sym;
+      p->cls = tm->cls;
       p->cur_func = 0;
       p->fn = 0;
       p->in_func = 0;
@@ -40516,6 +44826,8 @@ static int cprime_drain_instances(CprimeP* p) {
       p->at = saved_at;
       p->scope = saved_scope;
       p->class_sym = saved_class;
+      p->cls = saved_cls;
+      p->cls = saved_cls;
       p->cur_func = saved_cur;
       p->fn = saved_fn;
       p->in_func = saved_in;
@@ -40598,7 +44910,7 @@ static CprimeType* cprime_class_specialize(CprimeP* p, CprimeSym* ts, CprimeType
   if (!p->lazy_class) {
     CprimeClassInstance* ci = (CprimeClassInstance*)cprime_alloc0(p->c->arena, sizeof(CprimeClassInstance), 8);
     ci->tm = tm;
-    for (u32 i = 0; i < 8; i++) ci->args[i] = i < nargs ? args[i] : 0;
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) ci->args[i] = i < nargs ? args[i] : 0;
     ci->ty = ty;
     cprime_cinst_add(p, ci, nargs);
   }
@@ -40619,9 +44931,9 @@ static CprimeType* cprime_class_specialize(CprimeP* p, CprimeSym* ts, CprimeType
 // canonicalises (probe `build/es3.cpp`).
 static int cprime_canon_class_args(CprimeP* p, CprimeTmpl* tm, CprimeType** args, u32 nargs,
                                    CprimeType** canon, u32* ncanon) {
-  if (nargs > 8) return 0;
+  if (nargs > CPRIME_TPL_MAX) return 0;
   u32 pack_at = 0xFFFFFFFFu;
-  for (u32 i = 0; i < tm->nparams && i < 8; i++) if (tm->is_pack[i]) pack_at = i;
+  for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) if (tm->is_pack[i]) pack_at = i;
   if (pack_at != 0xFFFFFFFFu) {
     // Everything from the pack's position on is the pack - including *exactly
     // one* argument, which must still become a one-element pack (otherwise a
@@ -40669,7 +44981,7 @@ static void cprime_mark_template_layout(CprimeType* ty) {
 
 static CprimeType* cprime_instantiate_class_1(CprimeP* p, CprimeSym* ts, CprimeType** args, u32 nargs) {
   CprimeTmpl* tm = ts->tmpl;
-  if (!tm || !tm->is_class || nargs > 8) return 0;
+  if (!tm || !tm->is_class || nargs > CPRIME_TPL_MAX) return 0;
   // An explicit specialization is registered in the instance cache before the
   // primary's body is ever needed.  `template <class T> struct H; template <>
   // struct H<int> { ... }` has no primary body at all, and the specialization is
@@ -40705,7 +45017,7 @@ static CprimeType* cprime_instantiate_class_1(CprimeP* p, CprimeSym* ts, CprimeT
   // the instance cache, the partial specializations and the body replay all see
   // one canonical argument list - which is also what makes `S<int>` twice the
   // same type.
-  CprimeType* canon[8];
+  CprimeType* canon[CPRIME_TPL_MAX];
   u32 ncanon = 0;
   if (!cprime_canon_class_args(p, tm, args, nargs, canon, &ncanon)) return 0;
   args = canon;
@@ -40747,13 +45059,13 @@ static CprimeType* cprime_instantiate_class_1(CprimeP* p, CprimeSym* ts, CprimeT
   // body instead of the primary template's.  Its own parameters are deduced from
   // the pattern - `X<T*>` against `X<int*>` gives T = int.
   {
-    CprimeType* binds[8];
+    CprimeType* binds[CPRIME_TPL_MAX];
     for (CprimePartialSpec* ps = p->partials; ps; ps = ps->next) {
       // Compared through the *template*, not the symbol node: a lookup inside a
       // template's frozen scope finds a copy of the symbol, so node identity is
       // not the question - which class template the partial belongs to is.
       if (!ts || !ps->prim || ps->prim->tmpl != ts->tmpl) continue;
-      for (u32 i = 0; i < 8; i++) binds[i] = 0;
+      for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = 0;
       int ok = 1;
       int saved_ref_exact = p->ref_exact;
       p->ref_exact = 1;
@@ -40776,19 +45088,20 @@ static CprimeType* cprime_instantiate_class_1(CprimeP* p, CprimeSym* ts, CprimeT
         if (pat && pat->is_tpack && pat->base) {
           // The pack pattern takes every element left, from the element the
           // positional walk stopped at to the end of the last pack argument.
-          CprimeType* elts[16];
+          CprimeType* elts[CPRIME_TPL_MAX];
           u32 ne = 0;
           for (u32 k = ai; k < nargs; k++) {
             if (args[k] && args[k]->is_tpack) {
               for (u32 e = (k == ai) ? ae : 0; e < args[k]->npelt; e++) {
-                if (ne < 16) elts[ne] = args[k]->pelts[e];
+                if (ne < CPRIME_TPL_MAX) elts[ne] = args[k]->pelts[e];
                 ne++;
               }
-            } else if (ne < 16) {
+            } else if (ne < CPRIME_TPL_MAX) {
               elts[ne++] = args[k];
             }
           }
-          CprimeType* pk = ne ? cprime_ty_pack(p->c, 0, elts, ne > 16 ? 16 : ne)
+          CprimeType* pk = ne ? cprime_ty_pack(p->c, 0, elts,
+                                              ne > CPRIME_TPL_MAX ? CPRIME_TPL_MAX : ne)
                           : cprime_ty_pack(p->c, 0, 0, 0);
           if (!cprime_tmpl_deduce(p, pat->base, pk, ps->tm, binds)) ok = 0;
           ai = nargs;
@@ -40859,7 +45172,7 @@ static CprimeType* cprime_instantiate_class_1(CprimeP* p, CprimeSym* ts, CprimeT
           p->c->arena, sizeof(CprimeClassInstance), 8);
       if (ci) {
         ci->tm = tm;
-        for (u32 i = 0; i < 8; i++) ci->args[i] = i < nargs ? args[i] : 0;
+        for (u32 i = 0; i < CPRIME_TPL_MAX; i++) ci->args[i] = i < nargs ? args[i] : 0;
         ci->ty = ty;
         cprime_cinst_add(p, ci, nargs);
       }
@@ -40868,7 +45181,7 @@ static CprimeType* cprime_instantiate_class_1(CprimeP* p, CprimeSym* ts, CprimeT
     cprime_perr(p, "the class template is declared but not defined here");
     return 0;
   }
-  CprimeType* binds[8];
+  CprimeType* binds[CPRIME_TPL_MAX];
   for (u32 i = 0; i < nargs; i++) binds[i] = args[i];
   if (reuse_ci) reuse_ci->completing = 1;
   CprimeType* built = cprime_class_instantiate_body(p, ts, tm, args, nargs, tm, binds,
@@ -41217,12 +45530,70 @@ static void cprime_out_of_line_member_tmpl(CprimeP* p, CprimeType* cls, CprimeSy
   for (CprimeSym* y = tag ? tag->members : 0; y; y = y->next) {
     if (y->kind != CPRIME_SYM_TEMPLATE || !y->is_member || !y->tmpl) continue;
     if (!y->tmpl->name || !str_eq(y->tmpl->name, mo->name)) continue;
-    if (mo->inner && !cprime_tmpl_redeclares(p, y->tmpl, mo->inner)) continue;
+    if (mo->inner && mo->inner->is_class) {
+      if (!y->tmpl->is_class || y->tmpl->nparams != mo->inner->nparams) continue;
+      int same = 1;
+      for (u32 i = 0; i < y->tmpl->nparams && i < 8; i++) {
+        if (y->tmpl->is_value[i] != mo->inner->is_value[i]
+            || y->tmpl->is_pack[i] != mo->inner->is_pack[i]) {
+          same = 0;
+          break;
+        }
+      }
+      if (!same) continue;
+    } else if (mo->inner
+               && !cprime_tmpl_redeclares(p, y->tmpl, mo->inner))
+      continue;
     mts = y;
     break;
   }
   if (!mts) return;
   CprimeTmpl* mtm = mts->tmpl;
+  if (mo->inner && mo->inner->is_class && mo->is_partial) {
+    CprimeTmpl* ptm = (CprimeTmpl*)cprime_alloc0(
+        p->c->arena, sizeof(CprimeTmpl), 8);
+    if (!ptm) { p->failed = 1; return; }
+    *ptm = *mo->inner;
+    ptm->outer = mtm->outer;
+    ptm->has_outer = mtm->has_outer;
+    CprimePartialSpec* ps = (CprimePartialSpec*)cprime_alloc0(
+        p->c->arena, sizeof(CprimePartialSpec), 8);
+    if (!ps) { p->failed = 1; return; }
+    ps->prim = mts;
+    ps->tm = ptm;
+    ps->name = mo->name;
+    ps->is_union = mo->is_union;
+    ps->n = mo->npat < CPRIME_TPL_MAX ? mo->npat : CPRIME_TPL_MAX;
+    for (u32 i = 0; i < ps->n; i++) ps->pat[i] = mo->pat[i];
+    ps->head_start = mo->inner->head_start;
+    ps->body_start = mo->inner->body_start;
+    ps->next = p->partials;
+    p->partials = ps;
+    return;
+  }
+  if (mo->inner && mo->inner->is_class) {
+    // A nested class template definition carries its own parameters and body,
+    // not a declarator.  Keep the concrete enclosing substitution already on
+    // the instance's declaration and replace the template-owned shape with the
+    // definition captured outside the class body.
+    mtm->nparams = mo->inner->nparams;
+    for (u32 i = 0; i < 8; i++) {
+      mtm->pnames[i] = mo->inner->pnames[i];
+      mtm->ph[i] = mo->inner->ph[i];
+      mtm->is_value[i] = mo->inner->is_value[i];
+      mtm->is_pack[i] = mo->inner->is_pack[i];
+      mtm->has_default[i] = mo->inner->has_default[i];
+      mtm->def[i] = mo->inner->def[i];
+      mtm->def_start[i] = mo->inner->def_start[i];
+    }
+    mtm->head_start = mo->inner->head_start;
+    mtm->body_start = mo->inner->body_start;
+    mtm->body_end = mo->inner->body_end;
+    mtm->is_class = mo->inner->is_class;
+    mtm->is_union = mo->inner->is_union;
+    mtm->member_prefix = cls->pfx;
+    return;
+  }
   mtm->start = mo->start;
   mtm->end = mo->end;
   mtm->head_name = mo->name_at;
@@ -41315,14 +45686,14 @@ static CprimeType* cprime_class_instantiate_body(CprimeP* p, CprimeSym* prim, Cp
   env.tm = body_tm;
   env.n = 0;
   if (body_tm->has_outer) {
-    for (u32 i = 0; i < body_tm->outer.n && env.n < 8; i++) {
+    for (u32 i = 0; i < body_tm->outer.n && env.n < CPRIME_TPL_MAX; i++) {
       env.names[env.n] = body_tm->outer.names[i];
       env.types[env.n] = body_tm->outer.types[i];
       env.n++;
     }
   }
   for (u32 i = 0; i < body_tm->nparams; i++) {
-    if (env.n >= 8) break;
+    if (env.n >= CPRIME_TPL_MAX) break;
     env.names[env.n] = body_tm->pnames[i];
     env.types[env.n] = binds[i];
     env.n++;
@@ -41363,7 +45734,14 @@ static CprimeType* cprime_class_instantiate_body(CprimeP* p, CprimeSym* prim, Cp
   // The base clause was written before the body and is not in the captured
   // span, so it is replayed here with the substitution active: `Box<int> : Base`
   // gets its base the same way a non-template class does.
-  if (tk_punct(p, CPRIME_PP_COLON)) cprime_base_clause(p, ty);
+  {
+    int saved_class_default = ty->flags & CPRIME_TF_CLASS;
+    CprimeTmpl* keyword_tm = body_tm ? body_tm : tm;
+    if (!keyword_tm->is_class_keyword) ty->flags &= ~CPRIME_TF_CLASS;
+    if (tk_punct(p, CPRIME_PP_COLON)) cprime_base_clause(p, ty);
+    if (saved_class_default) ty->flags |= CPRIME_TF_CLASS;
+    else ty->flags &= ~CPRIME_TF_CLASS;
+  }
   expect_punct(p, CPRIME_PP_LBRACE, "expected '{' in a class template");
   // A trait's operand stops here: the class is *declared* - its name, its base
   // clause and its completeness are what the query reads - and its members are
@@ -41371,7 +45749,7 @@ static CprimeType* cprime_class_instantiate_body(CprimeP* p, CprimeSym* prim, Cp
   // `typedef typename T::Missing type;` is exactly the member that must not be
   // read (rows test_is_base_of_non_class_derived.cpp,
   // test_builtin_traits_incomplete_types.cpp).
-  if (p->lazy_class) {
+  if (p->lazy_class && body_tm == tm) {
     p->at = saved_at;
     p->scope = saved_scope;
     p->class_sym = saved_class;
@@ -41441,8 +45819,8 @@ static int cprime_complete_class_instance(CprimeP* p, CprimeType* ty) {
   }
   CprimeClassInstance* ci = cprime_cinst_by_type(p, ty);
   if (!ci || !ci->tm || !ci->tm->body_start || ci->completing) return 1;
-  CprimeType* binds[8];
-  for (u32 i = 0; i < 8; i++) binds[i] = i < ci->nargs ? ci->args[i] : 0;
+  CprimeType* binds[CPRIME_TPL_MAX];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = i < ci->nargs ? ci->args[i] : 0;
   ci->completing = 1;
   CprimeType* done = cprime_class_instantiate_body(
       p, ci->tm->sym, ci->tm, ci->args, ci->nargs, ci->tm, binds,
@@ -41458,11 +45836,22 @@ static int cprime_complete_class_instance(CprimeP* p, CprimeType* ty) {
 // The scope a class's name was declared in: the file scope, or a namespace the
 // parser kept (the open namespaces outlive their closing brace, and the entries
 // are matched by name so a stale one cannot be mistaken for the answer).
+static CprimeSym* cprime_namespace_owning_name(CprimeSym* ns, cstr name,
+                                                u32 h, u32 depth) {
+  if (!ns || depth > 8) return 0;
+  for (CprimeSym* m = ns->members; m; m = m->next) {
+    if (m->name && m->name_h == h && str_eq(m->name, name)) return ns;
+  }
+  for (CprimeSym* child = ns->members; child; child = child->next) {
+    if (child->kind != CPRIME_SYM_NAMESPACE || !child->members) continue;
+    CprimeSym* owner = cprime_namespace_owning_name(child, name, h, depth + 1);
+    if (owner) return child->is_inline ? ns : owner;
+  }
+  return 0;
+}
+
 static CprimeScope* cprime_class_decl_scope_uncached(CprimeP* p, cstr name) {
   if (name && name[0]) {
-    for (u32 i = 0; i < 16; i++) {
-      if (p->ns_scopes[i] && cprime_scope_find_in(p->ns_scopes[i], name)) return p->ns_scopes[i];
-    }
     // The scope objects are keyed by *depth*, and the next namespace to open at
     // a depth replaces the entry the one before it left - so two sibling
     // namespaces (`namespace a { ... } namespace b { ... }`) leave only `b` in
@@ -41476,15 +45865,20 @@ static CprimeScope* cprime_class_decl_scope_uncached(CprimeP* p, cstr name) {
     u32 h = cprime_name_hash(name) | 1u;
     for (CprimeSym* ns = p->file_scope.first; ns; ns = ns->next) {
       if (ns->kind != CPRIME_SYM_NAMESPACE || !ns->name || !ns->name[0]) continue;
-      if (cprime_ns_member_find(ns, name, h)) {
+      CprimeSym* owner = cprime_namespace_owning_name(ns, name, h, 0);
+      if (owner) {
         CprimeScope* sc = (CprimeScope*)cprime_alloc0(p->c->arena, sizeof(CprimeScope), 8);
         if (!sc) return &p->file_scope;
-        sc->first = ns->members;
+        sc->first = owner->members;
         sc->borrowed = 1;
-        sc->ns_owner = ns;
-        sc->has_anon = ns->ns_has_anon;
+        sc->ns_owner = owner;
+        sc->has_anon = owner->ns_has_anon;
         return sc;
       }
+    }
+    for (u32 i = 0; i < 16; i++) {
+      if (p->ns_scopes[i] && cprime_scope_find_in(p->ns_scopes[i], name))
+        return p->ns_scopes[i];
     }
     if (cprime_scope_find_in(&p->file_scope, name)) return &p->file_scope;
   }
@@ -41883,11 +46277,21 @@ static int cprime_expl_func_spec(CprimeP* p, CprimeTmpl* tm) {
     CprimeType* found_type = found ? cprime_strip_cv(found->type) : 0;
     if (found_type && found_type->kind == CPRIME_TY_RECORD && found_type->def)
       found = found_type->def;
+    int member_is_operator = tk_at(p, 2)->kind == CPRIME_TK_KEYWORD
+                             && tk_at(p, 2)->id == CPRIME_KW_OPERATOR;
     if (!found || !found->type || cprime_strip_cv(found->type)->kind != CPRIME_TY_RECORD
-        || tk_at(p, 2)->kind != CPRIME_TK_IDENT) {
+        || (tk_at(p, 2)->kind != CPRIME_TK_IDENT && !member_is_operator)) {
       p->at = save; p->failed = save_failed; return 0;
     }
-    name = tk_dup(p, tk_at(p, 2));
+    if (member_is_operator) {
+      p->at = save + 3;
+      CprimeType* opret = 0;
+      name = cprime_operator_id(p, &opret);
+      if (p->failed) { p->at = save; p->failed = save_failed; return 0; }
+      p->at = save;
+    } else {
+      name = tk_dup(p, tk_at(p, 2));
+    }
     CprimeType* owner_type = cprime_strip_cv(found->type);
     for (CprimeSym* m = found->members; m; m = m->next) {
       if (m->kind == CPRIME_SYM_TEMPLATE && m->is_member && m->tmpl
@@ -41909,7 +46313,13 @@ static int cprime_expl_func_spec(CprimeP* p, CprimeTmpl* tm) {
     owner = found;
     tk_next(p);                        // owner
     tk_next(p);                        // '::'
-    tk_next(p);                        // member name
+    if (member_is_operator) {
+      CprimeType* opret2 = 0;
+      (void)cprime_operator_id(p, &opret2);
+      if (p->failed) { p->at = save; p->failed = save_failed; return 0; }
+    } else {
+      tk_next(p);                      // member name
+    }
   } else {
     name = tk_dup(p, tk(p));
     for (CprimeScope* s = p->scope; s && !prim; s = s->parent)
@@ -41924,7 +46334,7 @@ static int cprime_expl_func_spec(CprimeP* p, CprimeTmpl* tm) {
       || !prim->tmpl->pattern || prim->tmpl->pattern->kind != CPRIME_TY_FUNC) {
     p->at = save; p->failed = save_failed; return 0;
   }
-  CprimeType* sargs[8];
+  CprimeType* sargs[CPRIME_TPL_MAX];
   u32 sna = 0;
   int ok = 0;
   if (tk_punct(p, CPRIME_PP_LT)) {
@@ -41935,7 +46345,7 @@ static int cprime_expl_func_spec(CprimeP* p, CprimeTmpl* tm) {
           && p->pp->out.v[kk].id == CPRIME_PP_LPAREN)) {
       p->at = save; p->failed = save_failed; return 0;
     }
-    sna = cprime_explicit_tmpl_args(p, prim, sargs, 8);
+    sna = cprime_explicit_tmpl_args(p, prim, sargs, CPRIME_TPL_MAX);
     ok = !p->failed;
   } else if (tk_punct(p, CPRIME_PP_LPAREN)) {
     u32 close = cprime_scan_paren_close(p, p->at);
@@ -42033,7 +46443,7 @@ static int cprime_expl_func_spec(CprimeP* p, CprimeTmpl* tm) {
   if (fs) {
     fs->prim = prim->tmpl;
     fs->n = sna;
-    for (u32 i = 0; i < 8; i++) fs->args[i] = i < sna ? sargs[i] : 0;
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) fs->args[i] = i < sna ? sargs[i] : 0;
     fs->fn = y;
     fs->next = prim->tmpl->fspec;
     prim->tmpl->fspec = fs;
@@ -42079,7 +46489,7 @@ static int cprime_expl_instantiation(CprimeP* p) {
       return 0;
     }
   }
-  CprimeType* sargs[8];
+  CprimeType* sargs[CPRIME_TPL_MAX];
   u32 sna = 0;
   int ok = 0;
   if (tk_punct(p, CPRIME_PP_LT)) {
@@ -42088,7 +46498,7 @@ static int cprime_expl_instantiation(CprimeP* p) {
           && p->pp->out.v[kk].id == CPRIME_PP_LPAREN)) {
       p->at = save; p->failed = save_failed; return 0;
     }
-    sna = cprime_explicit_tmpl_args(p, prim, sargs, 8);
+    sna = cprime_explicit_tmpl_args(p, prim, sargs, CPRIME_TPL_MAX);
     ok = !p->failed;
   } else if (tk_punct(p, CPRIME_PP_LPAREN)) {
     u32 close = cprime_scan_paren_close(p, p->at);
@@ -42171,8 +46581,8 @@ static int cprime_expl_member_instantiation(CprimeP* p) {
   if (!first_member) goto no_match;
   tk_next(p);                                  // the member name
   if (!tk_punct(p, CPRIME_PP_LT)) goto no_match;
-  CprimeType* expl[8];
-  u32 nexpl = cprime_explicit_tmpl_args(p, first_member, expl, 8);
+  CprimeType* expl[CPRIME_TPL_MAX];
+  u32 nexpl = cprime_explicit_tmpl_args(p, first_member, expl, CPRIME_TPL_MAX);
   if (p->failed || !nexpl) return 0;
   CprimeType* fty = cprime_type_suffix(p, base);
   if (!p->failed && fty && fty->kind == CPRIME_TY_FUNC) {
@@ -42300,13 +46710,253 @@ no_match:
   return 0;
 }
 
+// A constructor template explicit specialization has no return-type token:
+// `template<> Y::Y<int>(int) { ... }` or a deducible
+// `template<> Y::Y(int const&) { ... }`.
+static int cprime_expl_ctor_spec(CprimeP* p, CprimeTmpl* tm) {
+  if (!tm || tm->nparams != 0) return 0;
+  u32 save = p->at;
+  int save_failed = p->failed;
+  cstr save_msg = p->err_msg;
+  if (!tk_ident_any(p) || tk_at(p, 1)->kind != CPRIME_TK_PUNCT
+      || tk_at(p, 1)->id != CPRIME_PP_SCOPE || tk_at(p, 2)->kind != CPRIME_TK_IDENT
+      || tk_at(p, 2)->len != tk(p)->len
+      || !cprime_eq_n(tk_at(p, 2)->text, tk(p)->text, tk(p)->len)) {
+    return 0;
+  }
+  CprimeSym* owner = cprime_find(p, tk(p));
+  CprimeType* owner_ty = (owner && owner->type)
+                         ? cprime_strip_cv(owner->type) : 0;
+  if (!owner_ty || owner_ty->kind != CPRIME_TY_RECORD) return 0;
+  CprimeSym* cls = owner_ty->def ? owner_ty->def : owner;
+  cstr name = tk_dup(p, tk_at(p, 2));
+  CprimeSym* prim = 0;
+  for (CprimeSym* m = cls ? cls->members : 0; m; m = m->next) {
+    if (m->kind != CPRIME_SYM_TEMPLATE || !m->is_ctor || !m->tmpl
+        || !m->tmpl->pattern || m->tmpl->pattern->kind != CPRIME_TY_FUNC
+        || !m->name || !str_eq(m->name, name)) continue;
+    prim = m;
+    break;
+  }
+  if (!prim) return 0;
+  tk_next(p);                          // owner
+  tk_next(p);                          // '::'
+  tk_next(p);                          // constructor name
+  CprimeType* sargs[CPRIME_TPL_MAX];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) sargs[i] = 0;
+  u32 sna = 0;
+  int explicit_args = 0;
+  if (tk_punct(p, CPRIME_PP_LT)) {
+    u32 close = cprime_scan_tmpl_gt(p, p->at);
+    if (!(close && close < p->pp->out.n
+          && p->pp->out.v[close].kind == CPRIME_TK_PUNCT
+          && p->pp->out.v[close].id == CPRIME_PP_LPAREN))
+      return 0;
+    sna = cprime_explicit_tmpl_args(p, prim, sargs, CPRIME_TPL_MAX);
+    explicit_args = 1;
+    if (p->failed) return 0;
+  }
+  CprimeSym* saved_class = p->class_sym;
+  CprimeType* saved_cls = p->cls;
+  p->class_sym = cls;
+  p->cls = owner_ty;
+  CprimeType* fty = cprime_type_suffix(p, &p->c->t_void);
+  p->class_sym = saved_class;
+  p->cls = saved_cls;
+  if (p->failed || !fty || fty->kind != CPRIME_TY_FUNC) return 0;
+  if (!explicit_args) {
+    CprimeType* binds[CPRIME_TPL_MAX];
+      for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = 0;
+    for (u32 i = 0; i < fty->nparams && i < prim->tmpl->pattern->nparams; i++) {
+      if (!cprime_tmpl_deduce(p, prim->tmpl->pattern->params[i], fty->params[i],
+                              prim->tmpl, binds))
+        return 0;
+    }
+    sna = prim->tmpl->nparams;
+    for (u32 i = 0; i < sna && i < CPRIME_TPL_MAX; i++) {
+      if (!binds[i]) return 0;
+      sargs[i] = binds[i];
+    }
+  }
+  if (!tk_punct(p, CPRIME_PP_LBRACE)) return 0;
+  CprimeSym* y = cprime_sym_new(p, name, fty, CPRIME_SYM_MEMBER);
+  cprime_sym_take_params(p, y, fty);
+  y->is_member = 1;
+  y->is_ctor = 1;
+  y->access = prim->access;
+  y->own_cls = owner_ty;
+  y->asm_name = cprime_function_instance_name(p, prim, prim->tmpl, sargs, sna);
+  CprimeOutSym* os = cprime_obj_sym(p->obj, y->asm_name);
+  os->is_func = 1;
+  os->is_global = 1;
+  CprimeScope* saved_scope = p->scope;
+  saved_class = p->class_sym;
+  saved_cls = p->cls;
+  p->class_sym = cls;
+  p->cls = owner_ty;
+  cprime_function_body(p, y, fty, 1);
+  p->scope = saved_scope;
+  p->class_sym = saved_class;
+  p->cls = saved_cls;
+  p->cls = saved_cls;
+  if (p->failed) return 1;
+  CprimeFuncSpec* fs = (CprimeFuncSpec*)cprime_alloc0(
+      p->c->arena, sizeof(CprimeFuncSpec), 8);
+  if (fs) {
+    fs->prim = prim->tmpl;
+    fs->n = sna;
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) fs->args[i] = i < sna ? sargs[i] : 0;
+    fs->fn = y;
+    fs->next = prim->tmpl->fspec;
+    prim->tmpl->fspec = fs;
+  }
+  return 1;
+}
+
+static int cprime_expl_conversion_spec(CprimeP* p, CprimeTmpl* tm) {
+  if (!tm || tm->nparams != 0) return 0;
+  u32 save = p->at;
+  int save_failed = p->failed;
+  cstr save_msg = p->err_msg;
+  if (!tk_ident_any(p) || tk_at(p, 1)->kind != CPRIME_TK_PUNCT
+      || tk_at(p, 1)->id != CPRIME_PP_SCOPE
+      || tk_at(p, 2)->kind != CPRIME_TK_KEYWORD
+      || tk_at(p, 2)->id != CPRIME_KW_OPERATOR)
+    return 0;
+  CprimeSym* owner = cprime_find(p, tk(p));
+  CprimeType* owner_ty = (owner && owner->type) ? cprime_strip_cv(owner->type) : 0;
+  if (!owner_ty || owner_ty->kind != CPRIME_TY_RECORD) return 0;
+  CprimeSym* cls = owner_ty->def ? owner_ty->def : owner;
+  tk_next(p);                          // owner
+  tk_next(p);                          // '::'
+  CprimeType* target = 0;
+  cstr name = cprime_operator_id(p, &target);
+  if (p->failed || !target || !name) return 0;
+  CprimeSym* prim = 0;
+  CprimeType* binds[CPRIME_TPL_MAX];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = 0;
+  int best_specific = -1;
+  for (CprimeSym* m = cls ? cls->members : 0; m; m = m->next) {
+    if (m->kind != CPRIME_SYM_TEMPLATE || !m->is_operator || !m->tmpl
+        || !m->tmpl->pattern || m->tmpl->pattern->kind != CPRIME_TY_FUNC
+        || m->tmpl->nparams < 1 || m->tmpl->nparams > CPRIME_TPL_MAX) continue;
+    CprimeType* trial[CPRIME_TPL_MAX];
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) trial[i] = 0;
+    if (!cprime_tmpl_deduce(p, m->tmpl->pattern->ret, target, m->tmpl, trial))
+      continue;
+    CprimeType* pr = cprime_strip_cv(m->tmpl->pattern->ret);
+    int specific = (pr && pr->kind == CPRIME_TY_PTR) ? 2 : 1;
+    if (specific > best_specific) {
+      prim = m;
+      best_specific = specific;
+      for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = trial[i];
+    }
+  }
+  if (!prim) return 0;
+  u32 sna = prim->tmpl->nparams;
+  for (u32 i = 0; i < sna; i++) if (!binds[i]) return 0;
+  CprimeSym* saved_class = p->class_sym;
+  CprimeType* saved_cls = p->cls;
+  p->class_sym = cls;
+  p->cls = owner_ty;
+  CprimeType* fty = cprime_type_suffix(p, target);
+  p->class_sym = saved_class;
+  p->cls = saved_cls;
+  if (p->failed || !fty || fty->kind != CPRIME_TY_FUNC
+      || !tk_punct(p, CPRIME_PP_LBRACE))
+    return 0;
+  CprimeSym* y = cprime_sym_new(p, name, fty, CPRIME_SYM_MEMBER);
+  cprime_sym_take_params(p, y, fty);
+  y->is_member = 1;
+  y->is_operator = 1;
+  y->conv_to = target;
+  y->access = prim->access;
+  y->own_cls = owner_ty;
+  y->asm_name = cprime_function_instance_name(p, prim, prim->tmpl, binds, sna);
+  CprimeOutSym* os = cprime_obj_sym(p->obj, y->asm_name);
+  os->is_func = 1;
+  os->is_global = 1;
+  CprimeScope* saved_scope = p->scope;
+  saved_class = p->class_sym;
+  saved_cls = p->cls;
+  p->class_sym = cls;
+  p->cls = owner_ty;
+  cprime_function_body(p, y, fty, 1);
+  p->scope = saved_scope;
+  p->class_sym = saved_class;
+  p->cls = saved_cls;
+  if (p->failed) return 1;
+  CprimeFuncSpec* fs = (CprimeFuncSpec*)cprime_alloc0(
+      p->c->arena, sizeof(CprimeFuncSpec), 8);
+  if (fs) {
+    fs->prim = prim->tmpl;
+    fs->n = sna;
+    for (u32 i = 0; i < 8; i++) fs->args[i] = i < sna ? binds[i] : 0;
+    fs->fn = y;
+    fs->next = prim->tmpl->fspec;
+    prim->tmpl->fspec = fs;
+  }
+  return 1;
+}
+
+static int cprime_expl_conversion_instantiation(CprimeP* p) {
+  u32 save = p->at;
+  int save_failed = p->failed;
+  cstr save_msg = p->err_msg;
+  if (!tk_ident_any(p) || tk_at(p, 1)->kind != CPRIME_TK_PUNCT
+      || tk_at(p, 1)->id != CPRIME_PP_SCOPE
+      || tk_at(p, 2)->kind != CPRIME_TK_KEYWORD
+      || tk_at(p, 2)->id != CPRIME_KW_OPERATOR)
+    return 0;
+  CprimeSym* owner = cprime_find(p, tk(p));
+  CprimeType* owner_ty = (owner && owner->type) ? cprime_strip_cv(owner->type) : 0;
+  if (!owner_ty || owner_ty->kind != CPRIME_TY_RECORD) return 0;
+  CprimeSym* cls = owner_ty->def ? owner_ty->def : owner;
+  tk_next(p);
+  tk_next(p);
+  CprimeType* target = 0;
+  (void)cprime_operator_id(p, &target);
+  if (p->failed || !target) return 0;
+  CprimeSym* prim = 0;
+  CprimeType* binds[CPRIME_TPL_MAX];
+  for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = 0;
+  int best_specific = -1;
+  for (CprimeSym* m = cls ? cls->members : 0; m; m = m->next) {
+    if (m->kind != CPRIME_SYM_TEMPLATE || !m->is_operator || !m->tmpl
+        || !m->tmpl->pattern || m->tmpl->pattern->kind != CPRIME_TY_FUNC
+        || m->tmpl->nparams < 1 || m->tmpl->nparams > CPRIME_TPL_MAX) continue;
+    CprimeType* trial[CPRIME_TPL_MAX];
+    for (u32 i = 0; i < CPRIME_TPL_MAX; i++) trial[i] = 0;
+    if (!cprime_tmpl_deduce(p, m->tmpl->pattern->ret, target, m->tmpl, trial))
+      continue;
+    CprimeType* pr = cprime_strip_cv(m->tmpl->pattern->ret);
+    int specific = (pr && pr->kind == CPRIME_TY_PTR) ? 2 : 1;
+    if (specific > best_specific) {
+      prim = m;
+      best_specific = specific;
+      for (u32 i = 0; i < CPRIME_TPL_MAX; i++) binds[i] = trial[i];
+    }
+  }
+  if (!prim || !tk_punct(p, CPRIME_PP_LPAREN)) return 0;
+  tk_next(p);
+  if (!tk_punct(p, CPRIME_PP_RPAREN)) return 0;
+  tk_next(p);
+  if (!tk_punct(p, CPRIME_PP_SEMI)) return 0;
+  tk_next(p);
+  CprimeSym* inst = cprime_instantiate_member(
+      p, prim, binds, prim->tmpl->nparams, 0, 0, 0);
+  if (p->failed || !inst) return 0;
+  inst->used = 1;
+  return 1;
+}
+
 // `::operator new(size)` and `::operator delete(pointer)` are names of the
 // replaceable global allocation functions even in a translation unit that did
 // not spell `#include <new>` (CPrime's prelude supplies the same declarations).
 // Install the standard signatures once; their code is the compiler's own arena
 // allocator, and a written replacement reuses the same replaceable name.
 static void cprime_install_global_allocators(CprimeP* p) {
-  CprimeType* nf = cprime_ty_func(p->c, &p->c->t_void);
+  CprimeType* nf = cprime_ty_func(p->c, cprime_ty_ptr(p->c, &p->c->t_void));
   nf->nparams = 1;
   nf->params[0] = &p->c->t_ullong;
   nf->pnames[0] = "size";
@@ -42503,6 +47153,7 @@ static void cprime_parse_unit(CprimeP* p) {
       tk_next(p);
       if (!tk_punct(p, CPRIME_PP_LT)) {
         // No parameter list: an explicit instantiation (`template Ret f<Args>(p);`).
+        if (cprime_expl_conversion_instantiation(p)) continue;
         if (cprime_expl_class_instantiation(p)) continue;
         if (cprime_expl_instantiation(p)) continue;
         if (cprime_expl_member_instantiation(p)) continue;
@@ -42580,7 +47231,13 @@ static void cprime_parse_unit(CprimeP* p) {
           if (!eat_punct(p, CPRIME_PP_COMMA)) break;
           continue;
         }
-        if (tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_TYPENAME)) {
+        int typename_dependent_value =
+            tk_kw(p, CPRIME_KW_TYPENAME)
+            && tk_at(p, 1)->kind == CPRIME_TK_IDENT
+            && tk_at(p, 2)->kind == CPRIME_TK_PUNCT
+            && tk_at(p, 2)->id == CPRIME_PP_SCOPE;
+        if ((tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_TYPENAME))
+            && !typename_dependent_value) {
           tk_next(p);
           // `class... Ts`: the pack's ellipsis is written between the keyword and
           // the name.
@@ -42596,13 +47253,17 @@ static void cprime_parse_unit(CprimeP* p) {
           // `class... Ts`: a parameter pack.  The name stands for a *list* of
           // types, so a declaration that uses it writes a whole parameter list.
           if (!pack && tk_punct(p, CPRIME_PP_ELLIPSIS)) { pack = 1; tk_next(p); }
-          if (tm->nparams < 8) {
+          // Accept the pointer-shaped type-parameter spelling used by legacy
+          // headers (`template<class T*, class U>`): the star is part of the
+          // function pattern, while the type parameter itself remains `T`.
+          while (tk_punct(p, CPRIME_PP_STAR)) tk_next(p);
+          if (tm->nparams < CPRIME_TPL_MAX) {
             tm->pnames[tm->nparams] = pn;
             tm->ph[tm->nparams] = ph;
             tm->is_pack[tm->nparams] = (u8)(pack ? 1 : 0);
           }
           tm->nparams++;
-          if (env.n < 8) { env.names[env.n] = pn; env.types[env.n] = ph; env.n++; }
+          if (env.n < CPRIME_TPL_MAX) { env.names[env.n] = pn; env.types[env.n] = ph; env.n++; }
           if (eat_punct(p, CPRIME_PP_ASSIGN)) {
             // A default type argument, e.g. `class T = void`.  It is kept so a
             // use that omits the argument (`enable_if<true>`) can fill it in,
@@ -42612,7 +47273,7 @@ static void cprime_parse_unit(CprimeP* p) {
             u32 ds = p->at;
             CprimeType* dt = cprime_type_name(p);
             if (p->failed) return;
-            if (tm->nparams - 1 < 8) {
+            if (tm->nparams - 1 < CPRIME_TPL_MAX) {
               tm->has_default[tm->nparams - 1] = 1;
               tm->def[tm->nparams - 1] = dt;
               tm->def_start[tm->nparams - 1] = ds;
@@ -42649,14 +47310,14 @@ static void cprime_parse_unit(CprimeP* p) {
           if (!vpack && tk_punct(p, CPRIME_PP_ELLIPSIS)) { vpack = 1; tk_next(p); }
           CprimeType* ph = cprime_ty_ntval_ph(p->c, vt);
           ph->name = pn;
-          if (tm->nparams < 8) {
+          if (tm->nparams < CPRIME_TPL_MAX) {
             tm->pnames[tm->nparams] = pn;
             tm->ph[tm->nparams] = ph;
             tm->is_value[tm->nparams] = 1;
             tm->is_pack[tm->nparams] = (u8)(vpack ? 1 : 0);
           }
           tm->nparams++;
-          if (env.n < 8) { env.names[env.n] = pn; env.types[env.n] = ph; env.n++; }
+          if (env.n < CPRIME_TPL_MAX) { env.names[env.n] = pn; env.types[env.n] = ph; env.n++; }
           if (eat_punct(p, CPRIME_PP_ASSIGN)) {
             // A default value argument, e.g. `size_t N = 0`.
             // When it mentions one of this template's own parameters
@@ -42686,7 +47347,7 @@ static void cprime_parse_unit(CprimeP* p) {
               }
             }
             (void)dep;
-            if (tm->nparams - 1 < 8) {
+            if (tm->nparams - 1 < CPRIME_TPL_MAX) {
               tm->has_default[tm->nparams - 1] = 1;
               tm->def_start[tm->nparams - 1] = ds;
               tm->def[tm->nparams - 1] = dv;
@@ -42707,6 +47368,7 @@ static void cprime_parse_unit(CprimeP* p) {
       // instantiation by cprime_record_body, not here.
       if (tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_STRUCT) || tk_kw(p, CPRIME_KW_UNION)) {
         int is_union = tk_kw(p, CPRIME_KW_UNION);
+        int is_class_keyword = tk_kw(p, CPRIME_KW_CLASS);
         tk_next(p);
         if (!tk_ident_any(p)) {
           cprime_perr(p, "expected a class template name");
@@ -42715,6 +47377,49 @@ static void cprime_parse_unit(CprimeP* p) {
         }
         tm->name = tk_dup(p, tk(p));
         tk_next(p);
+        // Out-of-class definition of a member class template of a non-template
+        // owner: `template<class T> struct Outer::Inner { ... };`.  The member
+        // declaration already owns the nested symbol; attach this template
+        // (parameters, defaults and body tokens) to that symbol instead of
+        // declaring a second file-scope template named `Outer`.
+        if (tm->nparams > 0 && tk_punct(p, CPRIME_PP_SCOPE)) {
+          CprimeSym* owner = cprime_find_name(p, tm->name);
+          CprimeType* owner_type = owner ? cprime_strip_cv(owner->type) : 0;
+          if (owner_type && owner_type->kind == CPRIME_TY_RECORD
+              && owner_type->def) {
+            tk_next(p);                         // '::'
+            if (tk_ident_any(p)) {
+              cstr member_name = tk_dup(p, tk(p));
+              CprimeSym* member = 0;
+              for (CprimeSym* m = owner_type->def->members; m; m = m->next) {
+                if (m->kind == CPRIME_SYM_TEMPLATE && m->tmpl && m->tmpl->is_class
+                    && m->name && str_eq(m->name, member_name)) {
+                  member = m;
+                  break;
+                }
+              }
+              if (member && member->tmpl) {
+                CprimeTmpl* prior = member->tmpl;
+                tk_next(p);                     // member name
+                tm->name = member_name;
+                tm->is_class = 1;
+                tm->is_union = (u8)(is_union ? 1 : 0);
+                tm->is_class_keyword = (u8)(is_class_keyword ? 1 : 0);
+                tm->is_member = 1;
+                tm->cls = owner_type;
+                tm->cls_sym = owner_type->def;
+                tm->member_prefix = prior->member_prefix;
+                tm->scope = prior->scope ? prior->scope : p->scope;
+                tm->frozen = prior->frozen;
+                tm->sym = member;
+                tm->head_start = p->at;
+                member->tmpl = tm;
+                p->tmpl_env = &env;
+                // Continue through the common base/body capture below.
+              }
+            }
+          }
+        }
         // Explicit specialization of a member class template:
         // `template <> struct Owner::Member<int> { ... };`.
         if (tm->nparams == 0 && tk_punct(p, CPRIME_PP_SCOPE)) {
@@ -42740,13 +47445,13 @@ static void cprime_parse_unit(CprimeP* p) {
             return;
           }
           tk_next(p);                            // '<'
-          CprimeType* spec_args[8];
+          CprimeType* spec_args[CPRIME_TPL_MAX];
           u32 spec_n = 0;
           if (!tk_punct(p, CPRIME_PP_GT) && !tk_punct(p, CPRIME_PP_SHR)) {
             for (;;) {
               CprimeType* at = cprime_template_type_arg(p);
               if (p->failed) { p->tmpl_env = saved_env; return; }
-              if (spec_n < 8) spec_args[spec_n] = at;
+              if (spec_n < CPRIME_TPL_MAX) spec_args[spec_n] = at;
               spec_n++;
               if (eat_punct(p, CPRIME_PP_COMMA)) continue;
               break;
@@ -42758,7 +47463,7 @@ static void cprime_parse_unit(CprimeP* p) {
             return;
           }
           p->tmpl_env = saved_env;
-          CprimeType* canon[8];
+          CprimeType* canon[CPRIME_TPL_MAX];
           u32 ncanon = 0;
           if (!cprime_canon_class_args(p, member_template->tmpl, spec_args, spec_n,
                                    canon, &ncanon)
@@ -42772,6 +47477,7 @@ static void cprime_parse_unit(CprimeP* p) {
         tm->head_start = p->at;        // the `:` of a base clause, or the `{`
         tm->is_class = 1;
         tm->is_union = (u8)(is_union ? 1 : 0);
+        tm->is_class_keyword = (u8)(is_class_keyword ? 1 : 0);
         // `template <> struct X<int> { ... }`: an explicit specialization.  Its
         // argument list is concrete, so its body is parsed now, once, into the
         // type that argument list names, and cached so a later `X<int>` finds it.
@@ -42822,7 +47528,7 @@ static void cprime_parse_unit(CprimeP* p) {
               }
             }
             if (p->failed) { p->tmpl_env = saved_env; return; }
-            if (ps->n < 8) ps->pat[ps->n] = at;
+            if (ps->n < CPRIME_TPL_MAX) ps->pat[ps->n] = at;
             ps->n++;
             if (eat_punct(p, CPRIME_PP_COMMA)) continue;
             break;
@@ -42880,7 +47586,7 @@ static void cprime_parse_unit(CprimeP* p) {
             return;
           }
           tk_next(p);                              // '<'
-          CprimeType* sargs[8];
+          CprimeType* sargs[CPRIME_TPL_MAX];
           u32 sna = 0;
           // `template <> struct B<> {}` writes *no* argument, and the list is
           // read as an argument list: the reading must stop at the `>` rather
@@ -42899,7 +47605,7 @@ static void cprime_parse_unit(CprimeP* p) {
                 at = cprime_template_type_arg(p);
               }
               if (p->failed) { p->tmpl_env = saved_env; return; }
-              if (sna < 8) sargs[sna] = at;
+              if (sna < CPRIME_TPL_MAX) sargs[sna] = at;
               sna++;
               if (!at) break;
               if (eat_punct(p, CPRIME_PP_COMMA)) continue;
@@ -42915,7 +47621,7 @@ static void cprime_parse_unit(CprimeP* p) {
           // The same canonical list an instantiation builds: a trailing pack
           // parameter absorbs the tail, so `template <> struct Tuple<> {}` and
           // `Tuple<>` are one cache entry.
-          CprimeType* scargs[8];
+          CprimeType* scargs[CPRIME_TPL_MAX];
           u32 snc = 0;
           if (!cprime_canon_class_args(p, prim->tmpl, sargs, sna, scargs, &snc)) {
             cprime_perr(p, "a specialization has the wrong number of arguments");
@@ -43011,6 +47717,118 @@ static void cprime_parse_unit(CprimeP* p) {
         p->tmpl_env = &ienv;
         int iok = cprime_tmpl_read_params(p, inner, &ienv);
         if (!iok) { p->tmpl_env = tail_env; return; }
+        // `template <class T> template <class U> struct Outer<T>::Inner { ... }`:
+        // a nested class template defined outside its class-template outer.
+        // Capture the definition and replay it into each outer instance, where
+        // the in-class forward declaration created the member symbol.
+        if (tk_kw(p, CPRIME_KW_CLASS) || tk_kw(p, CPRIME_KW_STRUCT)
+            || tk_kw(p, CPRIME_KW_UNION)) {
+          int is_union_inner = tk_kw(p, CPRIME_KW_UNION);
+          tk_next(p);
+          if (!tk_ident_any(p)) {
+            cprime_perr(p, "expected an owning class template");
+            p->tmpl_env = tail_env;
+            return;
+          }
+          cstr owner_name = tk_dup(p, tk(p));
+          tk_next(p);
+          if (tk_punct(p, CPRIME_PP_LT)) {
+            u32 after = cprime_scan_tmpl_gt(p, p->at);
+            if (!after) {
+              cprime_perr(p, "expected '>' after the owning class template");
+              p->tmpl_env = tail_env;
+              return;
+            }
+            p->at = after;
+          }
+          CprimeSym* owner = cprime_find_name(p, owner_name);
+          CprimeSym* tsym = owner;
+          if (tsym && tsym->type && tsym->type->def) tsym = tsym->type->def;
+          if (!tsym || tsym->kind != CPRIME_SYM_TEMPLATE || !tsym->tmpl
+              || !tsym->tmpl->is_class
+              || !tk_punct(p, CPRIME_PP_SCOPE)) {
+            cprime_perr(p, "the owner of this member template was not found");
+            p->tmpl_env = tail_env;
+            return;
+          }
+          tk_next(p);                                // '::'
+          if (!tk_ident_any(p)) {
+            cprime_perr(p, "expected a member class template name");
+            p->tmpl_env = tail_env;
+            return;
+          }
+          cstr member_name = tk_dup(p, tk(p));
+          tk_next(p);
+          CprimeType* pat[CPRIME_TPL_MAX];
+          u32 npat = 0;
+          int is_partial = tk_punct(p, CPRIME_PP_LT);
+          if (is_partial) {
+            tk_next(p);                            // '<'
+            if (!tk_punct(p, CPRIME_PP_GT)
+                && !tk_punct(p, CPRIME_PP_SHR)) {
+              for (;;) {
+                CprimeType* at = 0;
+                at = cprime_tmpl_value_arg_ph(p);
+                if (!at && npat < inner->nparams && inner->is_value[npat]) {
+                  CprimeType* vt = inner->ph[npat] ? inner->ph[npat]->base : 0;
+                  i64 v = cprime_template_value_arg(p, vt);
+                  if (!p->failed) at = cprime_ty_ntval_arg(p, vt, v);
+                } else if (!at) {
+                  at = cprime_template_type_arg(p);
+                }
+                if (p->failed) { p->tmpl_env = tail_env; return; }
+                if (npat < CPRIME_TPL_MAX) pat[npat] = at;
+                npat++;
+                if (eat_punct(p, CPRIME_PP_COMMA)) continue;
+                break;
+              }
+            }
+            if (!eat_gt(p)) {
+              cprime_perr(p, "expected '>' in a nested partial specialization");
+              p->tmpl_env = tail_env;
+              return;
+            }
+          }
+          inner->name = member_name;
+          inner->is_class = 1;
+          inner->is_union = (u8)(is_union_inner ? 1 : 0);
+          inner->is_member = 1;
+          inner->scope = tsym->tmpl->scope;
+          inner->head_start = p->at;
+          while (!tk_punct(p, CPRIME_PP_LBRACE) && !tk_punct(p, CPRIME_PP_SEMI)
+                 && !tk_end(p))
+            tk_next(p);
+          if (tk_punct(p, CPRIME_PP_LBRACE)) {
+            inner->body_start = p->at;
+            cprime_skip_braces(p);
+            inner->body_end = p->at;
+            if (tk_punct(p, CPRIME_PP_SEMI)) tk_next(p);
+          } else if (tk_punct(p, CPRIME_PP_SEMI)) {
+            inner->body_start = 0;
+            inner->body_end = 0;
+            tk_next(p);
+          } else {
+            cprime_perr(p, "a class template needs a body");
+            p->tmpl_env = tail_env;
+            return;
+          }
+          CprimeOutOfLineTmpl* mo = (CprimeOutOfLineTmpl*)cprime_alloc0(
+              p->c->arena, sizeof(CprimeOutOfLineTmpl), 8);
+          if (!mo) { p->failed = 1; p->tmpl_env = tail_env; return; }
+          mo->start = inner->head_start;
+          mo->end = inner->body_end;
+          mo->name = member_name;
+          mo->inner = inner;
+          mo->npat = (u8)(npat > CPRIME_TPL_MAX ? CPRIME_TPL_MAX : npat);
+          mo->is_partial = (u8)(is_partial ? 1 : 0);
+          mo->is_union = (u8)(is_union_inner ? 1 : 0);
+          for (u32 pi = 0; pi < npat && pi < CPRIME_TPL_MAX; pi++) mo->pat[pi] = pat[pi];
+          mo->next = tsym->tmpl->oolm;
+          tsym->tmpl->oolm = mo;
+          cprime_apply_cached_out_of_line_member_tmpl(p, tsym, mo);
+          p->tmpl_env = saved_env;
+          continue;
+        }
         u32 dstart = p->at;
         CprimeSpec isp; cprime_spec_reset(&isp);
         CprimeType* ibase = cprime_declspec(p, &isp);
@@ -43287,6 +48105,8 @@ static void cprime_parse_unit(CprimeP* p) {
       // `template <> Ret f<Args>(params) { ... }`.  It is not a new primary
       // template; the specialized function is built and recorded on the primary
       // (cprime_expl_func_spec), which the call path then consults.
+      if (cprime_expl_conversion_spec(p, tm)) continue;
+      if (cprime_expl_ctor_spec(p, tm)) continue;
       if (cprime_expl_func_spec(p, tm)) continue;
       CprimeType* base = cprime_declspec(p, &sp);
       if (p->failed) { p->tmpl_env = saved_env; return; }
@@ -43862,39 +48682,7 @@ static void cprime_parse_unit(CprimeP* p) {
             target = cprime_ns_lookup(target, tk_dup(p, tk(p)), 0);
             tk_next(p);
           }
-          if (target) {
-            for (CprimeSym* m = target->members; m; m = m->next) {
-              for (CprimeSym* src = m; src; src = src->ovl) {
-              // The copy goes into the *current* scope (the enclosing namespace,
-              // or the file scope), so a qualified name finds it from there.
-              // A class template has a tag/typedef companion with the same
-              // spelling.  Importing only the first one hid the template from
-              // `duration<double>` under `using namespace std::chrono;`, even
-              // though the qualified spelling worked.  Template declarations
-              // therefore enter the importing scope even when a same-named tag
-              // was copied first.
-              if (!cprime_scope_has_imported(p->scope, src)) {
-                CprimeSym* copy = cprime_sym_new(p, src->name, src->type, src->kind);
-                copy->asm_name = src->asm_name;
-                copy->tmpl = src->tmpl;
-                copy->is_member = src->is_member;
-                copy->access = src->access;
-                copy->section = src->section;
-                copy->offset = src->offset;
-                copy->defined = src->defined;
-                copy->is_static = src->is_static;
-                copy->is_extern = src->is_extern;
-                if (!src->tmpl) copy->members = src->members;
-                copy->is_inline = src->is_inline;
-                copy->is_tag = src->is_tag;
-                copy->is_type_member = src->is_type_member;
-                copy->own_cls = src->own_cls;
-                if (copy->kind == CPRIME_SYM_FUNC) cprime_declare_func(p, copy);
-                else cprime_declare(p, copy);
-              }
-              }
-            }
-          }
+          if (target) cprime_import_using_namespace(p, target, 0, 0);
         }
         while (!tk_punct(p, CPRIME_PP_SEMI) && !tk_end(p)) tk_next(p);
         expect_punct(p, CPRIME_PP_SEMI, "expected ';'");
@@ -43943,7 +48731,28 @@ static void cprime_parse_unit(CprimeP* p) {
         }
         int imported = 0;
         if (owner && final_name) {
-          for (CprimeSym* m = owner->members; m; m = m->next) {
+          CprimeSym* use_cands[128];
+          u32 use_nc = cprime_gather_owner_overloads(owner, final_name, use_cands, 128);
+          for (u32 ui = 0; ui < use_nc; ui++) {
+            CprimeSym* src = use_cands[ui];
+              if (!src->name || !str_eq(src->name, final_name)) continue;
+              imported = 1;
+              if (cprime_scope_has_imported(p->scope, src)) continue;
+              CprimeSym* y = cprime_sym_new(p, alias, src->type, src->kind);
+              y->asm_name = src->asm_name;
+              y->section = src->section;
+              y->offset = src->offset;
+              y->defined = src->defined;
+              if (!src->tmpl) y->members = src->members;
+              y->tmpl = src->tmpl;
+              y->is_type_member = src->is_type_member;
+              y->is_static = src->is_static;
+              y->access = src->access;
+              y->is_member = src->is_member;
+              if (y->kind == CPRIME_SYM_FUNC) cprime_declare_func(p, y);
+              else cprime_declare(p, y);
+          }
+          if (!imported) for (CprimeSym* m = owner->members; m; m = m->next) {
             for (CprimeSym* src = m; src; src = src->ovl) {
               if (!src->name || !str_eq(src->name, final_name)) continue;
               imported = 1;
@@ -43956,6 +48765,8 @@ static void cprime_parse_unit(CprimeP* p) {
               if (!src->tmpl) y->members = src->members;
               y->tmpl = src->tmpl;
               y->is_type_member = src->is_type_member;
+              y->is_tag = src->is_tag;
+              y->is_tag = src->is_tag;
               y->is_static = src->is_static;
               y->access = src->access;
               y->is_member = src->is_member;
@@ -43973,6 +48784,7 @@ static void cprime_parse_unit(CprimeP* p) {
           if (!found->tmpl) y->members = found->members;
           y->tmpl = found->tmpl;
           y->is_type_member = found->is_type_member;
+          y->is_tag = found->is_tag;
           y->is_static = found->is_static;
           y->access = found->access;
           y->is_member = found->is_member;

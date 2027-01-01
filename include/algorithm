@@ -63,6 +63,38 @@ F for_each(It first, It last, F f) {
   for (; first != last; ++first) f(*first);
   return f;
 }
+template <class It, class Size, class F>
+It for_each_n(It first, Size count, F f) {
+  for (; count > 0; --count, ++first) f(*first);
+  return first;
+}
+
+template <class ForwardIt>
+class default_searcher {
+ public:
+  default_searcher(ForwardIt first, ForwardIt last) : first_(first), last_(last) {}
+  template <class It>
+  It operator()(It first, It last) const {
+    for (; first != last; ++first) {
+      It candidate = first;
+      ForwardIt pattern = first_;
+      while (pattern != last_ && candidate != last && *pattern == *candidate) {
+        ++pattern;
+        ++candidate;
+      }
+      if (pattern == last_) return first;
+    }
+    return last;
+  }
+ private:
+  ForwardIt first_;
+  ForwardIt last_;
+};
+
+template <class It, class Searcher>
+It search(It first, It last, const Searcher& searcher) {
+  return searcher(first, last);
+}
 template <class It, class P>
 bool all_of(It first, It last, P pred) {
   for (; first != last; ++first) if (!pred(*first)) return false;

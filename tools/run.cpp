@@ -670,10 +670,11 @@ static int golden_bytes_eq(const u8* a, u64 an, const u8* b, u64 bn) {
 // goldens live.  The C gate and the C++ gate are the same code against two
 // corpora, so a fix to one is a fix to both.
 static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int record,
-                                cstr pairs);
+                                cstr pairs, cstr filter);
 
-static int behaviour_gate(cstr dir, cstr golden_dir, cstr report, int record) {
-  return behaviour_gate_pairs(dir, golden_dir, report, record, 0);
+static int behaviour_gate(cstr dir, cstr golden_dir, cstr report, int record,
+                          cstr filter) {
+  return behaviour_gate_pairs(dir, golden_dir, report, record, 0, filter);
 }
 
 // One behaviour gate, parameterised by the corpus directory and where its
@@ -686,7 +687,7 @@ static int behaviour_gate(cstr dir, cstr golden_dir, cstr report, int record) {
 // different output, `same` when they must be identical - and the gate checks it
 // against the recorded goldens.
 static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int record,
-                                cstr pairs) {
+                                cstr pairs, cstr filter) {
   handle o = GetStdHandle(CPRIME_STD_OUT);
   cprime_mkdir("build");
   cprime_mkdir("tests");
@@ -706,6 +707,9 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
 
   for (u32 i = 0; i < g_c_ncases; i++) {
     CCase* c = &g_c_cases[i];
+    if (filter && filter[0]
+        && !cprime_contains((const u8*)c->name, cprime_len(c->name), filter))
+      continue;
     char exe[512];
     cprime_copy(exe, sizeof(exe), "build/c-");
     cprime_append(exe, sizeof(exe), c->name);
@@ -779,7 +783,14 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
     cprime_proc_free(&run);
   }
 
-  text_str(&t, "cases: "); text_u64(&t, g_c_ncases);
+  u32 selected = 0;
+  for (u32 i = 0; i < g_c_ncases; i++) {
+    cstr name = g_c_cases[i].name;
+    if (!filter || !filter[0]
+        || cprime_contains((const u8*)name, cprime_len(name), filter))
+      selected++;
+  }
+  text_str(&t, "cases: "); text_u64(&t, selected);
   text_str(&t, ", pass: "); text_u64(&t, passed);
   text_str(&t, ", fail: "); text_u64(&t, failed);
   if (record) { text_str(&t, ", recorded: "); text_u64(&t, recorded); }
@@ -877,11 +888,12 @@ static int behaviour_gate_pairs(cstr dir, cstr golden_dir, cstr report, int reco
 }
 
 static int gate_c(int record) {
-  return behaviour_gate("tests/c", "tests/golden/c", "build/g2-c.txt", record);
+  return behaviour_gate("tests/c", "tests/golden/c", "build/g2-c.txt", record, 0);
 }
 
-static int gate_cpp(int record) {
-  return behaviour_gate("tests/cpp", "tests/golden/cpp", "build/g3-cpp.txt", record);
+static int gate_cpp(int record, cstr filter) {
+  return behaviour_gate("tests/cpp", "tests/golden/cpp", "build/g3-cpp.txt",
+                        record, filter);
 }
 
 // The raw bytes of corresponding COFF sections.  -Sbytes promises byte-exact
@@ -1504,7 +1516,7 @@ static int gate_clang(void) {
 static int gate_2phase(int record) {
   return behaviour_gate_pairs("tests/2phase", "tests/golden/2phase",
                               "build/g4-2phase.txt", record,
-                              "tests/2phase/pairs.txt");
+                              "tests/2phase/pairs.txt", 0);
 }
 
 // --- G3.2: the decision rows are the evidence ------------------------------
@@ -3399,7 +3411,7 @@ static int gate_templates() {
 // was loaded into XMM0, overwriting argument zero (`f5(1,2,3,4,777)` read 777 for
 // its first parameter).
 static int gate_abi(int record) {
-  return behaviour_gate("tests/abi", "tests/golden/abi", "build/g2-abi.txt", record);
+  return behaviour_gate("tests/abi", "tests/golden/abi", "build/g2-abi.txt", record, 0);
 }
 
 // --- G5.1: the clause ledger -----------------------------------------------
@@ -4233,7 +4245,7 @@ static int gate_core(void) {
   r = gate_pp(0);            cprime_ws(o, "core: pp ");             cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_tokens(0);        cprime_ws(o, "core: tokens ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_c(0);             cprime_ws(o, "core: c ");              cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_cpp(0);           cprime_ws(o, "core: cpp ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
+  r = gate_cpp(0, 0);        cprime_ws(o, "core: cpp ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_asm();            cprime_ws(o, "core: asm ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_abi(0);           cprime_ws(o, "core: abi ");            cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_2phase(0);        cprime_ws(o, "core: 2phase ");         cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
@@ -4275,7 +4287,9 @@ static int cprime_tool_main(cstr* argv, u32 argc) {
       return gate_c(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
     if (cprime_eq(name, "cpp")) {
-      return gate_cpp(argc > 2 && cprime_eq(argv[2], "-Record"));
+      int record = argc > 2 && cprime_eq(argv[2], "-Record");
+      cstr filter = argc > 2 && !record ? argv[2] : 0;
+      return gate_cpp(record, filter);
     }
     if (cprime_eq(name, "asm")) return gate_asm();
     if (cprime_eq(name, "clang")) return gate_clang();

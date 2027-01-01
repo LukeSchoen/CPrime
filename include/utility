@@ -25,11 +25,14 @@ struct pair {
   T2 second;
   pair() {}
   pair(T1 a, T2 b) { first = a; second = b; }
+  template <class U1, class U2>
+  pair(U1&& a, U2&& b)
+      : first(static_cast<U1&&>(a)), second(static_cast<U2&&>(b)) {}
 };
 
 template <class T1, class T2>
 pair<T1, T2> make_pair(T1 a, T2 b) {
-  pair<T1, T2> p(a, b);
+  pair<T1, T2> p(static_cast<T1&&>(a), static_cast<T2&&>(b));
   return p;
 }
 

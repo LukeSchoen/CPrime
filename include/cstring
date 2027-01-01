@@ -36,7 +36,12 @@ CPRIME_C_EXTERN unsigned long long strspn(const char*, const char*);
 CPRIME_C_EXTERN unsigned long long strcspn(const char*, const char*);
 CPRIME_C_EXTERN char* strtok_s(char*, const char*, char**);
 CPRIME_C_EXTERN char* strpbrk(const char*, const char*);
-CPRIME_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
+inline unsigned long long strnlen_s(const char* text, unsigned long long limit) {
+  if (!text) return 0;
+  unsigned long long i = 0;
+  while (i < limit && text[i]) i++;
+  return i;
+}
 }
 #endif
 
@@ -62,7 +67,21 @@ CPRIME_C_EXTERN unsigned long long strspn(const char*, const char*);
 CPRIME_C_EXTERN unsigned long long strcspn(const char*, const char*);
 CPRIME_C_EXTERN char* strtok_s(char*, const char*, char**);
 CPRIME_C_EXTERN char* strpbrk(const char*, const char*);
-CPRIME_C_EXTERN unsigned long long strnlen_s(const char*, unsigned long long);
+#ifdef __cplusplus
+inline unsigned long long strnlen_s(const char* text, unsigned long long limit) {
+  if (!text) return 0;
+  unsigned long long i = 0;
+  while (i < limit && text[i]) i++;
+  return i;
+}
+#else
+static unsigned long long strnlen_s(const char* text, unsigned long long limit) {
+  if (!text) return 0;
+  unsigned long long i = 0;
+  while (i < limit && text[i]) i++;
+  return i;
+}
+#endif
 
 #undef CPRIME_C_EXTERN
 #endif

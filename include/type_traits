@@ -258,16 +258,18 @@ struct cprime_common_three {
   typedef typename common_type<T, U>::type first;
   typedef decltype(false ? cprime_declval<first>() : cprime_declval<V>()) type;
 };
-template <class T, class U, class V = cprime_common_none>
-struct cprime_common_select {
-  typedef typename conditional<
-      is_same<V, cprime_common_none>::value,
-      common_type<T, U>,
-      cprime_common_three<T, U, V>>::type selected;
-  typedef typename selected::type type;
+template <bool B, class T, class U, class V>
+struct cprime_common_select_impl {
+  typedef typename common_type<T, U>::type type;
 };
-template <class T, class U, class V = cprime_common_none>
-using common_type_t = typename cprime_common_select<T, U, V>::type;
+template <class T, class U, class V>
+struct cprime_common_select_impl<false, T, U, V> {
+  typedef typename cprime_common_three<T, U, V>::type type;
+};
+template <class T, class U>
+using common_type_t = typename common_type<T, U>::type;
+template <class T, class U, class V>
+using common_type_t = typename cprime_common_three<T, U, V>::type;
 
 // Raw storage with a requested extent and alignment.  The contained object is
 // started later with placement new; the byte array itself has no constructor

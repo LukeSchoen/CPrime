@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 namespace std {
 
@@ -22,6 +23,28 @@ template <class... Ts>
 class tuple {
  public:
   tuple() {}
+
+  template <class A>
+  explicit tuple(A a) : vals0(a) {}
+  template <class A, class B>
+  tuple(A a, B b) : vals0(a), vals1(b) {}
+  template <class A, class B, class C>
+  tuple(A a, B b, C c) : vals0(a), vals1(b), vals2(c) {}
+  template <class A, class B, class C, class D>
+  tuple(A a, B b, C c, D d) : vals0(a), vals1(b), vals2(c), vals3(d) {}
+  template <class A, class B, class C, class D, class E>
+  tuple(A a, B b, C c, D d, E e)
+      : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e) {}
+  template <class A, class B, class C, class D, class E, class F>
+  tuple(A a, B b, C c, D d, E e, F f)
+      : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e), vals5(f) {}
+  template <class A, class B, class C, class D, class E, class F, class G>
+  tuple(A a, B b, C c, D d, E e, F f, G g)
+      : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e), vals5(f), vals6(g) {}
+  template <class A, class B, class C, class D, class E, class F, class G, class H>
+  tuple(A a, B b, C c, D d, E e, F f, G g, H h)
+      : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e), vals5(f), vals6(g),
+        vals7(h) {}
 
   template <std::size_t I>
   auto& get() {
@@ -68,16 +91,57 @@ const auto& get(const tuple<Ts...>& t) {
 
 // The elements are the aggregate's, so `make_tuple` hands the pack straight to
 // the braced initializer: one element per member, in order.
-template <class... Ts>
-tuple<Ts...> make_tuple(Ts... xs) {
-  tuple<Ts...> t{ xs... };
-  return t;
+inline tuple<> make_tuple() { return tuple<>(); }
+template <class A>
+tuple<A> make_tuple(A a) { return tuple<A>(a); }
+template <class A, class B>
+tuple<A, B> make_tuple(A a, B b) { return tuple<A, B>(a, b); }
+template <class A, class B, class C>
+tuple<A, B, C> make_tuple(A a, B b, C c) {
+  return tuple<A, B, C>(a, b, c);
+}
+template <class A, class B, class C, class D>
+tuple<A, B, C, D> make_tuple(A a, B b, C c, D d) {
+  return tuple<A, B, C, D>(a, b, c, d);
+}
+template <class A, class B, class C, class D, class E>
+tuple<A, B, C, D, E> make_tuple(A a, B b, C c, D d, E e) {
+  return tuple<A, B, C, D, E>(a, b, c, d, e);
+}
+template <class A, class B, class C, class D, class E, class F>
+tuple<A, B, C, D, E, F> make_tuple(A a, B b, C c, D d, E e, F f) {
+  return tuple<A, B, C, D, E, F>(a, b, c, d, e, f);
+}
+template <class A, class B, class C, class D, class E, class F, class G>
+tuple<A, B, C, D, E, F, G> make_tuple(A a, B b, C c, D d, E e, F f, G g) {
+  return tuple<A, B, C, D, E, F, G>(a, b, c, d, e, f, g);
+}
+template <class A, class B, class C, class D, class E, class F, class G, class H>
+tuple<A, B, C, D, E, F, G, H> make_tuple(A a, B b, C c, D d, E e, F f, G g,
+                                          H h) {
+  return tuple<A, B, C, D, E, F, G, H>(a, b, c, d, e, f, g, h);
 }
 
 template <class... Ts>
 struct tuple_size;
-template <class... Ts>
-struct tuple_size<tuple<Ts...> > : integral_constant<size_t, sizeof...(Ts)> {};
+template <>
+struct tuple_size<tuple<> > : integral_constant<size_t, 0> {};
+template <class A>
+struct tuple_size<tuple<A> > : integral_constant<size_t, 1> {};
+template <class A, class B>
+struct tuple_size<tuple<A, B> > : integral_constant<size_t, 2> {};
+template <class A, class B, class C>
+struct tuple_size<tuple<A, B, C> > : integral_constant<size_t, 3> {};
+template <class A, class B, class C, class D>
+struct tuple_size<tuple<A, B, C, D> > : integral_constant<size_t, 4> {};
+template <class A, class B, class C, class D, class E>
+struct tuple_size<tuple<A, B, C, D, E> > : integral_constant<size_t, 5> {};
+template <class A, class B, class C, class D, class E, class F>
+struct tuple_size<tuple<A, B, C, D, E, F> > : integral_constant<size_t, 6> {};
+template <class A, class B, class C, class D, class E, class F, class G>
+struct tuple_size<tuple<A, B, C, D, E, F, G> > : integral_constant<size_t, 7> {};
+template <class A, class B, class C, class D, class E, class F, class G, class H>
+struct tuple_size<tuple<A, B, C, D, E, F, G, H> > : integral_constant<size_t, 8> {};
 
 template <size_t I, class... Ts>
 struct tuple_element;
@@ -87,6 +151,36 @@ template <size_t I, class T, class... Rest>
 struct tuple_element<I, tuple<T, Rest...> > {
   typedef typename tuple_element<I - 1, tuple<Rest...> >::type type;
 };
+
+template <class T, class B>
+T& get(tuple<T, B>& value) { return value.get<0>(); }
+template <class T, class B>
+const T& get(const tuple<T, B>& value) { return value.get<0>(); }
+template <class T, class A>
+T& get(tuple<A, T>& value) { return value.get<1>(); }
+template <class T, class A>
+const T& get(const tuple<A, T>& value) { return value.get<1>(); }
+template <class T, class A, class B>
+T& get(tuple<A, B, T>& value) { return value.get<2>(); }
+template <class T, class A, class B>
+const T& get(const tuple<A, B, T>& value) { return value.get<2>(); }
+template <class T, class A, class B>
+T& get(tuple<A, T, B>& value) { return value.get<1>(); }
+template <class T, class A, class B>
+const T& get(const tuple<A, T, B>& value) { return value.get<1>(); }
+template <class T, class A, class B, class C>
+T& get(tuple<A, B, C, T>& value) { return value.get<3>(); }
+template <class T, class A, class B, class C>
+const T& get(const tuple<A, B, C, T>& value) { return value.get<3>(); }
+template <class T, class A, class B, class C, class D>
+T& get(tuple<A, B, C, D, T>& value) { return value.get<4>(); }
+template <class T, class A, class B, class C, class D>
+const T& get(const tuple<A, B, C, D, T>& value) { return value.get<4>(); }
+
+template <class T, class A, class B>
+T make_from_tuple(const tuple<A, B>& value) {
+  return T(get<0>(value), get<1>(value));
+}
 
 inline tuple<> tie() { return tuple<>(); }
 template <class A>
@@ -133,6 +227,15 @@ auto apply(F f, tuple<A, B, C, D, E, G>& t) {
 template <class F, class A, class B, class C, class D, class E, class G, class H>
 auto apply(F f, tuple<A, B, C, D, E, G, H>& t) {
   return f(get<0>(t), get<1>(t), get<2>(t), get<3>(t), get<4>(t), get<5>(t), get<6>(t));
+}
+
+template <class F, class A, class B>
+auto apply(F f, pair<A, B>& value) {
+  return f(value.first, value.second);
+}
+template <class F, class A, class B>
+auto apply(F f, const pair<A, B>& value) {
+  return f(value.first, value.second);
 }
 
 }  // namespace std

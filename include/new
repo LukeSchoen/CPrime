@@ -9,6 +9,9 @@ extern "C" void* malloc(unsigned long long);
 extern "C" void  free(void*);
 
 namespace std {
+  template <class T>
+  constexpr T* launder(T* pointer) { return pointer; }
+
   // The allocation failure the language throws, when a program has exceptions.
   class bad_alloc : public exception {
    public:
@@ -16,32 +19,41 @@ namespace std {
   };
 
   enum class align_val_t : size_t { };
-
-  // `inline` here is the marker for *weak*: [new.delete]/1 makes these four (and
-  // their array and tagged forms) replaceable, so a program that defines one
-  // replaces this body instead of colliding with it.  The compiler reads the
-  // marker, not the word: see cprime_replaceable_alloc in src/cprime_parse.h.
-  inline void* operator new(size_t n) { return malloc(n); }
-  inline void* operator new[](size_t n) { return malloc(n); }
-  inline void  operator delete(void* p) { free(p); }
-  inline void  operator delete[](void* p) { free(p); }
-  inline void  operator delete(void* p, size_t) { free(p); }
-  inline void* operator new(size_t n, align_val_t) { return malloc(n); }
-  inline void* operator new[](size_t n, align_val_t) { return malloc(n); }
-  inline void  operator delete(void* p, align_val_t) { free(p); }
-  inline void  operator delete[](void* p, align_val_t) { free(p); }
-}
-
-namespace std {
   struct nothrow_t { };
   // The tag's one object.  A header-only library has to define it here or the
   // `new (std::nothrow)` tests link against a symbol nothing in the unit
   // defines (`cannot link: std$nothrow`); C++17's inline variable is exactly
   // "one definition, in many units".
   inline nothrow_t nothrow;
-  inline void* operator new(size_t n, const nothrow_t&) { return malloc(n); }
-  inline void* operator new[](size_t n, const nothrow_t&) { return malloc(n); }
-  inline void  operator delete(void* p, const nothrow_t&) { free(p); }
+}
+
+// `inline` marks these definitions as weak so a program's replacement at the
+// same signature takes over without a duplicate-definition collision.
+inline void* operator new(size_t n) { return malloc(n); }
+inline void* operator new[](size_t n) { return malloc(n); }
+inline void operator delete(void* p) { free(p); }
+inline void operator delete[](void* p) { free(p); }
+inline void operator delete(void* p, size_t) { free(p); }
+inline void* operator new(size_t n, std::align_val_t) { return malloc(n); }
+inline void* operator new[](size_t n, std::align_val_t) { return malloc(n); }
+inline void operator delete(void* p, std::align_val_t) { free(p); }
+inline void operator delete[](void* p, std::align_val_t) { free(p); }
+
+inline void* operator new(size_t n, const std::nothrow_t&) {
+  try { return ::operator new(n); }
+  catch (...) { return 0; }
+}
+inline void* operator new[](size_t n, const std::nothrow_t&) {
+  try { return ::operator new(n); }
+  catch (...) { return 0; }
+}
+inline void operator delete(void* p, const std::nothrow_t&) { free(p); }
+
+namespace std {
+  using ::operator new;
+  using ::operator new[];
+  using ::operator delete;
+  using ::operator delete[];
 }
 
 #endif

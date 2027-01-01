@@ -44,6 +44,14 @@ project history.
   second CPrime checkout, historical compiler binary, or external test tree.
 - Land one coherent mechanism at a time and prove it with the affected corpus
   or census work, not by inspection alone.
+- Keep the edit loop fast and focused. After an edit, run the new/reduced
+  regression and the affected compatibility rows (`-Gate cpp <substring>` and
+  `cppcensus.ps1 -Filter <pattern>`). Select the matching tier instead of
+  rerunning everything: diagnostics/pedantic checks for diagnostic changes,
+  ABI/template checks for those mechanisms, and library/header checks for
+  shipped headers. Reserve full `core`, `explore`, census, and self-host runs
+  for coherent milestones. Remove or replace tests that are too slow for the
+  per-edit path instead of charging them to every cycle.
 - Run compiler and gate commands serially.
 - After compiler-source changes, run the affected tests, `-Gate core`,
   `-Gate explore`, and `-Gate selfhost`. Run host-toolchain checks such as
