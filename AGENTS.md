@@ -11,8 +11,8 @@ compilation and a self-host fixpoint.
 - `gates.md`: exact commands and pass conditions.
 - `architecture.md`: compiler model and invariants.
 - `compatibility.md`: language/library ledger, shipped headers, and owed work.
-- `tests/compat/README.md`: migration contract for the in-repository C++17
-  compatibility corpus.
+- `tests/compat/README.md`: layout, scope, and provenance of the in-repository
+  C++17 compatibility corpus.
 - `readme.md`: build, test, and repository overview.
 
 Do not create or depend on `build/log.md`, run histories, review queues, or

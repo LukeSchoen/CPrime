@@ -63,10 +63,10 @@ build\run.exe -Gate selfhost
 build\run.exe -Gate lib
 ```
 
-The full compatibility census reads `tests\compat\features`. That corpus is
-pending import as described in [`tests/compat/README.md`](tests/compat/README.md);
-`-Gate explore` reports it as missing until the files are moved into the
-repository. `-Gate cpp` is the behavioral correctness gate and depends only on
-the checked-in tests and goldens.
+The full compatibility census reads the vendored corpus at
+`tests\compat\features`; no second CPrime checkout is required. Its layout and
+provenance are recorded in [`tests/compat/README.md`](tests/compat/README.md).
+`-Gate cpp` is the behavioral correctness gate and depends only on the checked-in
+tests and goldens.
 
 cprime is licensed under the [MIT License](LICENSE).

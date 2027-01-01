@@ -54,17 +54,18 @@ powershell -File tools\cppcensus.ps1 -Filter 'test_filesystem*'
 
 Rows carrying `-fcoroutines` are C++20 and reported separately. Rows requiring a
 link library outside the kernel32-only contract are compile-checked and marked
-`platform-compile-only`. Multi-source rows are currently marked and skipped;
-the coverage-closure accounting requires compiling every source in
-`EXPECT_SOURCES` and linking the resulting object set as one program.
+`platform-compile-only`. Multi-source rows compile every source in
+`EXPECT_SOURCES` and link the complete object set as one program. Translation
+units referenced only as providers are compiled but are not counted as failed
+standalone links.
 
 The raw `-Gate explore` columns retain all 2183 pass-test rows. Its link column
-currently withholds 59 named entry-less or multi-source rows from the
-numerator, but it does not yet split the denominator into linkability buckets.
-A link percentage is only a C++17 target when its denominator contains
-linkable C++17 rows; compile-only and C++20 rows may not be used to lower or
-inflate that target. The accounting change and its exact buckets are specified
-in `plan.md` under "C++17 coverage closure".
+withholds 65 rows: 18 compile-only cases, four platform-compile-only cases, 22
+C++20 coroutine rows, and 21 provider translation units. The applicability
+denominators and their exact buckets are recorded in `compatibility.md` and
+controlled by `plan.md` under "C++17 coverage closure". A link percentage is
+only a C++17 target when its denominator contains linkable C++17 rows;
+compile-only and C++20 rows may not be used to lower or inflate that target.
 
 ## Commands
 
@@ -186,22 +187,21 @@ size; `-Gate list` prints the implemented command list.
   reproduces corpus goldens.
 - G8.2: the named CPrime subset compiles, divergences name their clause, the
   census has no crashes, and neither coverage column drops below its zero-loss
-  baseline. The compatibility corpus lives at `tests/compat/features`; until it
-  is moved into the repository, the gate reports that tree as missing.
+  baseline. The compatibility corpus lives at `tests/compat/features`.
 
 `-Gate core` includes G2.5. `-Gate clang` is an optional host-toolchain gate
 because it depends on a user-provided Clang/lld installation; it also verifies
 the checked-in Clang/lld `cpc.exe`.
 
-The raw G8.2 floor remains mandatory while coverage work proceeds. When the
-coverage-closure accounting lands, the gate must also report and protect:
+The raw G8.2 floor remains mandatory while coverage work proceeds. The gate
+must also report and protect:
 
 - C++17 compilation over every C++17 translation unit, including compile-only
   and multi-source sources;
 - C++17 linking over every linkable single-source case and every
   `EXPECT_SOURCES` object set;
-- separate totals for compile-only, platform-compile-only, skipped, C++20
-  coroutine, timeout, and crash rows;
+- separate totals for compile-only, platform-compile-only, multi-source,
+  provider, C++20 coroutine, timeout, and crash rows;
 - the unchanged raw 2183-row census and the zero-loss floors.
 
 A provider translation unit is not a failed standalone link. A multi-source

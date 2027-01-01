@@ -1902,6 +1902,34 @@ static int gate_explore(void) {
     static CCase cases[8192];
     u32 nc = 0;
     cprime_walk_inputs("tests/compat/features", cases, &nc, 8192);
+    // A source referenced by another row's EXPECT_SOURCES is a provider
+    // translation unit, not a standalone program.  Build the exact set from
+    // metadata so names such as *_provider.cpp, *_helper.cpp and *_a.cpp are
+    // accounted for without guessing from the filename.
+    static char providers[128][512];
+    u32 nproviders = 0;
+    for (u32 k = 0; k < nc; k++) {
+      if (!str_has(cases[k].path, "/pass/")) continue;
+      CprimeBytes src;
+      char sources[64][512];
+      u32 source_count = 0;
+      if (!cprime_read_file(cases[k].path, &src)) continue;
+      cprime_census_classify(&src, cases[k].path, sources, 64, &source_count);
+      VirtualFree(src.data, 0, CPRIME_MEM_RELEASE);
+      if (!source_count) continue;
+      char dir[512];
+      cprime_copy(dir, sizeof(dir), cases[k].path);
+      u64 dn = cprime_len(dir);
+      while (dn && dir[dn - 1] != '/' && dir[dn - 1] != '\\') dn--;
+      dir[dn] = 0;
+      for (u32 s = 0; s < source_count && nproviders < 128; s++) {
+        if (sources[s][0] == '/' || sources[s][0] == '\\'
+            || (sources[s][0] && sources[s][1] == ':')) continue;
+        cprime_copy(providers[nproviders], sizeof(providers[nproviders]), dir);
+        cprime_append(providers[nproviders], sizeof(providers[nproviders]), sources[s]);
+        nproviders++;
+      }
+    }
     // The gate computes its own census and writes the per-file rows beside the
     // report so a failing coverage change can be inspected directly.
     text_line(&t, "rows: build/explore-rows.tsv");
@@ -1969,12 +1997,16 @@ static int gate_explore(void) {
             }
             VirtualFree(src.data, 0, CPRIME_MEM_RELEASE);
           }
-          cstr base = cases[k].name;
-          u64 bl = cprime_len(base);
-          int is_provider = (bl > 6 && cprime_eq(base + bl - 6, "_other"));
+          int is_provider = 0;
+          for (u32 p = 0; p < nproviders; p++) {
+            if (cprime_eq(providers[p], cases[k].path)) {
+              is_provider = 1;
+              break;
+            }
+          }
           if (is_provider) skip = 1;
-          u32 link_exit = 0;
-          if (!skip) {
+          u32 link_exit = 1;
+          if (!skip && q.exit == 0) {
             static char lcmd[2048];
             cprime_copy(lcmd, sizeof(lcmd), "build/cprime.exe -I");
             cprime_append(lcmd, sizeof(lcmd), dir);
@@ -1988,7 +2020,10 @@ static int gate_explore(void) {
             cprime_copy(link_cmd, sizeof(link_cmd), "build/cprime.exe -I");
             cprime_append(link_cmd, sizeof(link_cmd), dir);
             cprime_append(link_cmd, sizeof(link_cmd), " -o build/explore.tmp.exe");
-            int all_sources_compiled = 1;
+            if (q.exit == 0) {
+              cprime_append(link_cmd, sizeof(link_cmd), " build/explore.tmp.obj");
+            }
+            int all_sources_compiled = (q.exit == 0);
             for (u32 s = 0; s < source_count; s++) {
               char o[512];
               char source[512];
@@ -2087,7 +2122,7 @@ static int gate_explore(void) {
     text_line(&t, " pass-tests - the coverage column");
     text_str(&t, "link floor: ");
     text_u64(&t, (u32)CPRIME_LINK_FLOOR);
-    text_str(&t, ", entry-less files excluded by name: ");
+    text_str(&t, ", entry-less or provider files excluded: ");
     text_u64(&t, entryless);
     text_line(&t, "");
     text_str(&t, "classification: compile-only ");

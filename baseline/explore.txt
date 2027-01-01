@@ -66,13 +66,13 @@ pass tests\compat\features\Classes\pass\test_anonymous_enum_member_replay.cpp -
 pass tests\compat\features\Classes\pass\test_base_assignment_preserves_virtual_dispatch.cpp -
 pass tests\compat\features\Classes\pass\test_braced_list_forwarded_to_member_call.cpp -
 pass tests\compat\features\Classes\pass\test_class_suffix_does_not_hide_enum.cpp -
-wip  tests\compat\features\Classes\pass\test_conditional_with_auto_unary_member_result.cpp member and variable templates
+pass tests\compat\features\Classes\pass\test_conditional_with_auto_unary_member_result.cpp -
 wip  tests\compat\features\Classes\pass\test_const_template_assignment_preserves_implicit_copy.cpp overload resolution gap
 pass tests\compat\features\Classes\pass\test_conversion_operator_bool_declaration.cpp -
 pass tests\compat\features\Classes\pass\test_copy_constructor_default_initializes_omitted_class_member.cpp -
 pass tests\compat\features\Classes\pass\test_dynamic_cast_virtual_base_primary_vptr.cpp -
 pass tests\compat\features\Classes\pass\test_friend_function_declarations_ignored.cpp -
 pass tests\compat\features\Classes\pass\test_functional_constructor_prefers_class_over_constructor_template.cpp -
-wip  tests\compat\features\Classes\pass\test_inline_friend_function_definition.cpp non-type template parameters
+pass tests\compat\features\Classes\pass\test_inline_friend_function_definition.cpp -
 pass tests\compat\features\Classes\pass\test_out_of_class_member_body_unqualified_nested_enum.cpp -
 pass tests\compat\features\Classes\pass\test_using_base_class_alias_in_specialization.cpp -

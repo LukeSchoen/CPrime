@@ -87,6 +87,7 @@ $counts = @{
   compile_only = 0
   platform_compile_only = 0
   multi_source = 0
+  provider = 0
   cxx20 = 0
   failed = 0
 }
@@ -98,6 +99,18 @@ $cases = Get-ChildItem -LiteralPath $resolvedCases -Recurse -File |
   } | Sort-Object FullName
 if ($MaxCases -gt 0 -and $cases.Count -gt $MaxCases) {
   $cases = $cases | Select-Object -First $MaxCases
+}
+
+$providerPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($case in $cases) {
+  $expect = Read-Expectations $case.FullName
+  foreach ($source in $expect.Sources) {
+    $sourcePath = [string]$source
+    if (-not [IO.Path]::IsPathRooted($sourcePath)) {
+      $sourcePath = Join-Path $case.DirectoryName $sourcePath
+    }
+    [void]$providerPaths.Add([IO.Path]::GetFullPath($sourcePath))
+  }
 }
 
 $ordinal = 0
@@ -119,17 +132,17 @@ foreach ($case in $cases) {
     $extraCompileArgs = $expect.CompileArgs -split '\s+' | Where-Object { $_ }
   }
   $sources = [Collections.Generic.List[string]]::new()
+  $sources.Add($case.FullName)
   if ($expect.Sources.Count -ne 0) {
     foreach ($source in $expect.Sources) {
       $sourcePath = [string]$source
-      if ([IO.Path]::IsPathRooted($sourcePath)) {
+      if (-not [IO.Path]::IsPathRooted($sourcePath)) {
+        $sourcePath = Join-Path $case.DirectoryName $sourcePath
+      }
+      if (-not [StringComparer]::OrdinalIgnoreCase.Equals($sourcePath, $case.FullName)) {
         $sources.Add($sourcePath)
-      } else {
-        $sources.Add((Join-Path $case.DirectoryName $sourcePath))
       }
     }
-  } else {
-    $sources.Add($case.FullName)
   }
 
   $objects = [Collections.Generic.List[string]]::new()
@@ -152,6 +165,12 @@ foreach ($case in $cases) {
     $objects.Add($object)
   }
   if (-not $allCompiled) { continue }
+
+  if ($providerPaths.Contains([IO.Path]::GetFullPath($case.FullName))) {
+    $counts.provider++
+    $rows.Add("pass`tprovider`t$($case.FullName)`tprovider`tprovider")
+    continue
+  }
 
   $object = Join-Path $work ("case-{0}.obj" -f $ordinal)
   if ($objects.Count -eq 1 -and $expect.Sources.Count -eq 0) {
@@ -213,6 +232,7 @@ foreach ($case in $cases) {
 [IO.File]::WriteAllLines($report, $rows, [Text.UTF8Encoding]::new($false))
 "cppcensus: mode=$Mode cases=$($cases.Count) compile=$($counts.compile) link=$($counts.link) run=$($counts.run) " +
   "compile-only=$($counts.compile_only) platform=$($counts.platform_compile_only) " +
-  "multi-source=$($counts.multi_source) cxx20=$($counts.cxx20) failed=$($counts.failed)"
+  "multi-source=$($counts.multi_source) provider=$($counts.provider) " +
+  "cxx20=$($counts.cxx20) failed=$($counts.failed)"
 "report: $report"
 if ($counts.failed -ne 0) { exit 1 }

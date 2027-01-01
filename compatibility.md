@@ -117,27 +117,28 @@ The fenced headers are `any`, `atomic`, `charconv`, `chrono`, `clocale`,
 
 ## Current measured coverage
 
-The compatibility corpus is pending import from an external checkout into
-`tests/compat/features` under the contract in `tests/compat/README.md`. The
-figures below are the latest recorded results from before that move and remain
-historical until `-Gate explore` can run against the in-repository tree.
+The compatibility corpus is vendored at `tests/compat/features` under the
+contract and provenance record in `tests/compat/README.md`. The figures below
+are the latest full in-repository `-Gate explore` measurement.
 
 The raw census has 2183 pass-test rows. The latest recorded raw measurement is
-1641 compiles and 1552 counted links, with zero timeouts and zero crashes. Those
+1634 compiles and 1558 counted links, with zero timeouts and zero crashes. Those
 raw columns mix several test kinds:
 
 - 22 rows carry `-fcoroutines`; 21 do not compile and one passes. They are
   C++20, outside the C++17 target.
-- 59 rows are withheld from the link count: compile-only cases, platform-only
-  cases, multi-source companions, and coroutine rows.
+- 65 rows are withheld from the link count: 18 compile-only cases, four
+  platform-compile-only cases, 22 C++20 coroutine rows, and 21 provider
+  translation units identified by `EXPECT_SOURCES`.
 
 After those classifications, the current coverage is:
 
-- C++17 compilation: 1640 of 2161 rows, with 521 remaining.
-- Link set not withheld from the raw link count: 1552 of 2124 rows, with 572
-  remaining. Of those, 512 are compile failures and 60 compile but fail to
-  link. Some of the 60 are provider or entry-less cases whose metadata still
-  needs correction before they belong in the link denominator.
+- C++17 compilation: 1633 of 2161 rows, with 528 remaining.
+- Link set not withheld from the raw link count: 1558 of 2118 rows, with 560
+  remaining. Of those, 516 are compile failures and 44 compile but fail to
+  link. Multi-source rows count only when the complete `EXPECT_SOURCES` object
+  set links; provider translation units are not counted as failed standalone
+  links.
 
 The ordered work to close these columns is in `plan.md` under "C++17 coverage
 closure". The retained zero-loss baseline is:
@@ -146,14 +147,13 @@ closure". The retained zero-loss baseline is:
 - link column: 1378 complete programs.
 - timeouts: 0.
 - crashes: 0.
-- entry-less census exclusions: 59, named by `-Gate explore`.
 
 Neither raw column may decrease. `-Gate explore` is the source of current
 per-file results; no run history is kept. `tools/cppcensus.ps1` additionally
 executes runnable pass rows and compares `EXPECT_EXIT`/`EXPECT_STDOUT`. C++20
 coroutine rows and kernel32-incompatible platform-link rows are classified
-explicitly. The next accounting change gives the compile and link columns
-stable C++17 denominators and links multi-source cases as object sets.
+explicitly. The census reports the raw 2183-row columns beside the C++17
+compile denominator, the link-set denominator, and each exclusion bucket.
 
 ## Current CL replacement probe
 

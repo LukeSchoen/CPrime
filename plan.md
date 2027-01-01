@@ -34,8 +34,9 @@ Current evidence:
   `-Gate explore`, and `-Gate selfhost` pass. A user-provided Clang can also
   build cpc, with byte-identical objects through both host builds.
   `-Gate pedantic` is still owed and is not implemented in this checkout.
-- The raw CPrime census has 2183 pass-test rows. The latest recorded run
-  compiles 1641 and counts 1552 links, with zero timeouts and zero crashes.
+- The in-repository C++17 compatibility census has 2183 pass-test rows. The
+  latest full `-Gate explore` run compiles 1634 and counts 1558 links, with
+  zero timeouts and zero crashes.
   The C++17 applicability split is detailed under "C++17 coverage closure".
 - A direct `-c` sweep using each of CL's 171 manifest command lines compiles
   all 171 units (171/171) with zero failures and zero crashes.
@@ -58,7 +59,7 @@ Current evidence:
 
 Complete these in order:
 
-- [ ] Move the C++17 compatibility corpus into `tests/compat/features` under
+- [x] Move the C++17 compatibility corpus into `tests/compat/features` under
   the migration contract in `tests/compat/README.md`, then restore the full
   in-repository census baseline.
 - [x] Remove the include-path ceiling and size command-line lists dynamically.
@@ -92,7 +93,7 @@ Complete these in order:
   produce `Model Viewer.exe` (current 70-unit clipped graph, driven by
   `Modes\PM.exe`).
 - [ ] Close the C++17 census headroom in the order under "C++17 coverage
-  closure": 521 C++17 compile rows remain, together with the link-emission,
+  closure": 528 C++17 compile rows remain, together with the link-emission,
   resolution, evaluator, template, and library mechanisms that block them.
   Keep every raw count and the zero-loss floor protected.
 - [ ] Finish G7.1 by routing compilation through the fused `cprime_stmt` pipeline,
@@ -117,7 +118,7 @@ diagnostic for unsupported exceptions.
 
 ## C++17 coverage closure
 
-The compatibility corpus contains 2183 pass-test rows and is pending import at
+The compatibility corpus contains 2183 pass-test rows and is vendored at
 `tests/compat/features`. A literal "2183 links" is not the C++17 target: the
 tree contains compile-only tests, multi-source companions, and C++20 coroutine
 rows. The coverage goal is:
@@ -133,19 +134,19 @@ The current recorded reports show:
 
 - 22 rows carry `-fcoroutines`; 21 fail to compile and one passes. They are
   C++20 and outside the C++17 target.
-- 59 rows are withheld from the raw link count by `-Gate explore`.
-- The raw columns are 1641 compiles and 1552 counted links.
-- On a C++17 basis, 1640 of 2161 rows compile and 521 remain.
-- The current non-excluded link set is 2124 rows: 1552 link and 572 remain.
-  Of those 572, 512 are compile failures and 60 compile but fail to link.
-  Some of the 60 are provider or entry-less rows whose metadata needs to be
-  corrected before they can be called link failures.
+- 65 rows are withheld from the link count: 18 compile-only, four
+  platform-compile-only, 22 C++20 coroutine, and 21 provider translation units
+  identified by `EXPECT_SOURCES`.
+- The raw columns are 1634 compiles and 1558 counted links.
+- On a C++17 basis, 1633 of 2161 rows compile and 528 remain.
+- The current link set is 2118 rows: 1558 link and 560 remain. Of those 560,
+  516 are compile failures and 44 compile but fail to link.
 
-The compatibility corpus is not imported yet. Its migration target is
-`tests/compat/features`, with provenance and layout requirements recorded in
-`tests/compat/README.md`. Full `-Gate explore` requires that in-repository tree;
-focused sweeps in this repository use the same default through
-`tools/cppcensus.ps1`. Do not update the goal image from a partial run.
+The corpus is in this repository with provenance recorded in
+`tests/compat/README.md`. Full `-Gate explore` runs against it, and focused
+sweeps use the same default through `tools/cppcensus.ps1`. No gate or census
+run may read a second CPrime checkout. Do not update the goal image from a
+partial run.
 
 ### 0. Make census accounting honest
 
@@ -307,8 +308,8 @@ closed in both directions.
 
 ### Verification loop
 
-Run compiler actions serially. Import the compatibility corpus as
-`tests/compat/features` before running full `-Gate explore`:
+Run compiler actions serially. The compatibility corpus is vendored at
+`tests/compat/features`, so full `-Gate explore` is self-contained:
 
 ```powershell
 .\cpc.exe -o build\cprime.exe src\cprime.c
