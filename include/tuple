@@ -25,24 +25,25 @@ class tuple {
   tuple() {}
 
   template <class A>
-  explicit tuple(A a) : vals0(a) {}
+  explicit tuple(A&& a) : vals0(a) {}
   template <class A, class B>
-  tuple(A a, B b) : vals0(a), vals1(b) {}
+  tuple(A&& a, B&& b) : vals0(a), vals1(b) {}
   template <class A, class B, class C>
-  tuple(A a, B b, C c) : vals0(a), vals1(b), vals2(c) {}
+  tuple(A&& a, B&& b, C&& c) : vals0(a), vals1(b), vals2(c) {}
   template <class A, class B, class C, class D>
-  tuple(A a, B b, C c, D d) : vals0(a), vals1(b), vals2(c), vals3(d) {}
+  tuple(A&& a, B&& b, C&& c, D&& d)
+      : vals0(a), vals1(b), vals2(c), vals3(d) {}
   template <class A, class B, class C, class D, class E>
-  tuple(A a, B b, C c, D d, E e)
+  tuple(A&& a, B&& b, C&& c, D&& d, E&& e)
       : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e) {}
   template <class A, class B, class C, class D, class E, class F>
-  tuple(A a, B b, C c, D d, E e, F f)
+  tuple(A&& a, B&& b, C&& c, D&& d, E&& e, F&& f)
       : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e), vals5(f) {}
   template <class A, class B, class C, class D, class E, class F, class G>
-  tuple(A a, B b, C c, D d, E e, F f, G g)
+  tuple(A&& a, B&& b, C&& c, D&& d, E&& e, F&& f, G&& g)
       : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e), vals5(f), vals6(g) {}
   template <class A, class B, class C, class D, class E, class F, class G, class H>
-  tuple(A a, B b, C c, D d, E e, F f, G g, H h)
+  tuple(A&& a, B&& b, C&& c, D&& d, E&& e, F&& f, G&& g, H&& h)
       : vals0(a), vals1(b), vals2(c), vals3(d), vals4(e), vals5(f), vals6(g),
         vals7(h) {}
 

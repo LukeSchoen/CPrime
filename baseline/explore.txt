@@ -59,7 +59,7 @@ pass tests\compat\features\StdConcurrency\pass\test_cpp17_scoped_lock_variadic.c
 pass tests\compat\features\Templates\pass\test_qualified_member_class_template_specializations.cpp -
 
 # --- recorded divergences, filed by clause ---
-wip  tests\compat\features\All\pass\test_builtin_setjmp_round_trip.cpp GNU builtin (__builtin_setjmp): not built yet
+pass tests\compat\features\All\pass\test_builtin_setjmp_round_trip.cpp -
 pass tests\compat\features\Abi\pass\test_msvc_interlocked_counter.cpp -
 pass tests\compat\features\All\pass\test_cpp14_deprecated_attribute.cpp -
 pass tests\compat\features\Classes\pass\test_anonymous_enum_member_replay.cpp -
@@ -67,7 +67,7 @@ pass tests\compat\features\Classes\pass\test_base_assignment_preserves_virtual_d
 pass tests\compat\features\Classes\pass\test_braced_list_forwarded_to_member_call.cpp -
 pass tests\compat\features\Classes\pass\test_class_suffix_does_not_hide_enum.cpp -
 pass tests\compat\features\Classes\pass\test_conditional_with_auto_unary_member_result.cpp -
-wip  tests\compat\features\Classes\pass\test_const_template_assignment_preserves_implicit_copy.cpp overload resolution gap
+pass tests\compat\features\Classes\pass\test_const_template_assignment_preserves_implicit_copy.cpp -
 pass tests\compat\features\Classes\pass\test_conversion_operator_bool_declaration.cpp -
 pass tests\compat\features\Classes\pass\test_copy_constructor_default_initializes_omitted_class_member.cpp -
 pass tests\compat\features\Classes\pass\test_dynamic_cast_virtual_base_primary_vptr.cpp -

@@ -31,6 +31,7 @@ typedef unsigned long long ULONG_PTR;
 typedef unsigned long long DWORD_PTR;
 typedef unsigned long long SIZE_T;
 typedef unsigned long long DWORDLONG;
+typedef unsigned long long DWORD64;
 typedef long long LONGLONG;
 typedef unsigned long long ULONGLONG;
 typedef long long LONG64;
@@ -430,6 +431,8 @@ extern "C" int VirtualFree(void*, unsigned long long, unsigned long);
 extern "C" int VirtualProtect(void*, unsigned long long, unsigned long, unsigned long*);
 extern "C" HANDLE OpenProcess(DWORD, BOOL, DWORD);
 extern "C" DWORD GetCurrentProcessId(void);
+extern "C" USHORT CaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture,
+                                         void **BackTrace, DWORD *BackTraceHash);
 extern "C" DWORD GetCurrentDirectoryA(DWORD, char*);
 extern "C" DWORD GetCurrentDirectoryW(DWORD, wchar_t*);
 extern "C" BOOL SetCurrentDirectoryA(const char*);

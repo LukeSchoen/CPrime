@@ -6,6 +6,7 @@
 #define CPRIME_CWCHAR
 
 #include <cstddef>
+#include <stdarg.h>
 
 namespace std {
 
@@ -30,6 +31,37 @@ extern "C" wchar_t* wmemmove(wchar_t*, const wchar_t*, unsigned long long);
 extern "C" wchar_t* wmemset(wchar_t*, wchar_t, unsigned long long);
 extern "C" int   wctob(wint_t);
 extern "C" wint_t btowc(int);
+extern "C" int   _vsnwprintf(wchar_t*, unsigned long long, const wchar_t*,
+                              __builtin_va_list);
+
+inline int vswprintf_s(wchar_t *buffer, unsigned long long size,
+                       const wchar_t *format, __builtin_va_list args) {
+  return _vsnwprintf(buffer, size, format, args);
+}
+
+inline int swprintf_s(wchar_t *buffer, unsigned long long size,
+                      const wchar_t *format, ...) {
+  __builtin_va_list args;
+  __builtin_va_start(args, format);
+  int result = _vsnwprintf(buffer, size, format, args);
+  __builtin_va_end(args);
+  return result;
+}
+
+template<unsigned long long N>
+inline int vswprintf_s(wchar_t (&buffer)[N], const wchar_t *format,
+                       __builtin_va_list args) {
+  return _vsnwprintf(buffer, (unsigned long long)N, format, args);
+}
+
+template<unsigned long long N>
+inline int swprintf_s(wchar_t (&buffer)[N], const wchar_t *format, ...) {
+  __builtin_va_list args;
+  __builtin_va_start(args, format);
+  int result = _vsnwprintf(buffer, (unsigned long long)N, format, args);
+  __builtin_va_end(args);
+  return result;
+}
 
 }  // namespace std
 

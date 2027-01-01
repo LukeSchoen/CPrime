@@ -22,4 +22,6 @@ using std::wmemmove;
 using std::wmemset;
 using std::wctob;
 using std::btowc;
+using std::swprintf_s;
+using std::vswprintf_s;
 #endif

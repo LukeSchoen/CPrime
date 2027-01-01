@@ -273,8 +273,8 @@ It upper_bound(It first, It last, const T& value, Cmp comp) {
 // The default comparison, so the three-argument forms share the one search.
 template <class T>
 struct cprime_less {
-  bool operator()(T& a, T& b) const { return a < b; }
-  bool operator()(const T& a, const T& b) const { return a < b; }
+  template <class A, class B>
+  bool operator()(const A &a, const B &b) const { return a < b; }
 };
 template <class It, class T>
 It lower_bound(It first, It last, const T& value) {

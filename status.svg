@@ -8,15 +8,15 @@
 <text x="52" y="112" font-size="22" fill="#f8fafc" font-weight="700" text-anchor="start">C++17 compatibility</text>
 <text x="948" y="112" font-size="16" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
 <text x="52" y="145" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">compile</text>
-<text x="800" y="145" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">88.0%</text>
-<text x="948" y="145" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">1921 / 2183</text>
+<text x="800" y="145" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">94.0%</text>
+<text x="948" y="145" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2051 / 2183</text>
 <rect x="52" y="157" width="896" height="10" rx="5" fill="#293548"/>
-<rect x="52" y="157" width="788" height="10" rx="5" fill="#38bdf8"/>
+<rect x="52" y="157" width="842" height="10" rx="5" fill="#38bdf8"/>
 <text x="52" y="190" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">link</text>
-<text x="800" y="190" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">76.4%</text>
-<text x="948" y="190" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">1667 / 2183</text>
+<text x="800" y="190" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">89.7%</text>
+<text x="948" y="190" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">1959 / 2183</text>
 <rect x="52" y="202" width="896" height="10" rx="5" fill="#293548"/>
-<rect x="52" y="202" width="684" height="10" rx="5" fill="#38bdf8"/>
+<rect x="52" y="202" width="803" height="10" rx="5" fill="#38bdf8"/>
 <rect x="30" y="250" width="940" height="204" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
 <text x="52" y="288" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">CL replacement</text>
 <text x="350" y="288" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">171 / 171 files compile; runtime acceptance open</text>

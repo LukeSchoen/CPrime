@@ -11,8 +11,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-#define CENSUS_COMPILE         1921u
-#define CENSUS_LINK            1667u
+#define CENSUS_COMPILE         2051u
+#define CENSUS_LINK            1959u
 #define CENSUS_TOTAL           2183u
 #define CL_DIRECT_PASS         171u
 #define CL_DIRECT_TOTAL        171u

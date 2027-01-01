@@ -184,6 +184,12 @@ struct CprimeType {
   u8         is_const_member;   // function: a const member function
   u8         is_ref_qualified;
   u8         is_noexcept;       // function: `noexcept` or `noexcept(true)`
+  // Token span of a parenthesized `noexcept(expr)`.  A template specialization
+  // evaluates it again after replaying the concrete parameter types; the first
+  // evaluation necessarily saw an unbound placeholder such as a generic
+  // lambda's `auto`.
+  u32        noexcept_start;
+  u32        noexcept_end;
   u8         ctor_kind;         // 0 none, 1 ctor, 2 dtor
   u8         ret_auto;          // function: the return type is `auto`, not yet deduced
   u8         ret_decltype_auto; // ... or `decltype(auto)`
@@ -269,9 +275,11 @@ struct CprimeComp {
   CprimeType   t_uchar;
   CprimeType   t_short;
   CprimeType   t_ushort;
+  CprimeType   t_char16;
   CprimeType   t_wchar;
   CprimeType   t_int;
   CprimeType   t_uint;
+  CprimeType   t_char32;
   CprimeType   t_long;
   CprimeType   t_ulong;
   CprimeType   t_llong;
@@ -316,9 +324,13 @@ static void cprime_type_init(CprimeComp* c) {
   t = &c->t_uchar;  t->kind = CPRIME_TY_UCHAR;  t->size = 1; t->align = 1; t->flags = CPRIME_TF_UNSIGNED;
   t = &c->t_short;  t->kind = CPRIME_TY_SHORT;  t->size = 2; t->align = 2;
   t = &c->t_ushort; t->kind = CPRIME_TY_USHORT; t->size = 2; t->align = 2; t->flags = CPRIME_TF_UNSIGNED;
+  t = &c->t_char16; t->kind = CPRIME_TY_USHORT; t->size = 2; t->align = 2;
+  t->flags = CPRIME_TF_UNSIGNED; t->name = "char16_t";
   t = &c->t_wchar;  t->kind = CPRIME_TY_WCHAR;  t->size = 2; t->align = 2; t->flags = CPRIME_TF_UNSIGNED;
   t = &c->t_int;    t->kind = CPRIME_TY_INT;    t->size = 4; t->align = 4;
   t = &c->t_uint;   t->kind = CPRIME_TY_UINT;   t->size = 4; t->align = 4; t->flags = CPRIME_TF_UNSIGNED;
+  t = &c->t_char32; t->kind = CPRIME_TY_UINT;   t->size = 4; t->align = 4;
+  t->flags = CPRIME_TF_UNSIGNED; t->name = "char32_t";
   t = &c->t_long;   t->kind = CPRIME_TY_LONG;   t->size = 4; t->align = 4;
   t = &c->t_ulong;  t->kind = CPRIME_TY_ULONG;  t->size = 4; t->align = 4; t->flags = CPRIME_TF_UNSIGNED;
   t = &c->t_llong;  t->kind = CPRIME_TY_LLONG;  t->size = 8; t->align = 8;
@@ -362,6 +374,9 @@ static CprimeType* cprime_ty_qual(CprimeComp* c, CprimeType* t, int cst, int vol
   if (!t) return t;
   u32 add = (cst ? CPRIME_TF_CONST : 0) | (vol ? CPRIME_TF_VOLATILE : 0);
   if (!add) return t;
+  CprimeType* qbase = cprime_strip_cv(t);
+  // Top-level cv-qualifiers are ignored on function types ([dcl.fct]/7).
+  if (qbase && qbase->kind == CPRIME_TY_FUNC) return qbase;
   if (t->unqual && (t->flags & (CPRIME_TF_CONST | CPRIME_TF_VOLATILE)) == add) return t;
   CprimeType* base = cprime_strip_cv(t);
   u32 flags = (base->flags & ~(CPRIME_TF_CONST | CPRIME_TF_VOLATILE)) | add;
@@ -509,8 +524,8 @@ static CprimeType* cprime_ty_pack_ref(CprimeComp* c, CprimeType* to, int rvalue)
     if (!to->base) return to;
     return cprime_ty_pack(c, cprime_ty_ref(c, to->base, rvalue), 0, 0);
   }
-  CprimeType* elts[32];
-  u32 n = to->npelt > 32 ? 32 : to->npelt;
+  CprimeType* elts[64];
+  u32 n = to->npelt > 64 ? 64 : to->npelt;
   for (u32 i = 0; i < n; i++) elts[i] = cprime_ty_ref(c, to->pelts[i], rvalue);
   return cprime_ty_pack(c, 0, elts, n);
 }
@@ -523,8 +538,8 @@ static CprimeType* cprime_ty_pack_ptr(CprimeComp* c, CprimeType* to) {
     if (!to->base) return to;
     return cprime_ty_pack(c, cprime_ty_ptr(c, to->base), 0, 0);
   }
-  CprimeType* elts[32];
-  u32 n = to->npelt > 32 ? 32 : to->npelt;
+  CprimeType* elts[64];
+  u32 n = to->npelt > 64 ? 64 : to->npelt;
   for (u32 i = 0; i < n; i++) elts[i] = cprime_ty_ptr(c, to->pelts[i]);
   return cprime_ty_pack(c, 0, elts, n);
 }
@@ -537,8 +552,8 @@ static CprimeType* cprime_ty_pack_qual(CprimeComp* c, CprimeType* to, int cst, i
     if (!to->base) return to;
     return cprime_ty_pack(c, cprime_ty_qual(c, to->base, cst, vol), 0, 0);
   }
-  CprimeType* elts[32];
-  u32 n = to->npelt > 32 ? 32 : to->npelt;
+  CprimeType* elts[64];
+  u32 n = to->npelt > 64 ? 64 : to->npelt;
   for (u32 i = 0; i < n; i++) elts[i] = cprime_ty_qual(c, to->pelts[i], cst, vol);
   return cprime_ty_pack(c, 0, elts, n);
 }

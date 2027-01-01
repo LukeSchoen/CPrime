@@ -416,9 +416,9 @@ static int pp_has_attribute_query(PpTok* arg) {
       && !pp_query_name_eq(first, "clang", 1))
     return 0;
   static const cstr supported[] = {
-    "aligned", "always_inline", "deprecated", "format", "malloc",
-    "noinline", "noreturn", "nothrow", "packed", "unused", "used",
-    "warn_unused_result"
+    "aligned", "alloc_size", "always_inline", "deprecated", "format",
+    "malloc", "musttail", "noinline", "noreturn", "nothrow", "packed",
+    "unused", "used", "warn_unused_result"
   };
   for (u32 i = 0; i < sizeof(supported) / sizeof(supported[0]); i++)
     if (pp_query_name_eq(last, supported[i], 1)) return 1;
@@ -559,8 +559,18 @@ static CprimeTok pp_stringize(Pp* pp, PpTok* arg) {
     if (prev && pp_need_space(&prev->t, &p->t) && n + 1 < cap) s[n++] = ' ';
     for (u32 i = 0; i < p->t.len; i++) {
       char c = p->t.text[i];
-      if (c == '"' || c == '\\') { if (n + 2 < cap) s[n++] = '\\'; }
+      u64 part_ucn = (p->t.kind == CPRIME_TK_IDENT
+                      || p->t.kind == CPRIME_TK_NUMBER)
+                     ? cprime_lex_ucn_len(p->t.text, p->t.len, i) : 0;
+      if (c == '"' || (c == '\\' && !part_ucn)) {
+        if (n + 2 < cap) s[n++] = '\\';
+      }
       if (n + 1 < cap) s[n++] = c;
+      if (part_ucn > 1) {
+        for (u64 k = 1; k < part_ucn && n + 1 < cap; k++)
+          s[n++] = p->t.text[i + (u32)k];
+        i += (u32)part_ucn - 1;
+      }
     }
     prev = p;
   }
@@ -2342,6 +2352,8 @@ static void pp_init(Pp* pp, CprimeArena* arena) {
   pp_define_builtin(pp, "__TIME__", CPRIME_PP_BI_TIME);
   pp_define_builtin(pp, "__INCLUDE_LEVEL__", CPRIME_PP_BI_INCLUDE_LEVEL);
   pp_define_builtin_func(pp, "__has_attribute", CPRIME_PP_BI_HAS_ATTRIBUTE);
+  pp_define_builtin_func(pp, "__has_cpp_attribute", CPRIME_PP_BI_HAS_ATTRIBUTE);
+  pp_define_builtin_func(pp, "__has_c_attribute", CPRIME_PP_BI_HAS_ATTRIBUTE);
   pp_define_builtin_func(pp, "__has_builtin", CPRIME_PP_BI_HAS_BUILTIN);
   pp_define_builtin_func(pp, "__has_feature", CPRIME_PP_BI_HAS_FEATURE);
   pp_define_builtin_func(pp, "__has_extension", CPRIME_PP_BI_HAS_EXTENSION);

@@ -42,6 +42,16 @@ class future_error : public exception {
 
 namespace __cprime_future {
 
+template <class T> struct callable_decay {
+  using type = typename remove_cv<typename remove_reference<T>::type>::type;
+};
+template <class R, class... Args>
+struct callable_decay<R (&)(Args...)> { typedef R (*type)(Args...); };
+template <class R, class... Args>
+struct callable_decay<R (&&)(Args...)> { typedef R (*type)(Args...); };
+template <class R, class... Args>
+struct callable_decay<R(Args...)> { typedef R (*type)(Args...); };
+
 template <class F> struct result_of { typedef void type; };
 template <class R> struct result_of<R (*)()> { typedef R type; };
 template <class R, class A1>
@@ -1259,7 +1269,7 @@ class packaged_task<R(Args...)> {
   template <class F>
   explicit packaged_task(F&& callable)
       : fn_(0), promise_(), valid_(true) {
-    typedef typename decay<F>::type Callable;
+    typedef typename __cprime_future::callable_decay<F>::type Callable;
     fn_ = create_task(static_cast<Callable>(callable),
                       (TaskBase<R, Args...>*)0);
   }
@@ -1325,7 +1335,7 @@ class packaged_task<void(Args...)> {
   template <class F>
   explicit packaged_task(F&& callable)
       : fn_(0), promise_(), valid_(true) {
-    typedef typename decay<F>::type Callable;
+    typedef typename __cprime_future::callable_decay<F>::type Callable;
     fn_ = create_task(static_cast<Callable>(callable),
                       (TaskBase<void, Args...>*)0);
   }
@@ -1391,7 +1401,7 @@ class packaged_task<R&(Args...)> {
   template <class F>
   explicit packaged_task(F&& callable)
       : fn_(0), promise_(), valid_(true) {
-    typedef typename decay<F>::type Callable;
+    typedef typename __cprime_future::callable_decay<F>::type Callable;
     fn_ = create_task(static_cast<Callable>(callable),
                       (TaskBase<R&, Args...>*)0);
   }

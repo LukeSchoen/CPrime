@@ -137,10 +137,10 @@ The current recorded reports show:
 - 65 rows are withheld from the link count: 18 compile-only, four
   platform-compile-only, 22 C++20 coroutine, and 21 provider translation units
   identified by `EXPECT_SOURCES`.
-- The raw columns are 1634 compiles and 1558 counted links.
-- On a C++17 basis, 1633 of 2161 rows compile and 528 remain.
-- The current link set is 2118 rows: 1558 link and 560 remain. Of those 560,
-  516 are compile failures and 44 compile but fail to link.
+- The raw columns are 2051 compiles and 1959 counted links.
+- On a C++17 basis, 2050 of 2161 rows compile and 111 remain.
+- The current link set is 2118 rows: 1959 link and 159 remain. Of those 159,
+  109 are compile failures and 50 compile but fail to link.
 
 The corpus is in this repository with provenance recorded in
 `tests/compat/README.md`. Full `-Gate explore` runs against it, and focused

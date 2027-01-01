@@ -254,6 +254,25 @@ static char cprime_lex_peek_next(CprimeLexer* L) {
   return c;
 }
 
+static int cprime_lex_hex_digit(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+         || (c >= 'A' && c <= 'F');
+}
+
+// Length of a universal-character-name at `i`, or 0.  Identifier and
+// preprocessing-number scanning both consume these in phase 3; treating the
+// backslash as an ordinary punctuator split `\u03B1` from its surrounding
+// spelling and made a numeric pp-number expose `.R"` as a raw string prefix.
+static u64 cprime_lex_ucn_len(const char* s, u64 n, u64 i) {
+  if (i + 6 > n || s[i] != '\\' || s[i + 1] != 'u') {
+    if (i + 10 > n || s[i] != '\\' || s[i + 1] != 'U') return 0;
+    for (u64 k = 2; k < 10; k++) if (!cprime_lex_hex_digit(s[i + k])) return 0;
+    return 10;
+  }
+  for (u64 k = 2; k < 6; k++) if (!cprime_lex_hex_digit(s[i + k])) return 0;
+  return 6;
+}
+
 // The character predicates are asked once per byte of every identifier and
 // number, so they are expressions, not calls.  Every call site passes a char
 // expression with no side effect (a local, or a byte of the input), so
@@ -285,8 +304,15 @@ static void cprime_lex_emit_slow(CprimeLexer* L, u32 kind, u32 id, u64 start, u6
     char* copy = (char*)cprime_alloc(L->arena, len + 1, 1);
     if (copy) {
       u64 k = 0;
+      u64 prefix_end = 0;
+      if (kind == CPRIME_TK_STRING && (flags & CPRIME_TOK_RAW)) {
+        // Splices in an encoding/raw prefix are removed, but a raw string's
+        // contents preserve every byte.  The first quote ends the prefix.
+        while (prefix_end < len && text[prefix_end] != '"') prefix_end++;
+        if (prefix_end < len) prefix_end++;
+      }
       for (u64 j = 0; j < len; j++) {
-        if (text[j] == '\\' && j + 1 < len
+        if ((!prefix_end || j < prefix_end) && text[j] == '\\' && j + 1 < len
             && (text[j + 1] == '\n' || text[j + 1] == '\r')) {
           j++;
           if (text[j] == '\r' && j + 1 < len && text[j + 1] == '\n') j++;
@@ -355,15 +381,32 @@ static void cprime_lex_emit_slow(CprimeLexer* L, u32 kind, u32 id, u64 start, u6
 
 // A literal may carry an encoding prefix (L, u, U, u8), a raw marker (R), or
 // both.  *pre is the prefix length; *raw says how the closing quote is found.
+static void cprime_lex_prefix_splice(const char* s, u64* at, u64 n) {
+  while (*at + 1 < n && s[*at] == '\\'
+         && (s[*at + 1] == '\n' || s[*at + 1] == '\r')) {
+    if (s[*at + 1] == '\r' && *at + 2 < n && s[*at + 2] == '\n') *at += 3;
+    else *at += 2;
+  }
+}
+
 static int cprime_lex_literal_at(const char* s, u64 i, u64 n, u64* pre, int* raw) {
   u64 j = i;
   *raw = 0;
+  cprime_lex_prefix_splice(s, &j, n);
   if (j < n && (s[j] == 'L' || s[j] == 'u' || s[j] == 'U')) {
     int is_u = s[j] == 'u';
     j++;
-    if (is_u && j < n && s[j] == '8') j++;
+    cprime_lex_prefix_splice(s, &j, n);
+    if (is_u && j < n && s[j] == '8') {
+      j++;
+      cprime_lex_prefix_splice(s, &j, n);
+    }
   }
-  if (j < n && s[j] == 'R') { j++; *raw = 1; }
+  if (j < n && s[j] == 'R') {
+    j++;
+    *raw = 1;
+    cprime_lex_prefix_splice(s, &j, n);
+  }
   if (j < n && s[j] == '"') { *pre = j - i; return 1; }
   if (j < n && s[j] == '\'' && !*raw) { *pre = j - i; return 1; }
   return 0;
@@ -406,12 +449,14 @@ static void cprime_lex_literal(CprimeLexer* L, u64 start, u32 line, u32 col,
   u64 pre = 0;
   int raw = 0;
   cprime_lex_literal_at(L->s, L->i, L->n, &pre, &raw);
+  if (pre && cprime_slice_has_splice(L->s + L->i, pre + 1)) L->spliced = 1;
   u32 flags = in_flags | (pre ? CPRIME_TOK_PREFIX : 0);
   char quote = L->s[L->i + pre];
 
   if (raw) {
     flags |= CPRIME_TOK_RAW;
-    for (u64 k = 0; k < pre + 1; k++) cprime_lex_adv(L);   // prefix and opening quote
+    u64 after_prefix_quote = start + pre + 1;
+    while (L->i < after_prefix_quote) cprime_lex_adv(L);
     u64 end = cprime_lex_raw_end(L, L->i);
     if (!end) {
       cprime_lex_fail(L, "CPRIME0005", "unterminated raw string literal", line, col);
@@ -423,7 +468,8 @@ static void cprime_lex_literal(CprimeLexer* L, u64 start, u32 line, u32 col,
     return;
   }
 
-  for (u64 k = 0; k < pre; k++) cprime_lex_adv(L);
+  u64 quote_at = start + pre;
+  while (L->i < quote_at) cprime_lex_adv(L);
   cprime_lex_adv(L);   // the opening quote
   int closed = 0;
   for (;;) {
@@ -663,7 +709,8 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
       continue;
     }
 
-    if (cprime_lex_ident_start(c)) {
+    if (cprime_lex_ident_start(c)
+        || (c == '\\' && cprime_lex_ucn_len(L.s, L.n, L.i))) {
       // The identifier's body, scanned in place: the predicate is spelled out
       // and the cursor moves directly, so the common token costs one pass and
       // no calls.  A backslash is the only case that needs one, because a
@@ -673,7 +720,12 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
         while (i < L.n) {
           char d = L.s[i];
           if (!((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z')
-                || (d >= '0' && d <= '9') || d == '_' || d == '$')) break;
+                || (d >= '0' && d <= '9') || d == '_' || d == '$')) {
+            u64 ul = d == '\\' ? cprime_lex_ucn_len(L.s, L.n, i) : 0;
+            if (!ul) break;
+            i += ul;
+            continue;
+          }
           i++;
         }
         L.i = i;
@@ -722,6 +774,10 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
         u64 i = L.i;
         while (i < L.n) {
           char d = L.s[i];
+          if (d == '\\') {
+            u64 ul = cprime_lex_ucn_len(L.s, L.n, i);
+            if (ul) { i += ul; continue; }
+          }
           // A user-defined literal's suffix ends before member access:
           // `5s.count()` is the literal `5s` followed by `.count`, not one
           // pp-number spanning the member name.
@@ -754,7 +810,9 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
           }
         } else if (d == 39) {   // the digit separator, spelled by value
           char next = cprime_lex_peek_next(&L);
-          if (cprime_lex_digit(next) || cprime_lex_ident_body(next)) {
+          int ucn_next = L.i + 1 < L.n
+                         && cprime_lex_ucn_len(L.s, L.n, L.i + 1) != 0;
+          if (cprime_lex_digit(next) || cprime_lex_ident_body(next) || ucn_next) {
             cprime_lex_take(&L);
             continue;
           }
