@@ -100,5 +100,15 @@ typedef unsigned long long uint_fast64_t;
 #define UINT16_MAX  65535U
 #define UINT32_MAX  4294967295U
 #define UINT64_MAX  18446744073709551615ULL
+#define INT8_C(value)    value
+#define INT16_C(value)   value
+#define INT32_C(value)   value
+#define INT64_C(value)   value##LL
+#define UINT8_C(value)   value
+#define UINT16_C(value)  value
+#define UINT32_C(value)  value##U
+#define UINT64_C(value)  value##ULL
+#define INTMAX_C(value)  value##LL
+#define UINTMAX_C(value) value##ULL
 
 #endif

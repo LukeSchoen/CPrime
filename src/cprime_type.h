@@ -261,6 +261,7 @@ struct CprimeType {
 // else is built from.  One of these is created per run.
 struct CprimeComp {
   CprimeArena* arena;
+  int          unsigned_char;
   CprimeType   t_void;
   CprimeType   t_bool;
   CprimeType   t_char;
@@ -310,6 +311,7 @@ static void cprime_type_init(CprimeComp* c) {
   t = &c->t_void;   t->kind = CPRIME_TY_VOID;   t->size = 0; t->align = 1;
   t = &c->t_bool;   t->kind = CPRIME_TY_BOOL;   t->size = 1; t->align = 1; t->flags = CPRIME_TF_UNSIGNED;
   t = &c->t_char;   t->kind = CPRIME_TY_CHAR;   t->size = 1; t->align = 1;
+  t->flags = c->unsigned_char ? CPRIME_TF_UNSIGNED : 0;
   t = &c->t_schar;  t->kind = CPRIME_TY_SCHAR;  t->size = 1; t->align = 1;
   t = &c->t_uchar;  t->kind = CPRIME_TY_UCHAR;  t->size = 1; t->align = 1; t->flags = CPRIME_TF_UNSIGNED;
   t = &c->t_short;  t->kind = CPRIME_TY_SHORT;  t->size = 2; t->align = 2;

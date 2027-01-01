@@ -73,6 +73,7 @@ struct CprimeArgs {
   int  subsystem;      // 2 console, 3 windows; 0 means the default
   cstr entry_name;     // -Wl,-e=<name>
   u32  opt_level;      // accepted build-project optimization switch
+  int  unsigned_char;  // -funsigned-char: plain char has unsigned range
   int  warnings_as_error;
   CprimeBytes stdin_bytes;
   int  stdin_loaded;
@@ -101,6 +102,8 @@ static void cprime_usage(handle h) {
   cprime_ws(h, "  -U<name>   undefine a macro\r\n");
   cprime_ws(h, "  -o <file>  write the output to <file>\r\n");
   cprime_ws(h, "  -O0|-O1|-O2|-Os  select the optimization setting\r\n");
+  cprime_ws(h, "  -std=c++17  select the supported C++17 language standard\r\n");
+  cprime_ws(h, "  -funsigned-char  make plain char unsigned\r\n");
   cprime_ws(h, "  -MD [-MF file]   emit a dependency file\r\n");
   cprime_ws(h, "  -Werror   accept warnings-as-errors mode\r\n");
   cprime_ws(h, "  -L <dir>  add a library search directory\r\n");
@@ -308,6 +311,16 @@ static void cprime_parse_args_text(CprimeArgs* a, cstr text, u32 depth) {
                cprime_eq(o, "-O2") || cprime_eq(o, "-Os"))
         a->opt_level = (u32)(o[2] == '0' ? 0 : o[2] == '1' ? 1 : o[2] == '2' ? 2 : 3);
       else if (cprime_eq(o, "-Werror"))                   a->warnings_as_error = 1;
+      else if (cprime_eq(o, "-funsigned-char"))           a->unsigned_char = 1;
+      else if (cprime_eq(o, "-fsigned-char"))             a->unsigned_char = 0;
+      else if (cprime_starts(o, "-std=")) {
+        cstr standard = o + 5;
+        if (!cprime_eq(standard, "c++17") && !cprime_eq(standard, "gnu++17")
+            && !cprime_eq(standard, "c++1z") && !cprime_eq(standard, "gnu++1z")) {
+          a->bad = 1;
+          a->bad_opt = cprime_arg_str(a, o);
+        }
+      }
       else if (cprime_eq(o, "-MD"))                       a->dependency = 1;
       else if (cprime_eq(o, "-target"))                   pending = CPRIME_PEND_TARGET;
       else if (cprime_starts(o, "-target=")) {
@@ -1139,6 +1152,7 @@ static u32 cprime_compile_source_module(CprimeArgs* a, cstr input, u8 kind,
     cprime_diag(err, "CPRIME0004", input, 0, 0, "the compiler could not start");
     return CPRIME_E_INTERNAL;
   }
+  comp->unsigned_char = a->unsigned_char;
   cprime_type_init(comp);
   comp->arena = parse_arena;
   cprime_obj_init(obj, obj_arena);
@@ -1702,6 +1716,7 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
       cprime_diag(err, "CPRIME0004", a->input, 0, 0, "the compiler could not start");
       return CPRIME_E_INTERNAL;
     }
+    comp->unsigned_char = a->unsigned_char;
     cprime_type_init(comp);
     comp->arena = arena;
     cprime_obj_init(obj, arena);
@@ -1959,6 +1974,7 @@ static u32 cprime_run_batch(cstr path, int keep_going, int markers) {
     job.pack_dir = 0; job.search_dirs = 0;
     job.resource_only = job.archive = job.target_linux = job.dependency = job.warnings_as_error = 0;
     job.dep_file = 0; job.subsystem = 0; job.entry_name = 0; job.opt_level = 0;
+    job.unsigned_char = 0;
     job.stdin_bytes.data = 0;
     job.stdin_bytes.len = job.stdin_bytes.cap = 0;
     job.stdin_loaded = job.stdin_failed = 0;
@@ -2042,6 +2058,7 @@ void _start(void) {
   a.subsystem = 0;
   a.entry_name = 0;
   a.opt_level = 0;
+  a.unsigned_char = 0;
   a.stdin_bytes.data = 0;
   a.stdin_bytes.len = a.stdin_bytes.cap = 0;
   a.stdin_loaded = a.stdin_failed = 0;

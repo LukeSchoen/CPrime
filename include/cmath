@@ -3,6 +3,16 @@
 #ifndef CPRIME_CMATH
 #define CPRIME_CMATH
 
+#ifndef HUGE_VAL
+#define HUGE_VAL  1e500
+#endif
+#ifndef HUGE_VALF
+#define HUGE_VALF 1e50F
+#endif
+#ifndef HUGE_VALL
+#define HUGE_VALL 1e5000L
+#endif
+
 extern "C++" {
 
 // A clCPC math stand-in may have been included first and left the C
@@ -13,6 +23,13 @@ extern "C++" {
 #undef isnormal
 #undef signbit
 #undef isfinite
+
+extern "C" inline double fabs(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
 
 extern "C" double asin(double);
 extern "C" double acos(double);
@@ -45,7 +62,7 @@ extern "C" float roundf(float);
 
 namespace std {
 extern "C" double sqrt(double);
-extern "C" double fabs(double);
+using ::fabs;
 extern "C" double floor(double);
 extern "C" double ceil(double);
 extern "C" double round(double);
@@ -94,6 +111,106 @@ extern "C" long double sqrtl(long double);
 extern "C" int    abs(int);
 }
 
+#ifndef CPRIME_ABS_OVERLOADS
+#define CPRIME_ABS_OVERLOADS
+extern "C" int abs(int);
+inline long abs(long value) { return value < 0 ? -value : value; }
+inline long long abs(long long value) { return value < 0 ? -value : value; }
+inline float abs(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+inline double abs(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+inline long double abs(long double value) {
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+namespace std {
+inline long abs(long value) { return value < 0 ? -value : value; }
+inline long long abs(long long value) { return value < 0 ? -value : value; }
+inline float abs(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+inline double abs(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+inline long double abs(long double value) {
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+}
+#endif
+
+inline float fabs(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+
+inline long double fabs(long double value) {
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+
+namespace std {
+inline float fabs(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+inline long double fabs(long double value) {
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+template <class T> struct __cprime_math_is_integral { static constexpr bool value = false; };
+template <> struct __cprime_math_is_integral<bool> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<char> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<signed char> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<unsigned char> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<short> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<unsigned short> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<int> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<unsigned int> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<long> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<unsigned long> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<long long> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<unsigned long long> { static constexpr bool value = true; };
+template <> struct __cprime_math_is_integral<wchar_t> { static constexpr bool value = true; };
+template <bool B> struct __cprime_math_integral_result {};
+template <> struct __cprime_math_integral_result<true> { typedef double type; };
+template <class T>
+inline typename __cprime_math_integral_result<__cprime_math_is_integral<T>::value>::type
+fabs(T value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = (double)value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+}
+
 #ifndef _MATH_H_
 inline float fabsf(float value) {
   union { float f; unsigned int u; } bits;
@@ -104,7 +221,10 @@ inline float fabsf(float value) {
 #endif
 
 inline long double fabsl(long double value) {
-  return value < 0 ? -value : value;
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
 }
 
 inline bool isnan(double value) {
@@ -147,11 +267,15 @@ inline bool isinf(double value) { return ::isinf(value); }
 inline bool isfinite(double value) { return ::isfinite(value); }
 inline bool isnormal(double value) { return ::isnormal(value); }
 inline bool signbit(double value) { return ::signbit(value); }
+template <class T> inline bool isnan(T value) { return ::isnan((double)value); }
+template <class T> inline bool isinf(T value) { return ::isinf((double)value); }
+template <class T> inline bool isfinite(T value) { return ::isfinite((double)value); }
+template <class T> inline bool isnormal(T value) { return ::isnormal((double)value); }
+template <class T> inline bool signbit(T value) { return ::signbit((double)value); }
 inline float round(float value) { return ::roundf(value); }
 }
 
 extern "C" double sqrt(double);
-extern "C" double fabs(double);
 extern "C" double floor(double);
 extern "C" double ceil(double);
 extern "C" double round(double);

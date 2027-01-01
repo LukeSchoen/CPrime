@@ -51,6 +51,51 @@ CPRIME_C_EXTERN int   system(const char*);
 CPRIME_C_EXTERN char* getenv(const char*);
 
 #ifdef __cplusplus
+#ifndef CPRIME_ABS_OVERLOADS
+#define CPRIME_ABS_OVERLOADS
+inline long abs(long value) { return value < 0 ? -value : value; }
+inline long long abs(long long value) { return value < 0 ? -value : value; }
+inline float abs(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+inline double abs(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+inline long double abs(long double value) {
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+namespace std {
+inline long abs(long value) { return value < 0 ? -value : value; }
+inline long long abs(long long value) { return value < 0 ? -value : value; }
+inline float abs(float value) {
+  union { float f; unsigned int u; } bits;
+  bits.f = value;
+  bits.u &= 0x7fffffffU;
+  return bits.f;
+}
+inline double abs(double value) {
+  union { double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+inline long double abs(long double value) {
+  union { long double d; unsigned long long u; } bits;
+  bits.d = value;
+  bits.u &= 0x7fffffffffffffffULL;
+  return bits.d;
+}
+}
+#endif
 namespace std {
 extern "C" void* malloc(unsigned long long);
 extern "C" void* calloc(unsigned long long, unsigned long long);

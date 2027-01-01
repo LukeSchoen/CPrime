@@ -24,6 +24,9 @@ truth rather than these historical figures.
 
 ## Constraints
 
+- **Never invoke Clang, lld, a host-compiler build script, or any other
+  non-CPrime toolchain unless the user explicitly requests it in the current
+  turn. Do not spend compatibility turns on toolchain or speed detours.**
 - Fix general compiler language, library, ABI, object, and linker mechanisms.
   Never edit, exclude, weaken, or special-case a corpus test to make it pass.
 - Preserve exact diagnostics, object determinism, behavior goldens, the

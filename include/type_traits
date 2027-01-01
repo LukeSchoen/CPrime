@@ -96,6 +96,9 @@ template <> struct is_integral<unsigned long> : true_type {};
 template <> struct is_integral<long long> : true_type {};
 template <> struct is_integral<unsigned long long> : true_type {};
 template <> struct is_integral<wchar_t> : true_type {};
+template <class T> struct is_integral<const T> : is_integral<T> {};
+template <class T> struct is_integral<volatile T> : is_integral<T> {};
+template <class T> struct is_integral<const volatile T> : is_integral<T> {};
 // `char16_t` and `char32_t` are the same types as `unsigned short` and
 // `unsigned int` in this compiler's type table, so they need no row of their own:
 // those rows already answer cpc's `int=1 sig=0 uns=1` for them, and a second row
@@ -105,6 +108,9 @@ template <class T> struct is_floating_point : false_type {};
 template <> struct is_floating_point<float> : true_type {};
 template <> struct is_floating_point<double> : true_type {};
 template <> struct is_floating_point<long double> : true_type {};
+template <class T> struct is_floating_point<const T> : is_floating_point<T> {};
+template <class T> struct is_floating_point<volatile T> : is_floating_point<T> {};
+template <class T> struct is_floating_point<const volatile T> : is_floating_point<T> {};
 template <class T> struct is_arithmetic
   : integral_constant<bool, is_integral<T>::value || is_floating_point<T>::value> {};
 
@@ -137,6 +143,9 @@ template <> struct is_signed<long long> : true_type {};
 template <> struct is_signed<float> : true_type {};
 template <> struct is_signed<double> : true_type {};
 template <> struct is_signed<long double> : true_type {};
+template <class T> struct is_signed<const T> : is_signed<T> {};
+template <class T> struct is_signed<volatile T> : is_signed<T> {};
+template <class T> struct is_signed<const volatile T> : is_signed<T> {};
 
 template <class T> struct is_unsigned : false_type {};
 template <> struct is_unsigned<bool> : true_type {};
@@ -146,6 +155,9 @@ template <> struct is_unsigned<unsigned int> : true_type {};
 template <> struct is_unsigned<unsigned long> : true_type {};
 template <> struct is_unsigned<unsigned long long> : true_type {};
 template <> struct is_unsigned<wchar_t> : true_type {};
+template <class T> struct is_unsigned<const T> : is_unsigned<T> {};
+template <class T> struct is_unsigned<volatile T> : is_unsigned<T> {};
+template <class T> struct is_unsigned<const volatile T> : is_unsigned<T> {};
 // char16_t and char32_t are the same types as unsigned short and
 // unsigned int in this compiler's type table, so they need no row of their
 // own here - the rows above already answer cpc's sig=0 uns=1 for them.

@@ -712,6 +712,9 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
       // a digit separator.  The separator only joins the number when a digit or
       // a nondigit follows it, which is what keeps `1'000` one token and leaves
       // `a'x'` as an identifier and a character literal.
+      int hex_number = start + 1 < L.n && L.s[start] == '0'
+                       && (L.s[start + 1] == 'x' || L.s[start + 1] == 'X');
+      int hex_exponent = 0;
       for (;;) {
         // The body is scanned in place, like the identifier's: a run of
         // pp-number characters is taken whole, and only a splice, an exponent
@@ -722,13 +725,14 @@ static u64 cprime_lex(const char* s, u64 n, CprimeLexSink* sink, CprimeArena* ar
           // A user-defined literal's suffix ends before member access:
           // `5s.count()` is the literal `5s` followed by `.count`, not one
           // pp-number spanning the member name.
-          if (d == '.' && i > start) {
+          if (d == '.' && i > start && !(hex_number && !hex_exponent)) {
             char prev = L.s[i - 1];
             if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z')
                 || prev == '_') break;
           }
           if (!((d >= '0' && d <= '9') || (d >= 'a' && d <= 'z')
                 || (d >= 'A' && d <= 'Z') || d == '_' || d == '$' || d == '.')) break;
+          if (hex_number && (d == 'p' || d == 'P')) hex_exponent = 1;
           i++;
         }
         L.i = i;
