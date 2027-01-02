@@ -1,33 +1,55 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="484" viewBox="0 0 1000 484" role="img" aria-label="cprime goal progress">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="646" viewBox="0 0 1000 646" role="img" aria-label="cprime compiler status">
 <style>text{font-family:'Segoe UI',Arial,sans-serif}</style>
-<rect x="0" y="0" width="1000" height="484" rx="0" fill="#0b1220"/>
+<rect x="0" y="0" width="1000" height="646" rx="0" fill="#0b1220"/>
 <text x="30" y="58" font-size="44" fill="#f8fafc" font-weight="700" text-anchor="start">cprime</text>
-<text x="970" y="54" font-size="17" fill="#94a3b8" font-weight="700" text-anchor="end">GOAL STATUS</text>
-<rect x="30" y="80" width="940" height="150" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
+<text x="970" y="54" font-size="17" fill="#94a3b8" font-weight="700" text-anchor="end">BUILD STATUS</text>
+<rect x="30" y="80" width="940" height="186" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
 <text x="52" y="112" font-size="22" fill="#f8fafc" font-weight="700" text-anchor="start">C++17 compatibility</text>
 <text x="948" y="112" font-size="16" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
-<text x="52" y="145" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">compile</text>
-<text x="800" y="145" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">98.9%</text>
-<text x="948" y="145" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2160 / 2183</text>
-<rect x="52" y="157" width="896" height="10" rx="5" fill="#293548"/>
-<rect x="52" y="157" width="886" height="10" rx="5" fill="#38bdf8"/>
-<text x="52" y="190" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">link</text>
-<text x="800" y="190" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">96.2%</text>
-<text x="948" y="190" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2100 / 2183</text>
-<rect x="52" y="202" width="896" height="10" rx="5" fill="#293548"/>
-<rect x="52" y="202" width="861" height="10" rx="5" fill="#38bdf8"/>
-<rect x="30" y="250" width="940" height="204" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
-<text x="52" y="288" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">CL replacement</text>
-<text x="350" y="288" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">171 / 171 files compile; runtime acceptance open</text>
-<text x="948" y="288" font-size="15" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
-<text x="52" y="332" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Fused compiler path</text>
-<text x="350" y="332" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">G7.1: compile path not unified</text>
-<text x="948" y="332" font-size="15" fill="#f87171" font-weight="700" text-anchor="end">OPEN</text>
-<text x="52" y="376" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Pedantic lane</text>
-<text x="350" y="376" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">slow/optional verification quarantined and disabled</text>
-<text x="948" y="376" font-size="15" fill="#94a3b8" font-weight="700" text-anchor="end">DISABLED</text>
-<text x="52" y="420" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Self-host fixpoint</text>
-<text x="350" y="420" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">cprime2/cprime3 identical; focused behavior green</text>
-<text x="948" y="420" font-size="15" fill="#4ade80" font-weight="700" text-anchor="end">PASS</text>
+<text x="52" y="143" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">compile</text>
+<text x="800" y="143" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">99.9%</text>
+<text x="948" y="143" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2159 / 2161</text>
+<rect x="52" y="155" width="896" height="10" rx="5" fill="#293548"/>
+<rect x="52" y="155" width="895" height="10" rx="5" fill="#38bdf8"/>
+<text x="52" y="181" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">link</text>
+<text x="800" y="181" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">99.9%</text>
+<text x="948" y="181" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2100 / 2102</text>
+<rect x="52" y="193" width="896" height="10" rx="5" fill="#293548"/>
+<rect x="52" y="193" width="895" height="10" rx="5" fill="#38bdf8"/>
+<text x="52" y="219" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">run</text>
+<text x="800" y="219" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">90.5%</text>
+<text x="948" y="219" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">1902 / 2102</text>
+<rect x="52" y="231" width="896" height="10" rx="5" fill="#293548"/>
+<rect x="52" y="231" width="810" height="10" rx="5" fill="#38bdf8"/>
+<text x="52" y="252" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="start">2183 raw pass rows; 22 C++20 coroutine rows classified separately</text>
+<rect x="30" y="286" width="940" height="156" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
+<text x="52" y="318" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="start">Compiler size</text>
+<text x="52" y="368" font-size="34" fill="#f8fafc" font-weight="700" text-anchor="start">1.46 MB</text>
+<text x="52" y="394" font-size="17" fill="#f8fafc" font-weight="600" text-anchor="start">cpc.exe</text>
+<text x="52" y="416" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start">1,459,712 bytes checked in</text>
+<text x="282" y="368" font-size="34" fill="#f8fafc" font-weight="700" text-anchor="start">6.61 MB</text>
+<text x="282" y="394" font-size="17" fill="#f8fafc" font-weight="600" text-anchor="start">cprime.exe</text>
+<text x="282" y="416" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start">6,614,016 bytes self-built</text>
+<text x="512" y="368" font-size="34" fill="#f8fafc" font-weight="700" text-anchor="start">10.07 MB</text>
+<text x="512" y="394" font-size="17" fill="#f8fafc" font-weight="600" text-anchor="start">run.exe</text>
+<text x="512" y="416" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start">10,072,064 bytes gate runner</text>
+<text x="742" y="368" font-size="34" fill="#f8fafc" font-weight="700" text-anchor="start">70,305</text>
+<text x="742" y="394" font-size="17" fill="#f8fafc" font-weight="600" text-anchor="start">source lines</text>
+<text x="742" y="416" font-size="14" fill="#94a3b8" font-weight="400" text-anchor="start">25 source files</text>
+<rect x="30" y="462" width="940" height="150" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
+<text x="52" y="494" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="start">Build time (serial median)</text>
+<text x="52" y="530" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">cpc.exe -> cprime.exe</text>
+<rect x="360" y="517" width="440" height="14" rx="7" fill="#293548"/>
+<rect x="360" y="517" width="111" height="14" rx="7" fill="#38bdf8"/>
+<text x="948" y="530" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="end">1.23 s</text>
+<text x="52" y="562" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">cprime.exe -> cprime2.exe</text>
+<rect x="360" y="549" width="440" height="14" rx="7" fill="#293548"/>
+<rect x="360" y="549" width="440" height="14" rx="7" fill="#38bdf8"/>
+<text x="948" y="562" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="end">4.87 s</text>
+<text x="52" y="594" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">cpc.exe -> run.exe</text>
+<rect x="360" y="581" width="440" height="14" rx="7" fill="#293548"/>
+<rect x="360" y="581" width="9" height="14" rx="7" fill="#38bdf8"/>
+<text x="948" y="594" font-size="18" fill="#f8fafc" font-weight="700" text-anchor="end">0.11 s</text>
+<text x="30" y="634" font-size="11" fill="#64748b" font-weight="400" text-anchor="start">Regenerate: build\cprime.exe -o build\status.exe tools\status.c; build\status.exe</text>
 </svg>

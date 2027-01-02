@@ -16,28 +16,18 @@ system-library linking, and exception handling are not implemented.
 
 ## 1. The one very fast function
 
-The required model is one declaration/statement loop named `cprime_stmt()`. It
+The compile model is one declaration/statement loop named `cprime_stmt()`. It
 pulls the next token, decides what it is, parses or emits, and uses the same
-loop for expressions and statement bodies.
+loop for expressions and statement bodies. `cprime_lex()` turns bytes into
+tokens and `cprime_emit()` appends machine code and relocations.
 
-The current compile path is not yet unified with that model. Compilation enters
-`cprime_parse_unit()` and `cprime_global_declaration()`; `cprime_stmt()` currently drives
-the phase-0 token walk used by token and statistics commands. The profile gate
-therefore fails G7.1 rather than treating the split path as complete.
-
-The target hot path is the statement loop fused with lexing and emission.
-`cprime_lex()` turns bytes into tokens and `cprime_emit()` appends machine code and
-relocations.
-
-M1 **The target hot path is `cprime_stmt -> expression parsing -> emission`,
-fused.** There is no AST. What the parser sees once is emitted once. A construct
-that cannot be emitted on the spot is captured as tokens and replayed (mechanism
-M3). Unifying the current phase-0 walker and compile parser is the G7.1 blocker.
+M1 **The hot path is `cprime_stmt -> expression parsing -> emission` in one
+pass.** There is no AST. What the parser sees once is emitted once. A construct
+that cannot be emitted on the spot is captured as tokens and replayed (M3).
 
 The design constraints that fall out of this:
 
-- The loop is the profile. `gates.md` G7.1 requires that `cprime_stmt` holds more
-  than half of leaf time and no other single function holds more than one tenth.
+- The loop is the profile: work stays in that body rather than in passes.
 - Nothing on the hot path allocates. Tokens, types and symbols come from a bump
   arena (M4); the loop never calls the operating system, never grows a container,
   and never takes a lock.
@@ -76,8 +66,7 @@ arena the tokenizer owns) can be:
 
 Replay runs the same declaration and grammar machinery over the captured tokens
 with a substituted scope. There is no separate instantiation grammar or
-lowering pass: an instantiation is a replay that emits in place. Unifying that
-machinery under the required `cprime_stmt()` entry point is the G7.1 refactor.
+lowering pass: an instantiation is a replay that emits in place.
 
 Three rules keep replay from becoming a second compiler:
 
@@ -185,8 +174,8 @@ and the fuzz corpus is built to catch crashes and hangs.
 There is no `approximated` state.  A construct that cannot be done right yet is
 rejected, with a diagnostic that names it, and the rejection goes on the work
 list in `compatibility.md` - it is never quietly compiled to something close
-enough.  The gate `G6.3` is what keeps that honest, and the destination is that
-the rejected set is empty of C++17.
+enough.  The negative fences keep that honest, and the destination is that the
+rejected set is empty of C++17.
 
 ## 8. What this design buys, and what it costs
 

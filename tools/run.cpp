@@ -1521,7 +1521,7 @@ static int gate_2phase(int record) {
 
 // --- G3.2: the decision rows are the evidence ------------------------------
 
-// --- G8.1: the self-host fixpoint ------------------------------------------
+// --- G8.1: the compiler the self-host build produces -----------------------
 static void cprime_walk_inputs(cstr dir, CCase* out, u32* n, u32 cap);
 
 // --- G1.3: preprocess speed and allocation ---------------------------------
@@ -2273,7 +2273,7 @@ static int gate_selfhost(void) {
                               CPRIME_PAGE_READWRITE);
   Text t;
   text_init(&t, mem, 1 << 18);
-  text_line(&t, "gate: G8.1 the self-host fixpoint, and the compiler it produces");
+  text_line(&t, "gate: G8.1 the compiler the self-host build produces");
   cprime_mkdir("build");
 
   u32 e0 = 0, e1 = 0, e2 = 0;
@@ -3573,7 +3573,7 @@ static int gate_ledger() {
   }
   text_str(&t, "accepted areas in compatibility.md: "); text_u64(&t, narea); text_line(&t, "");
 
-  static char seen[512][64];
+  static char seen[1024][64];
   u32 nseen = 0;
   static char lareas[64][64];
   u32 nlareas = 0;
@@ -3625,7 +3625,7 @@ static int gate_ledger() {
       }
       int dup = 0;
       for (u32 q = 0; q < nseen; q++) if (cprime_eq(seen[q], nm)) dup = 1;
-      if (!dup && nseen < 512) { cprime_copy(seen[nseen], 64, nm); nseen++; }
+      if (!dup && nseen < 1024) { cprime_copy(seen[nseen], 64, nm); nseen++; }
     }
   }
   VirtualFree(led.data, 0, CPRIME_MEM_RELEASE);
@@ -3640,10 +3640,10 @@ static int gate_ledger() {
       areas_unledgered++;
     }
   }
-  static CCase cases[256];
+  static CCase cases[1024];
   u32 nc = 0;
-  cprime_walk_inputs("tests/cpp", cases, &nc, 256);
-  cprime_walk_inputs("tests/c", cases, &nc, 256);
+  cprime_walk_inputs("tests/cpp", cases, &nc, 1024);
+  cprime_walk_inputs("tests/c", cases, &nc, 1024);
   u32 tests_unledgered = 0;
   for (u32 c2 = 0; c2 < nc; c2++) {
     char base[128];
@@ -4310,28 +4310,17 @@ static int gate_libapi() {
 // Slow or optional verification is not part of the routine loop.  The names
 // remain visible so callers receive an explicit policy error instead of
 // accidentally starting a long run.
-static int gate_pedantic(void) {
-  handle o = GetStdHandle(CPRIME_STD_OUT);
-  cprime_ws(o, "gate: pedantic (quarantined)\r\n");
-  cprime_ws(o, "status: DISABLED by repository speed policy\r\n");
-  cprime_ws(o, "quarantined: clang, explore, libapi, selfhost\r\n");
-  cprime_ws(o, "use: build\\run.exe -Gate cpp <substring>, or cppcensus.ps1 -Filter <pattern>\r\n");
-  cprime_ws(o, "result: DISABLED\r\n");
-  return 0;
-}
-
 static int gate_banned(cstr name) {
   handle e = GetStdHandle(CPRIME_STD_ERR);
   cprime_ws(e, "run: gate '");
   cprime_ws(e, name);
-  cprime_ws(e, "' is quarantined in the pedantic tier and banned from routine execution\r\n");
+  cprime_ws(e, "' is a slow milestone gate and is disabled in this checkout\r\n");
   return 1;
 }
 
 // `-Gate core` runs the fast behaviour guards: the corpus gates, which the
-// census cannot see, plus the cheap identity and size gates.  The self-host
-// replay lives in the quarantined pedantic tier so core never becomes a long
-// sequential run.
+// census cannot see, plus the cheap identity and size gates.  Slow milestone
+// gates are disabled so core never becomes a long sequential run.
 static int gate_core(void) {
   handle o = GetStdHandle(CPRIME_STD_OUT);
   int bad = 0;
@@ -4411,18 +4400,16 @@ static int cprime_tool_main(cstr* argv, u32 argc) {
     if (cprime_eq(name, "explore")) return gate_banned(name);
     if (cprime_eq(name, "pack")) return gate_pack();
     if (cprime_eq(name, "libapi")) return gate_banned(name);
-    if (cprime_eq(name, "pedantic")) return gate_pedantic();
     if (cprime_eq(name, "list")) {
       cprime_ws(o, "built:    build\r\n");
       cprime_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
       cprime_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
       cprime_ws(o, "          goldens (G3.5: every local golden is complete)\r\n");
       cprime_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
-      cprime_ws(o, "          pedantic (disabled: clang, explore, libapi, selfhost)\r\n");
       cprime_ws(o, "          alloc (G1.3)\r\n");
       cprime_ws(o, "          pack (G9.1: the payload)\r\n");
       cprime_ws(o, "also:     -Calibrate, -CountLines\r\n");
-      cprime_ws(o, "quarantined pedantic gates fail immediately and start no work\r\n");
+      cprime_ws(o, "disabled slow milestone gates (clang, explore, libapi, selfhost) start no work\r\n");
       return 0;
     }
     cprime_ws(e, "run: error CPRIME9001: gate '");

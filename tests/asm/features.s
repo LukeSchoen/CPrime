@@ -88,6 +88,15 @@ asm_features:
   cmpq $0, scratch(%rip)
   jne .Lfail7
 
+  # An extended index register needs REX.X (bit 2), not REX.B (bit 1): with the
+  # base in %r10 and the index in %r8, the store must land at scratch[5].
+  leaq scratch(%rip), %r10
+  movq $0, %rax
+  movq $5, %r8
+  movq $42, (%r10,%r8,8)
+  cmpq $42, scratch+40(%rip)
+  jne .Lfail11
+
   xorl %eax, %eax
   jmp .Ldone
 .Lfail1:
@@ -119,6 +128,9 @@ asm_features:
   jmp .Ldone
 .Lfail10:
   movl $10, %eax
+  jmp .Ldone
+.Lfail11:
+  movl $11, %eax
 .Ldone:
   leave
   ret

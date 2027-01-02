@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($Filter -eq '*' -and -not $ExplicitExpectations) {
-  throw "The unfiltered compatibility census is quarantined in the pedantic tier and banned from routine execution. Pass -Filter <pattern>; use -ExplicitExpectations for the bounded EXPECT_EXIT/EXPECT_STDOUT lane."
+  throw "The unfiltered compatibility census is disabled in the routine loop. Pass -Filter <pattern>; use -ExplicitExpectations for the bounded EXPECT_EXIT/EXPECT_STDOUT lane."
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $work = Join-Path $root 'build\cppcensus'

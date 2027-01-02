@@ -1121,6 +1121,19 @@ static void cprime_link_emit_global_wrappers(CprimeObj* o) {
   u64 start = b->n;
   cprime_emit_byte(b, 0x48); cprime_emit_byte(b, 0x83); cprime_emit_byte(b, 0xEC);
   cprime_emit_byte(b, 0x28);                                      // sub rsp, 40
+  // A separately linked program still needs the thread-local exception context
+  // allocated before its global constructors run.  This wrapper is filled
+  // after archives are pulled, so it also sees an EH runtime that arrived in
+  // an archive member.  Without it the first runtime stub (such as
+  // std::current_exception()) dereferences an unallocated TLS bank.
+  {
+    CprimeOutSym* eh_init = cprime_obj_sym_find(o, "_cprime_eh_init");
+    if (eh_init && eh_init->defined) {
+      cprime_link_call(o, eh_init);
+      CprimeOutSym* eh_thread = cprime_obj_sym_find(o, "_cprime_eh_thread_init");
+      if (eh_thread && eh_thread->defined) cprime_link_call(o, eh_thread);
+    }
+  }
   u32 nsyms = o->nsyms;
   for (u32 i = 0; i < nsyms; i++) {
     CprimeOutSym* s = o->syms[i];

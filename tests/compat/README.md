@@ -32,8 +32,13 @@ Keep the imported tree intact:
 - Local modifications: none to imported test content. One ignored, generated
   `.exe` existed in the legacy working tree but was not in the source Git tree
   and was not imported. No binary files are vendored.
+- Known gap: two pass rows (`Namespaces/pass/test_using_overload_address.cpp`
+  and `Namespaces/pass/test_using_overload_redeclaration.cpp`) include
+  `../../../integration/...` provider files. The `tests/integration` tree was
+  outside the imported `tests/features` source tree, so those two rows cannot
+  compile or link until the providers are vendored with provenance.
 
 `-Gate cpp` remains the correctness gate: each local behavior program is
 compiled, linked, run, and compared with its committed output and exit golden.
-The compatibility gate is the broader discovery census: each row records
-compile and link coverage and optional runtime metadata.
+`tools/cppcensus.ps1` is the broader discovery census: each row records compile
+and link coverage and optional runtime metadata.

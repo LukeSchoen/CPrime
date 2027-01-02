@@ -2,7 +2,7 @@
 
 cprime is an ASM, C, and C++17 compiler for Windows x64.
 
-![cprime goal status](status.svg)
+![cprime build status](status.svg)
 
 ## Use it
 
@@ -28,8 +28,6 @@ cprime builds itself with the included `cpc.exe`:
 New-Item -ItemType Directory -Force build | Out-Null
 .\cpc.exe -o build\cprime.exe src\cprime.c
 ```
-
-Clang/lld can build `src/cprime.c` as well.
 
 On Linux, build the native-hosted compiler and produce static x86-64 ELF
 executables with:
@@ -58,15 +56,14 @@ Run the gates one at a time:
 
 ```powershell
 build\run.exe -Gate core
-build\run.exe -Gate explore
-build\run.exe -Gate selfhost
-build\run.exe -Gate lib
+build\run.exe -Gate cpp <substring>
 ```
 
-The full compatibility census reads the vendored corpus at
+The compatibility census reads the vendored corpus at
 `tests\compat\features`; no second CPrime checkout is required. Its layout and
 provenance are recorded in [`tests/compat/README.md`](tests/compat/README.md).
-`-Gate cpp` is the behavioral correctness gate and depends only on the checked-in
-tests and goldens.
+Use `powershell -File tools\cppcensus.ps1 -Filter '<pattern>'` for focused
+census rows. `-Gate cpp` is the behavioral correctness gate and depends only on
+the checked-in tests and goldens.
 
 cprime is licensed under the [MIT License](LICENSE).

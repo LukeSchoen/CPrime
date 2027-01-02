@@ -27069,11 +27069,18 @@ static void eh_ensure_context(CprimeP* p) {
   x_test_rr(b, X_10, X_10);
   u32 ready = x_label(p->fn);
   x_jcc_label(p->obj, p->fn, XC_NE, ready);
+  // The allocation helper clobbers RAX, and the normal-function callers keep
+  // the value they are about to store in it.  Save it with an eight-byte pad so
+  // the five saved words keep the call site 16-byte aligned.
+  eh_push_gpr(b, X_AX);
+  x_add_ri(b, X_SP, -8);
   eh_push_gpr(b, X_CX); eh_push_gpr(b, X_DX);
   eh_push_gpr(b, X_8);  eh_push_gpr(b, X_9);
   x_call_sym(p->obj, cprime_sym_index(p, "_cprime_eh_thread_init"));
   eh_pop_gpr(b, X_9);   eh_pop_gpr(b, X_8);
   eh_pop_gpr(b, X_DX);  eh_pop_gpr(b, X_CX);
+  x_add_ri(b, X_SP, 8);
+  eh_pop_gpr(b, X_AX);
   eh_context_r10(p);
   x_bind(p->obj, p->fn, ready);
 }
@@ -61798,21 +61805,25 @@ static void cprime_emit_runtime(CprimeP* p) {
           // unwinder published in `ehexc` when it unwound and the handler clears
           // when it finishes - not the uncaught count, which is already zero
           // inside a handler.
+          //
+          // The result is an 8-byte record, so cprime returns it through the
+          // caller's hidden return pointer in RCX: write the record's one word
+          // (`exception_ptr::raw_`) to [rcx] and hand back the destination in
+          // RAX, the same contract every emitted function that returns a record
+          // follows.
           eh_load_sym(p, X_AX, p->eh_exc_sym);
           x_test_rr(b, X_AX, X_AX);
           x_jcc_label(o, &fs, XC_E, l_null);
-          // A record return goes back as the *address* of the object (the
-          // caller copies it out of its own frame), so the block carries the
-          // handle first: [pair][object][tag list], and RAX is the handle.
-          x_add_ri(b, X_SP, -8);
+          // The block carries the self-handle first: [self][object][tags]
+          // [refs][destructor].  Push RCX across the allocator call: it both
+          // preserves the return pointer and restores the 16-byte call
+          // alignment of a bare runtime stub.
+          x_push(b, X_CX);
           x_mov_ri32(b, X_CX, 40);
           x_call_sym(o, cprime_sym_index(p, "_cprime_alloc"));
-          x_add_ri(b, X_SP, 8);
-          // A small record returns through its address, so the caller copies
-          // the first word out of the block as `exception_ptr::raw_`.  That
-          // word therefore has to name the block itself: raw_ is the handle
-          // the exception_ptr API and CPrime's retained-exception bridge both
-          // use.
+          x_pop(b, X_CX);
+          // raw_ is the handle the exception_ptr API and CPrime's retained-
+          // exception bridge both use; the first word names the block itself.
           x_mov_mr(b, X_AX, 0, X_AX);
           eh_load_sym(p, X_DX, p->eh_exc_sym);
           x_mov_mr(b, X_AX, 8, X_DX);
@@ -61821,12 +61832,13 @@ static void cprime_emit_runtime(CprimeP* p) {
           x_mov_mi32(b, X_AX, 24, 1);
           eh_load_sym(p, X_DX, p->eh_dtor_sym);
           x_mov_mr(b, X_AX, 32, X_DX);
+          x_mov_mr(b, X_CX, 0, X_AX);
+          x_mov_rr(b, X_AX, X_CX);
           x_ret(b);
           x_bind(o, &fs, l_null);
-          // A record return carries the *address* of the object, so "no
-          // exception" is the address of a zeroed object - not a null pointer,
-          // which the caller would copy eight bytes out of.
-          x_lea_sym(o, X_AX, p->eh_zero_sym, 0);
+          // No exception being handled: the result record is a null handle.
+          x_mov_mi32(b, X_CX, 0, 0);
+          x_mov_rr(b, X_AX, X_CX);
           x_ret(b);
           x_finish_jumps(o, &fs);
         }
@@ -61841,10 +61853,9 @@ static void cprime_emit_runtime(CprimeP* p) {
           s->is_func = 1;
           CprimeFnState fs; x_fn_init(&fs, b->n, p->c->arena);
           u32 l_null = x_label(&fs);
-          // The parameter is a record by value, which cprime passes as the
-          // *address* of the object: [rcx] is the handle, and the handle points
-          // at the pair.
-          x_mov_rm(b, X_AX, X_CX, 0);
+          // `exception_ptr` is an 8-byte record, which cprime passes by value
+          // in RCX: rcx *is* the handle, and the handle points at the block.
+          x_mov_rr(b, X_AX, X_CX);
           x_test_rr(b, X_AX, X_AX);
           x_jcc_label(o, &fs, XC_E, l_null);
           x_mov_rm(b, X_DX, X_AX, 8);

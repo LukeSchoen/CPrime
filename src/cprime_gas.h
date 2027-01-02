@@ -1170,7 +1170,7 @@ static int cprime_gas_build_rm(CprimeGas* a, CprimeGasOp* op, CprimeGasRm* rm, u
     else rm->disp = (i32)disp;
     if (index >= 0) {
       rm->sib = (u8)((rm->sib & 0x3F) | (u8)((index & 7) << 3));
-      if (index & 8) rm->rex_x = 1;
+      if (index & 8) rm->rex_x = 2;    // REX.X bit (2), not REX.B (1)
       if (index == 4) return cprime_gas_err(a, line, "%rsp cannot be an index register");
     }
     return 1;
@@ -1183,7 +1183,7 @@ static int cprime_gas_build_rm(CprimeGas* a, CprimeGasOp* op, CprimeGasRm* rm, u
     u32 ix = index >= 0 ? (u32)(index & 7) : 4;
     u32 bs = (u32)(base & 7);
     if (base & 8) rm->rex_b = 1;
-    if (index >= 8) rm->rex_x = 1;
+    if (index >= 8) rm->rex_x = 2;     // REX.X bit (2), not REX.B (1)
     if (can_short && disp == 0 && bs != 5) {
       rm->mod = 0;
       rm->disp_bytes = 0;
@@ -1291,8 +1291,17 @@ static int cprime_gas_commit(CprimeGas* a, CprimeGasEnc* e, u64 line) {
   for (u32 i = 0; i < e->nfix; i++) {
     CprimeOutSym* s = cprime_obj_sym(a->obj, e->fix[i].sym);
     if (!s) return cprime_gas_err(a, line, "out of memory creating a symbol");
+    i64 addend = e->fix[i].addend;
+    if (e->fix[i].kind == CPRIME_REL_REL32 && e->fix[i].at + 4 <= e->n) {
+      // A RIP-relative operand is measured from the end of the whole
+      // instruction, while the relocation measures from the end of its
+      // four-byte field.  Subtract any trailing bytes (an immediate after the
+      // ModRM/displacement, as in `cmpq $imm, sym(%rip)`).
+      u64 trail = e->n - (e->fix[i].at + 4);
+      if (trail) addend -= (i64)trail;
+    }
     cprime_obj_reloc_add(a->obj, base + e->fix[i].at, e->fix[i].kind,
-                     a->section, s->index, e->fix[i].addend);
+                     a->section, s->index, addend);
   }
   return 1;
 }
