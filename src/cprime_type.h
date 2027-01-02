@@ -68,7 +68,11 @@ enum {
   // explicit per-lane operations where those syntaxes are resolved.
   CPRIME_TF_VECTOR = 4096,
   // GNU complex extension: a two-member value of real and imaginary scalars.
-  CPRIME_TF_COMPLEX = 8192
+  CPRIME_TF_COMPLEX = 8192,
+  // A C++ function returning a record uses a hidden return buffer even when
+  // the record fits in a register.  This makes the caller's destination the
+  // result object, as C++17 guaranteed prvalue elision requires.
+  CPRIME_TF_RETBUF = 16384
 };
 
 struct CprimeType;
@@ -193,6 +197,8 @@ struct CprimeType {
   // names a member of that class (`substr(pos, count = npos)`) still resolves
   // when a call site replays the argument.
   CprimeSym*     dflt_cls;
+  // Lexical scope in which a function's default arguments were written.
+  CprimeScope*   dflt_scope;
   // Tags and enumerators declared in a function parameter list are visible in
   // that function's body.  The parameter scope itself is temporary, so keep the
   // non-parameter declarations here until the body opens its own scope.

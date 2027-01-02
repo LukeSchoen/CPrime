@@ -1,6 +1,11 @@
-// C++20 concepts are out of set (compatibility.md, "Out of set"): the fence has
-// to be a located diagnostic (G3.3, G5.4).
+// Constraints are evaluated when a template is instantiated.  A violated
+// constraint remains a located rejection (G3.3), not a parse-and-ignore.
 template <class T>
 concept Small = sizeof(T) <= 4;
+
+template <Small T>
+struct Holder {};
+
+Holder<double> value;
 
 int main() { return 0; }

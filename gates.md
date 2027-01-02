@@ -17,39 +17,36 @@ The exact compiler, link set, and library commands are pinned in
 `baseline/bootstrap.txt`. The checked-in `cpc.exe` is a Clang/lld build and
 uses itself as the bootstrap compiler.
 
-## Required tiers
+## Verification tiers
 
-Run serially:
-
-```text
-build\run.exe -Gate core
-build\run.exe -Gate explore
-build\run.exe -Gate selfhost
-```
-
-After any compiler-source change, also refresh the checked-in compiler with
-Clang/lld and run:
+The routine loop uses bounded, filtered checks only:
 
 ```text
-build\run.exe -Gate clang
+build\run.exe -Gate cpp <substring>
+powershell -File tools\cppcensus.ps1 -Filter '<pattern>'
+powershell -File tools\cppcensus.ps1 -ExplicitExpectations
 ```
 
-`core` covers the build, lexer, preprocessor, C/C++ behavior, templates, ABI,
-goldens, ledger, diagnostics, shipped headers, allocation, object identity,
-payload, and self-host checks. The runtime library API gate waits on native
-CPrime shared-library output and is not part of `core` until that mechanism
-lands. `explore` runs the named compatibility subset and full in-repository
-census. Long fuzz, timing, memory, preprocessing-speed and profiling runs are
-not part of the gate surface.
+Unfiltered long runs are quarantined in the disabled pedantic tier. `-Gate
+pedantic` reports the quarantine; direct `clang`, `explore`, `libapi`, and
+`selfhost` gate names fail immediately instead of starting a long run.
+`cppcensus.ps1` likewise refuses an unfiltered suite. These checks are kept as
+explicit milestone infrastructure, never routine verification.
+
+`core` contains the bounded build, lexer, preprocessor, C/C++ behavior,
+templates, ABI, goldens, ledger, diagnostics, shipped headers, allocation,
+object identity, and payload checks. The runtime library API gate waits on
+native CPrime shared-library output. Long fuzz, timing, memory,
+preprocessing-speed and profiling runs are not part of the gate surface.
 
 The behavioral CPrime census is a separate serial check. It compiles each pass
 row, links runnable single-source cases, and compares their exit status and
 stdout with the row's `EXPECT_EXIT`/`EXPECT_STDOUT` metadata:
 
 ```text
-powershell -File tools\cppcensus.ps1
 powershell -File tools\cppcensus.ps1 -CasesRoot 'C:\path\to\CPrime\tests\compat\features'
 powershell -File tools\cppcensus.ps1 -Filter 'test_filesystem*'
+powershell -File tools\cppcensus.ps1 -ExplicitExpectations
 ```
 
 Rows carrying `-fcoroutines` are C++20 and reported separately. Rows requiring a

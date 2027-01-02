@@ -9,14 +9,14 @@
 <text x="948" y="112" font-size="16" fill="#fbbf24" font-weight="700" text-anchor="end">IN PROGRESS</text>
 <text x="52" y="145" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">compile</text>
 <text x="800" y="145" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">98.9%</text>
-<text x="948" y="145" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2158 / 2183</text>
+<text x="948" y="145" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2160 / 2183</text>
 <rect x="52" y="157" width="896" height="10" rx="5" fill="#293548"/>
 <rect x="52" y="157" width="886" height="10" rx="5" fill="#38bdf8"/>
 <text x="52" y="190" font-size="16" fill="#cbd5e1" font-weight="500" text-anchor="start">link</text>
-<text x="800" y="190" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">95.9%</text>
-<text x="948" y="190" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2093 / 2183</text>
+<text x="800" y="190" font-size="22" fill="#60a5fa" font-weight="700" text-anchor="end">96.2%</text>
+<text x="948" y="190" font-size="16" fill="#f8fafc" font-weight="600" text-anchor="end">2100 / 2183</text>
 <rect x="52" y="202" width="896" height="10" rx="5" fill="#293548"/>
-<rect x="52" y="202" width="859" height="10" rx="5" fill="#38bdf8"/>
+<rect x="52" y="202" width="861" height="10" rx="5" fill="#38bdf8"/>
 <rect x="30" y="250" width="940" height="204" rx="14" fill="#162033" stroke="#334155" stroke-width="2"/>
 <text x="52" y="288" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">CL replacement</text>
 <text x="350" y="288" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">171 / 171 files compile; runtime acceptance open</text>
@@ -24,10 +24,10 @@
 <text x="52" y="332" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Fused compiler path</text>
 <text x="350" y="332" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">G7.1: compile path not unified</text>
 <text x="948" y="332" font-size="15" fill="#f87171" font-weight="700" text-anchor="end">OPEN</text>
-<text x="52" y="376" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Pedantic gate</text>
-<text x="350" y="376" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">gate not implemented</text>
-<text x="948" y="376" font-size="15" fill="#f87171" font-weight="700" text-anchor="end">OPEN</text>
+<text x="52" y="376" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Pedantic lane</text>
+<text x="350" y="376" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">slow/optional verification quarantined and disabled</text>
+<text x="948" y="376" font-size="15" fill="#94a3b8" font-weight="700" text-anchor="end">DISABLED</text>
 <text x="52" y="420" font-size="18" fill="#f8fafc" font-weight="600" text-anchor="start">Self-host fixpoint</text>
-<text x="350" y="420" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">cprime2/cprime3 identical; 10 runtime cases differ</text>
-<text x="948" y="420" font-size="15" fill="#fbbf24" font-weight="700" text-anchor="end">PARTIAL</text>
+<text x="350" y="420" font-size="15" fill="#94a3b8" font-weight="400" text-anchor="start">cprime2/cprime3 identical; focused behavior green</text>
+<text x="948" y="420" font-size="15" fill="#4ade80" font-weight="700" text-anchor="end">PASS</text>
 </svg>

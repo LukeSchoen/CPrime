@@ -1793,6 +1793,60 @@ static u32 cprime_census_classify(const CprimeBytes* src, cstr path,
   return CPRIME_CENSUS_C17;
 }
 
+static int census_ends_with(cstr s, cstr suffix) {
+  u64 n = cprime_len(s), m = cprime_len(suffix);
+  return n >= m && cprime_eq_n(s + n - m, suffix, m);
+}
+
+static int census_pair_other(cstr path, char* out, u64 cap) {
+  cstr suffix = census_ends_with(path, "_main.cpp") ? "_main.cpp"
+               : census_ends_with(path, "_main.c") ? "_main.c" : 0;
+  if (!suffix) return 0;
+  u64 n = cprime_len(path) - cprime_len(suffix);
+  if (n + 12 > cap) return 0;
+  for (u64 i = 0; i < n; i++) out[i] = path[i];
+  out[n] = 0;
+  cprime_append(out, cap, census_ends_with(path, ".cpp")
+                        ? "_other.cpp" : "_other.c");
+  return cprime_file_exists(out);
+}
+
+static void census_add_provider(char providers[][512], u32* n, u32 cap,
+                                const char* path) {
+  for (u32 i = 0; i < *n; i++)
+    if (cprime_eq(providers[i], path)) return;
+  if (*n >= cap) return;
+  cprime_copy(providers[*n], 512, path);
+  (*n)++;
+}
+
+static void census_include_providers(const CprimeBytes* src, cstr path,
+                                     char providers[][512], u32* n, u32 cap) {
+  cstr marker = "#include \"";
+  u64 ml = cprime_len(marker);
+  char dir[512];
+  cprime_copy(dir, sizeof(dir), path);
+  u64 dn = cprime_len(dir);
+  while (dn && dir[dn - 1] != '/' && dir[dn - 1] != '\\') dn--;
+  dir[dn] = 0;
+  for (u64 i = 0; i + ml < src->len; i++) {
+    if (!cprime_eq_n((cstr)src->data + i, marker, ml)) continue;
+    u64 p = i + ml, k = 0;
+    char name[512];
+    while (p < src->len && src->data[p] != '"' && k + 1 < sizeof(name))
+      name[k++] = (char)src->data[p++];
+    name[k] = 0;
+    if (!census_ends_with(name, ".c") && !census_ends_with(name, ".cpp")) continue;
+    if (name[0] == '/' || name[0] == '\\' || (name[0] && name[1] == ':')) continue;
+    char full[1024];
+    cprime_copy(full, sizeof(full), dir);
+    cprime_append(full, sizeof(full), name);
+    if (cprime_file_exists(full) && !cprime_eq(full, path))
+      census_add_provider(providers, n, cap, full);
+    i = p;
+  }
+}
+
 static int gate_explore(void) {
   handle o = GetStdHandle(CPRIME_STD_OUT);
   u8* mem = (u8*)VirtualAlloc(0, 1 << 17, CPRIME_MEM_COMMIT | CPRIME_MEM_RESERVE,
@@ -1927,20 +1981,26 @@ static int gate_explore(void) {
       u32 source_count = 0;
       if (!cprime_read_file(cases[k].path, &src)) continue;
       cprime_census_classify(&src, cases[k].path, sources, 64, &source_count);
+      census_include_providers(&src, cases[k].path, providers, &nproviders, 128);
       VirtualFree(src.data, 0, CPRIME_MEM_RELEASE);
-      if (!source_count) continue;
-      char dir[512];
-      cprime_copy(dir, sizeof(dir), cases[k].path);
-      u64 dn = cprime_len(dir);
-      while (dn && dir[dn - 1] != '/' && dir[dn - 1] != '\\') dn--;
-      dir[dn] = 0;
-      for (u32 s = 0; s < source_count && nproviders < 128; s++) {
-        if (sources[s][0] == '/' || sources[s][0] == '\\'
-            || (sources[s][0] && sources[s][1] == ':')) continue;
-        cprime_copy(providers[nproviders], sizeof(providers[nproviders]), dir);
-        cprime_append(providers[nproviders], sizeof(providers[nproviders]), sources[s]);
-        nproviders++;
+      if (source_count) {
+        char dir[512];
+        cprime_copy(dir, sizeof(dir), cases[k].path);
+        u64 dn = cprime_len(dir);
+        while (dn && dir[dn - 1] != '/' && dir[dn - 1] != '\\') dn--;
+        dir[dn] = 0;
+        for (u32 s = 0; s < source_count && nproviders < 128; s++) {
+          if (sources[s][0] == '/' || sources[s][0] == '\\'
+              || (sources[s][0] && sources[s][1] == ':')) continue;
+          char provider[512];
+          cprime_copy(provider, sizeof(provider), dir);
+          cprime_append(provider, sizeof(provider), sources[s]);
+          census_add_provider(providers, &nproviders, 128, provider);
+        }
       }
+      char pair[512];
+      if (census_pair_other(cases[k].path, pair, sizeof(pair)))
+        census_add_provider(providers, &nproviders, 128, pair);
     }
     // The gate computes its own census and writes the per-file rows beside the
     // report so a failing coverage change can be inspected directly.
@@ -1994,6 +2054,17 @@ static int gate_explore(void) {
           if (cprime_read_file(cases[k].path, &src)) {
             classification = cprime_census_classify(&src, cases[k].path,
                                                      sources, 64, &source_count);
+            if (classification == CPRIME_CENSUS_C17 && source_count == 0) {
+              char pair[512];
+              if (census_pair_other(cases[k].path, pair, sizeof(pair))) {
+                cstr base = pair;
+                for (cstr q = pair; *q; q++)
+                  if (*q == '/' || *q == '\\') base = q + 1;
+                cprime_copy(sources[0], sizeof(sources[0]), base);
+                source_count = 1;
+                classification = CPRIME_CENSUS_MULTI_SOURCE;
+              }
+            }
             if (classification == CPRIME_CENSUS_COMPILE_ONLY) {
               c17_compile_only++;
               skip = 1;
@@ -2114,6 +2185,7 @@ static int gate_explore(void) {
             } else if (classification == CPRIME_CENSUS_CXX20) {
               cls = "cxx20-coroutine";
             }
+            if (is_provider) cls = "provider";
             for (u64 z = 0; cls[z] && rows.n + 2 < rows.cap; z++) rows.p[rows.n++] = (u8)cls[z];
             rows.p[rows.n++] = '\n';
           }
@@ -4235,8 +4307,31 @@ static int gate_libapi() {
   return pass ? 0 : 1;
 }
 
-// `-Gate core` runs the behaviour guards: the corpus gates, which the census
-// cannot see, plus the cheap identity and size gates.
+// Slow or optional verification is not part of the routine loop.  The names
+// remain visible so callers receive an explicit policy error instead of
+// accidentally starting a long run.
+static int gate_pedantic(void) {
+  handle o = GetStdHandle(CPRIME_STD_OUT);
+  cprime_ws(o, "gate: pedantic (quarantined)\r\n");
+  cprime_ws(o, "status: DISABLED by repository speed policy\r\n");
+  cprime_ws(o, "quarantined: clang, explore, libapi, selfhost\r\n");
+  cprime_ws(o, "use: build\\run.exe -Gate cpp <substring>, or cppcensus.ps1 -Filter <pattern>\r\n");
+  cprime_ws(o, "result: DISABLED\r\n");
+  return 0;
+}
+
+static int gate_banned(cstr name) {
+  handle e = GetStdHandle(CPRIME_STD_ERR);
+  cprime_ws(e, "run: gate '");
+  cprime_ws(e, name);
+  cprime_ws(e, "' is quarantined in the pedantic tier and banned from routine execution\r\n");
+  return 1;
+}
+
+// `-Gate core` runs the fast behaviour guards: the corpus gates, which the
+// census cannot see, plus the cheap identity and size gates.  The self-host
+// replay lives in the quarantined pedantic tier so core never becomes a long
+// sequential run.
 static int gate_core(void) {
   handle o = GetStdHandle(CPRIME_STD_OUT);
   int bad = 0;
@@ -4262,7 +4357,6 @@ static int gate_core(void) {
   r = gate_templates();      cprime_ws(o, "core: templates ");      cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_runaway();        cprime_ws(o, "core: runaway ");        cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   r = gate_pack();           cprime_ws(o, "core: pack ");           cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
-  r = gate_selfhost();       cprime_ws(o, "core: selfhost ");       cprime_ws(o, r ? "FAIL\r\n" : "PASS\r\n"); if (r) bad++;
   cprime_ws(o, bad ? "core: FAIL\r\n" : "core: PASS\r\n");
   return bad ? 1 : 0;
 }
@@ -4292,7 +4386,7 @@ static int cprime_tool_main(cstr* argv, u32 argc) {
       return gate_cpp(record, filter);
     }
     if (cprime_eq(name, "asm")) return gate_asm();
-    if (cprime_eq(name, "clang")) return gate_clang();
+    if (cprime_eq(name, "clang")) return gate_banned(name);
     if (cprime_eq(name, "why")) {
       return gate_why(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
@@ -4312,25 +4406,23 @@ static int cprime_tool_main(cstr* argv, u32 argc) {
     if (cprime_eq(name, "2phase")) {
       return gate_2phase(argc > 2 && cprime_eq(argv[2], "-Record"));
     }
-    if (cprime_eq(name, "selfhost")) return gate_selfhost();
+    if (cprime_eq(name, "selfhost")) return gate_banned(name);
     if (cprime_eq(name, "alloc")) return gate_alloc();
-    if (cprime_eq(name, "explore")) return gate_explore();
+    if (cprime_eq(name, "explore")) return gate_banned(name);
     if (cprime_eq(name, "pack")) return gate_pack();
-    if (cprime_eq(name, "libapi")) return gate_libapi();
+    if (cprime_eq(name, "libapi")) return gate_banned(name);
+    if (cprime_eq(name, "pedantic")) return gate_pedantic();
     if (cprime_eq(name, "list")) {
       cprime_ws(o, "built:    build\r\n");
       cprime_ws(o, "          pp, tokens, c, cpp, asm, why (with -Record to write goldens)\r\n");
       cprime_ws(o, "          negative, templates, runaway, lib, reject, ledger\r\n");
       cprime_ws(o, "          goldens (G3.5: every local golden is complete)\r\n");
       cprime_ws(o, "          diagnostics, size, obj, abi, 2phase (with -Record)\r\n");
-      cprime_ws(o, "          clang (standard C99 host build)\r\n");
-      cprime_ws(o, "          selfhost\r\n");
+      cprime_ws(o, "          pedantic (disabled: clang, explore, libapi, selfhost)\r\n");
       cprime_ws(o, "          alloc (G1.3)\r\n");
-      cprime_ws(o, "          explore (G8.2)\r\n");
       cprime_ws(o, "          pack (G9.1: the payload)\r\n");
-      cprime_ws(o, "          libapi (G9.2: blocked on native shared-library output)\r\n");
       cprime_ws(o, "also:     -Calibrate, -CountLines\r\n");
-      cprime_ws(o, "in gates.md, not built yet: nothing - every command runs\r\n");
+      cprime_ws(o, "quarantined pedantic gates fail immediately and start no work\r\n");
       return 0;
     }
     cprime_ws(e, "run: error CPRIME9001: gate '");

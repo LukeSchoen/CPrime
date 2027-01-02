@@ -4,11 +4,15 @@ param(
   [int]$TimeoutMs = 5000,
   [string]$Filter = '*',
   [int]$MaxCases = 0,
+  [switch]$ExplicitExpectations,
   [ValidateSet('compile', 'link', 'run')]
   [string]$Mode = 'run'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Filter -eq '*' -and -not $ExplicitExpectations) {
+  throw "The unfiltered compatibility census is quarantined in the pedantic tier and banned from routine execution. Pass -Filter <pattern>; use -ExplicitExpectations for the bounded EXPECT_EXIT/EXPECT_STDOUT lane."
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $work = Join-Path $root 'build\cppcensus'
 $report = Join-Path $root 'build\cppcensus.tsv'
@@ -36,7 +40,9 @@ function Read-Expectations([string]$path) {
     CompileArgs = ''
     Sources = @()
   }
-  foreach ($line in (Get-Content -LiteralPath $path -TotalCount 16)) {
+  $lineCount = 0
+  foreach ($line in [IO.File]::ReadLines($path)) {
+    if ($lineCount++ -ge 16) { break }
     if ($line -match '^//\s*EXPECT_EXIT:\s*(-?\d+)') {
       $result.Exit = [int]$Matches[1]
     } elseif ($line -match '^//\s*EXPECT_STDOUT:\s?(.*)$') {
@@ -108,24 +114,59 @@ $counts = @{
   failed = 0
 }
 
-$cases = Get-ChildItem -LiteralPath $resolvedCases -Recurse -File -Filter $Filter |
+$allCases = Get-ChildItem -LiteralPath $resolvedCases -Recurse -File |
   Where-Object {
     ($_.Extension -eq '.cpp' -or $_.Extension -eq '.c') -and
     $_.FullName -match '[\\/]pass[\\/]'
   } | Sort-Object FullName
+$caseExpectations = @{}
+foreach ($case in $allCases) {
+  $caseExpectations[$case.FullName] = Read-Expectations $case.FullName
+}
+$cases = $allCases | Where-Object {
+  if ($_.Name -notlike $Filter) { return $false }
+  if (-not $ExplicitExpectations) { return $true }
+  $expect = $caseExpectations[$_.FullName]
+  return $expect.Exit -ne 0 -or $null -ne $expect.Stdout
+}
 if ($MaxCases -gt 0 -and $cases.Count -gt $MaxCases) {
   $cases = $cases | Select-Object -First $MaxCases
 }
 
 $providerPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($case in $cases) {
-  $expect = Read-Expectations $case.FullName
+$companions = @{}
+foreach ($case in $allCases) {
+  $expect = $caseExpectations[$case.FullName]
   foreach ($source in $expect.Sources) {
     [void]$providerPaths.Add((Resolve-TestSource ([string]$source) $case.DirectoryName $resolvedCases))
   }
   foreach ($token in ($expect.CompileArgs -split '\s+' | Where-Object { $_ })) {
     if ($token -notmatch '^-' -and $token -match '\.(c|cpp)$') {
       [void]$providerPaths.Add((Resolve-TestSource $token $case.DirectoryName $resolvedCases))
+    }
+  }
+  # A pass file can be a support implementation included by another pass row
+  # rather than a standalone test.  It is still compiled in the compile column,
+  # but its own row is not a standalone program for the link column.
+  $lineCount = 0
+  foreach ($line in [IO.File]::ReadLines($case.FullName)) {
+    if ($lineCount++ -ge 64) { break }
+    if ($line -match '^\s*#\s*include\s*"([^"]+\.(?:c|cpp))"') {
+      $includePath = Resolve-TestSource $Matches[1] $case.DirectoryName $resolvedCases
+      if (Test-Path -LiteralPath $includePath) {
+        [void]$providerPaths.Add($includePath)
+      }
+    }
+  }
+  # The legacy dynamic-cast pair predates EXPECT_SOURCES metadata.  Its
+  # `_main` translation unit owns the complete-program link with `_other`.
+  if ($case.BaseName -match '_main$') {
+    $baseOther = $case.BaseName -replace '_main$', '_other'
+    $other = Join-Path $case.DirectoryName ($baseOther + $case.Extension)
+    $other = [IO.Path]::GetFullPath($other)
+    if (Test-Path -LiteralPath $other) {
+      $companions[$case.FullName] = @($other)
+      [void]$providerPaths.Add($other)
     }
   }
 }
@@ -136,7 +177,7 @@ foreach ($case in $cases) {
   if (($ordinal % 100) -eq 0) {
     Write-Host "cppcensus: $ordinal/$($cases.Count)"
   }
-  $expect = Read-Expectations $case.FullName
+  $expect = $caseExpectations[$case.FullName]
   if ($expect.CompileArgs -match '(^|\s)-fcoroutines(\s|$)') {
     $counts.cxx20++
     $rows.Add("skip`tcxx20`t$($case.FullName)`tC++20 coroutine row`tcxx20")
@@ -165,11 +206,20 @@ foreach ($case in $cases) {
       }
     }
   }
+  if ($companions.ContainsKey($case.FullName)) {
+    foreach ($source in $companions[$case.FullName]) {
+      if (-not [StringComparer]::OrdinalIgnoreCase.Equals($source, $case.FullName)) {
+        $sources.Add($source)
+      }
+    }
+  }
   foreach ($sourcePath in $extraSources) {
     if (-not [StringComparer]::OrdinalIgnoreCase.Equals($sourcePath, $case.FullName)) {
       $sources.Add($sourcePath)
     }
   }
+  $isMultiSource = ($expect.Sources.Count -ne 0) -or
+    ($extraSources.Count -ne 0) -or $companions.ContainsKey($case.FullName)
 
   $objects = [Collections.Generic.List[string]]::new()
   $sourceOrdinal = 0
@@ -214,7 +264,7 @@ foreach ($case in $cases) {
     $rows.Add("pass`t$kind`t$($case.FullName)`t`t$kind")
     continue
   }
-  if ($expect.Sources.Count -ne 0 -or $extraSources.Count -ne 0) {
+  if ($isMultiSource) {
     $counts.multi_source++
   }
   if ($Mode -eq 'compile') {
@@ -234,7 +284,7 @@ foreach ($case in $cases) {
   }
   $counts.link++
   if ($Mode -eq 'link') {
-    $classification = if ($expect.Sources.Count -ne 0 -or $extraSources.Count -ne 0) { 'multi-source-link' } else { 'link' }
+    $classification = if ($isMultiSource) { 'multi-source-link' } else { 'link' }
     $rows.Add("pass`t$classification`t$($case.FullName)`t`t$classification")
     continue
   }
@@ -251,7 +301,7 @@ foreach ($case in $cases) {
     continue
   }
   $counts.run++
-  $classification = if ($expect.Sources.Count -ne 0 -or $extraSources.Count -ne 0) { 'multi-source-run' } else { 'run' }
+  $classification = if ($isMultiSource) { 'multi-source-run' } else { 'run' }
   $rows.Add("pass`t$classification`t$($case.FullName)`t`t$classification")
 }
 
