@@ -29191,6 +29191,7 @@ static void cprime_local_init_inner(CprimeP* p, CprimeType* ty, CprimeSym* y, u3
         // test_explicit_template_argument_from_pack.cpp).
         if (cprime_init_pack_expand(p, ty, y, &i, off)) {
           if (p->failed) return;
+          if (i > high) high = i;
           if (!eat_punct(p, CPRIME_PP_COMMA)) break;
           continue;
         }
@@ -36384,19 +36385,16 @@ static u32 cprime_type_cv_count(CprimeType* t, u32 depth) {
 static int cprime_tmpl_at_least_as_special(CprimeP* p, CprimeTmpl* ta, CprimeTmpl* tb) {
   if (!ta || !tb || !ta->pattern || !tb->pattern) return 0;
   if (ta->pattern->kind != CPRIME_TY_FUNC || tb->pattern->kind != CPRIME_TY_FUNC) return 0;
-  // A fixed parameter list is more specialized than one ending in a pack, even
-  // though the parameter counts differ (`f(T,T)` beats `f(Ts...)`).
   int a_pack = (ta->pattern->nparams > 0
                 && ta->pattern->params[ta->pattern->nparams - 1]->is_tpack);
   int b_pack = (tb->pattern->nparams > 0
                 && tb->pattern->params[tb->pattern->nparams - 1]->is_tpack);
-  if (a_pack != b_pack) return b_pack;
   u32 an = ta->pattern->nparams;
   u32 bn = tb->pattern->nparams;
-  if (!a_pack && an != bn) return 0;
   u32 afixed = a_pack && an ? an - 1 : an;
   u32 bfixed = b_pack && bn ? bn - 1 : bn;
   u32 np = afixed < bfixed ? afixed : bfixed;
+  int a_strict = 0;
   // Repeated use of one placeholder constrains deduction in partial ordering.
   // `f(A, A)` cannot be deduced from the synthesized `f(U, V)`, while
   // `f(A, B)` can absorb `f(U, U)`.  Comparing each parameter alone loses that
@@ -36428,7 +36426,18 @@ static int cprime_tmpl_at_least_as_special(CprimeP* p, CprimeTmpl* ta, CprimeTmp
   for (u32 i = 0; i < np; i++) {
     if (!cprime_shape_at_least(p, ta->pattern->params[i], tb->pattern->params[i], ta, tb))
       return 0;
+    if (!cprime_shape_at_least(p, tb->pattern->params[i], ta->pattern->params[i], tb, ta))
+      a_strict = 1;
   }
+  // A trailing pack does not make an otherwise more-specific fixed prefix less
+  // specialized (`R (C::*)(Args...) const, ref<C>, Args...` versus `R C::*,
+  // ref<O>`).  When the common fixed parameters already separate the patterns,
+  // that comparison decides; the pack/fixed rule below breaks equal prefixes.
+  if (a_pack != b_pack) {
+    if (a_strict) return 1;
+    return b_pack;
+  }
+  if (!a_pack && an != bn) return 0;
   // A trailing pack absorbs every remaining fixed parameter on the other
   // side.  More fixed parameters in `a`, therefore, is the more specialized
   // pattern (`f(Policy, F, Args...)` over `f(F, Args...)`).
@@ -40599,6 +40608,75 @@ static int cprime_defaults_cover(CprimeType* ft, u32 given) {
     if (!ft->dflt_start[i]) return 0;
   }
   return 1;
+}
+
+// A later redeclaration or definition of one function keeps the defaults from
+// the first declaration.  This is also the rule for a function template whose
+// definition replaces the declaration's pattern.
+static void cprime_func_merge_defaults(CprimeType* keep, CprimeType* add) {
+  if (!keep || !add || keep->kind != CPRIME_TY_FUNC
+      || add->kind != CPRIME_TY_FUNC || !keep->dflt_start) return;
+  if (!add->dflt_start) {
+    add->dflt_start = keep->dflt_start;
+    add->dflt_end = keep->dflt_end;
+  } else {
+    for (u32 i = 0; i < 64; i++) {
+      if (add->dflt_start[i] || !keep->dflt_start[i]) continue;
+      add->dflt_start[i] = keep->dflt_start[i];
+      add->dflt_end[i] = keep->dflt_end ? keep->dflt_end[i] : 0;
+    }
+  }
+  if (!add->dflt_env) add->dflt_env = keep->dflt_env;
+  if (!add->dflt_cls) add->dflt_cls = keep->dflt_cls;
+  if (!add->dflt_scope) add->dflt_scope = keep->dflt_scope;
+}
+
+// Replace a declaration's function pattern with a later definition's parameter
+// types while retaining the object that the symbol and its defaults point to.
+static void cprime_func_update_pattern(CprimeType* keep, CprimeType* add) {
+  if (!keep || !add || keep->kind != CPRIME_TY_FUNC
+      || add->kind != CPRIME_TY_FUNC) return;
+  u32* ds = keep->dflt_start;
+  u32* de = keep->dflt_end;
+  CprimeTmplEnv* env = keep->dflt_env;
+  CprimeSym* dcls = keep->dflt_cls;
+  CprimeScope* dscope = keep->dflt_scope;
+  *keep = *add;
+  if (ds) {
+    if (!keep->dflt_start) {
+      keep->dflt_start = ds;
+      keep->dflt_end = de;
+    } else {
+      for (u32 i = 0; i < 64; i++) {
+        if (keep->dflt_start[i] || !ds[i]) continue;
+        keep->dflt_start[i] = ds[i];
+        keep->dflt_end[i] = de ? de[i] : 0;
+      }
+    }
+  }
+  if (!keep->dflt_env) keep->dflt_env = env;
+  if (!keep->dflt_cls) keep->dflt_cls = dcls;
+  if (!keep->dflt_scope) keep->dflt_scope = dscope;
+}
+
+static void cprime_func_remap_default_env(CprimeP* p, CprimeType* pat,
+                                          CprimeTmpl* oldtm, CprimeTmpl* newtm) {
+  if (!pat || pat->kind != CPRIME_TY_FUNC || !pat->dflt_env
+      || !oldtm || !newtm) return;
+  CprimeTmplEnv* copy = (CprimeTmplEnv*)cprime_alloc0(
+      p->c->arena, sizeof(CprimeTmplEnv), 8);
+  if (!copy) return;
+  *copy = *pat->dflt_env;
+  copy->tm = newtm;
+  for (u32 j = 0; j < copy->n && j < CPRIME_TPL_MAX; j++) {
+    for (u32 i = 0; i < oldtm->nparams && i < newtm->nparams
+                    && i < CPRIME_TPL_MAX; i++) {
+      if (copy->types[j] != oldtm->ph[i]) continue;
+      copy->types[j] = newtm->ph[i];
+      break;
+    }
+  }
+  pat->dflt_env = copy;
 }
 
 // Call a constructor that is missing its trailing arguments: `S a;` where
@@ -56139,6 +56217,25 @@ static CprimeSym* cprime_instantiate_ex_1(CprimeP* p, CprimeSym* ts, CprimeType*
   u32 body_at = p->at;          // left at the body's '{'
   CprimeSym* new_tail = cprime_scope_func_tail(decl_scope, tm->name);
   CprimeSym* inst = (new_tail && new_tail != old_tail) ? new_tail : 0;
+  if (inst && inst->type && inst->type->kind == CPRIME_TY_FUNC) {
+    cprime_func_merge_defaults(ts->type, inst->type);
+    if (inst->type->dflt_start && inst->type->dflt_env) {
+      CprimeTmplEnv* dflt = (CprimeTmplEnv*)cprime_alloc0(
+          p->c->arena, sizeof(CprimeTmplEnv), 8);
+      if (dflt) {
+        *dflt = *inst->type->dflt_env;
+        dflt->tm = tm;
+        for (u32 j = 0; j < dflt->n && j < CPRIME_TPL_MAX; j++) {
+          for (u32 i = 0; i < tm->nparams && i < CPRIME_TPL_MAX; i++) {
+            if (dflt->types[j] != tm->ph[i]) continue;
+            dflt->types[j] = binds[i];
+            break;
+          }
+        }
+        inst->type->dflt_env = dflt;
+      }
+    }
+  }
 
   // An `auto` return has to be deduced *now*: the call site needs the type, and
   // the body is only emitted after the unit.  The probe emits and rolls back.
@@ -61219,11 +61316,12 @@ static void cprime_parse_unit(CprimeP* p) {
           CprimeTmpl* keep = prior->tmpl;
           if (tm_deleted) prior->is_deleted = 1;
           if (tm->body_start || !keep->body_start) {
+            cprime_func_remap_default_env(p, keep->pattern, keep, tm);
+            cprime_func_update_pattern(keep->pattern, tm->pattern);
             keep->start = tm->start;
             keep->end = tm->end;
             keep->ret_start = tm->ret_start;
             keep->ret_end = tm->ret_end;
-            keep->pattern = tm->pattern;
             keep->is_constexpr = tm->is_constexpr;
             keep->body_start = tm->body_start;
             keep->body_end = tm->body_end;
