@@ -25888,6 +25888,14 @@ static void gen_block_ex(CprimeP* p, int new_scope, u32* end_cleanups) {
   }
   int dead = p->flow_dead;
   while (!tk_punct(p, CPRIME_PP_RBRACE) && !tk_end(p)) {
+    // A `case` or `default` label starts a new reachable entry into the
+    // enclosing switch even when the preceding statement returned.  Parsing
+    // the rest of the block as dead would roll back both the label's code
+    // position and its body, while the switch dispatch still records that
+    // label id - later code then reuses the rolled-back id and jumps into an
+    // exception-cleanup block.
+    if (dead && (tk_kw(p, CPRIME_KW_CASE) || tk_kw(p, CPRIME_KW_DEFAULT)))
+      dead = 0;
     if (dead) {
       cprime_parse_dead_stmt(p);
     } else {
@@ -48690,8 +48698,13 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
     return;
   }
   int has_init = 0;
+  int assign_init = 0;
   int ctor_paren = 0;
-  if (tk_punct(p, CPRIME_PP_ASSIGN)) { has_init = 1; tk_next(p); }
+  if (tk_punct(p, CPRIME_PP_ASSIGN)) {
+    has_init = 1;
+    assign_init = 1;
+    tk_next(p);
+  }
   // `T x{...}` is a *direct-list-initializer*.  For an aggregate (or an array)
   // the braces initialize the sub-objects in place, exactly as `cprime_init_global`
   // already writes them; a class with a constructor would need the constructor
@@ -48843,7 +48856,8 @@ static void cprime_global_object(CprimeP* p, CprimeSym* y, CprimeType* ty) {
   // it there, exactly like an initializer the filler cannot fold.
   if (!(ty->kind == CPRIME_TY_RECORD && cprime_record_needs_dmi(ty))
       && !cprime_type_needs_user_ctor(ty, 0)
-      && !tk_punct(p, CPRIME_PP_LPAREN)) {
+      && (!tk_punct(p, CPRIME_PP_LPAREN)
+          || (assign_init && ty->kind != CPRIME_TY_RECORD))) {
     u32 rel_mark = p->obj->nrel;
     cprime_init_global(p, ty, section, at, 0);
     if (!p->failed) return;

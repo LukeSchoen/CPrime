@@ -18,7 +18,7 @@ if (-not (Test-Path -LiteralPath $CasesRoot)) {
 $resolvedCases = (Resolve-Path $CasesRoot).Path
 $resolvedCprime = (Resolve-Path $Cprime).Path
 
-if (Test-Path -LiteralPath $work) {
+if ($Filter -eq '*' -and (Test-Path -LiteralPath $work)) {
   $resolvedWork = (Resolve-Path -LiteralPath $work).Path
   $buildRoot = (Resolve-Path (Join-Path $root 'build')).Path
   if (-not $resolvedWork.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase)) {
@@ -108,10 +108,10 @@ $counts = @{
   failed = 0
 }
 
-$cases = Get-ChildItem -LiteralPath $resolvedCases -Recurse -File |
+$cases = Get-ChildItem -LiteralPath $resolvedCases -Recurse -File -Filter $Filter |
   Where-Object {
     ($_.Extension -eq '.cpp' -or $_.Extension -eq '.c') -and
-    $_.FullName -match '[\\/]pass[\\/]' -and $_.Name -like $Filter
+    $_.FullName -match '[\\/]pass[\\/]'
   } | Sort-Object FullName
 if ($MaxCases -gt 0 -and $cases.Count -gt $MaxCases) {
   $cases = $cases | Select-Object -First $MaxCases
