@@ -899,6 +899,15 @@ static int cprime_obj_write_exe(CprimeLink* k, cstr path, cstr* libs, u32 nlibs,
   cprime_link_add_dll(k, "ucrtbase");
   if (cprime_obj_sym_find(o, "CommandLineToArgvW"))
     cprime_link_add_dll(k, "shell32");
+  {
+    // kernel32 exports the capture entry under its NT spelling; Win32's
+    // CaptureStackBackTrace is the same x64 ABI and forwarding name.
+    CprimeOutSym* cs = cprime_obj_sym(o, "CaptureStackBackTrace");
+    if (cs && !cs->defined && !cs->import_dll_name) {
+      cs->import_dll_name = "kernel32";
+      cs->import_name = "RtlCaptureStackBackTrace";
+    }
+  }
 
   CprimeOutSym* entry = cprime_obj_sym(o, entry_name);
   if (!entry) { *err_out = "no entry point"; return 0; }

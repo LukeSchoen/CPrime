@@ -1931,6 +1931,10 @@ static void pp_pragma_comment(Pp* pp, PpTok* rest) {
 static void pp_directive(Pp* pp, PpTok* line) {
   PpTok* d = line->next;
   if (!d) return;                       // a null directive
+  // GCC's preprocessed line marker: `# 123 "file" flags`.  The token stream is
+  // already in source order, so the marker supplies no tokens; its trailing
+  // system-header flag is handled by the declaration layer where needed.
+  if (d->t.kind == CPRIME_TK_NUMBER) return;
   if (d->t.kind != CPRIME_TK_IDENT && d->t.kind != CPRIME_TK_KEYWORD) {
     // In GAS assembly, `#` begins a comment (and preprocessed line markers use
     // `# 1 "file"`).  C keeps rejecting malformed directives.

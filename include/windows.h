@@ -101,6 +101,43 @@ typedef struct {
 } WIN32_FIND_DATAW;
 typedef unsigned long (*LPTHREAD_START_ROUTINE)(void*);
 
+// The Windows x64 unwind ABI.  CONTEXT has a fixed public layout; these
+// padding spans place Rip/Rbp/R12-R15 at the offsets used by RtlCaptureContext
+// and RtlVirtualUnwind.
+#define NTAPI
+#define NTSYSAPI
+#define DECLSPEC_ALIGN(x) alignas(x)
+typedef struct _RUNTIME_FUNCTION {
+  DWORD BeginAddress;
+  DWORD EndAddress;
+  DWORD UnwindInfoAddress;
+} RUNTIME_FUNCTION, *PRUNTIME_FUNCTION;
+typedef struct _EXCEPTION_RECORD EXCEPTION_RECORD;
+typedef struct _NONVOLATILE_CONTEXT_POINTERS NONVOLATILE_CONTEXT_POINTERS,
+    *PKNONVOLATILE_CONTEXT_POINTERS;
+typedef struct _CONTEXT {
+  DWORD64 P1Home, P2Home, P3Home, P4Home, P5Home, P6Home;
+  DWORD ContextFlags, MxCsr;
+  unsigned short SegCs, SegDs, SegEs, SegFs, SegGs, SegSs;
+  DWORD EFlags;
+  DWORD64 Dr0, Dr1, Dr2, Dr3, Dr6, Dr7;
+  DWORD64 Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi;
+  DWORD64 R8, R9, R10, R11, R12, R13, R14, R15;
+  DWORD64 Rip;
+  unsigned char FltSave[512];
+  unsigned char VectorRegister[416];
+  DWORD64 VectorControl;
+  DWORD64 LastBranchToRip, LastBranchFromRip;
+  DWORD64 LastExceptionToRip, LastExceptionFromRip;
+} CONTEXT, *PCONTEXT;
+typedef DWORD64 *PDWORD64;
+typedef long EXCEPTION_DISPOSITION;
+typedef EXCEPTION_DISPOSITION (*PEXCEPTION_ROUTINE)(
+    EXCEPTION_RECORD *, void *, CONTEXT *, void *);
+extern "C" void NTAPI RtlCaptureContext(PCONTEXT);
+extern "C" PRUNTIME_FUNCTION NTAPI RtlLookupFunctionEntry(
+    DWORD64, PDWORD64, PVOID *);
+
 #define WINAPI
 #define STDMETHODCALLTYPE
 #define STDAPICALLTYPE

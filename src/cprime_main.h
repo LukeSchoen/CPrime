@@ -1865,6 +1865,11 @@ static u32 cprime_run_inner(CprimeArgs* a, CprimeArena* arena) {
       return CPRIME_OK;
     }
   }
+  if (!a->target_linux && !cprime_link_pull_archives(&k, &lerr)) {
+    cprime_diag(err, "CPRIME0031", path, 0, 0,
+                lerr ? lerr : "an archive member could not be read");
+    return CPRIME_E_INTERNAL;
+  }
   if (a->target_linux) {
     if (!cprime_link_make_linux_startup(obj, a->entry_name, &lerr)) {
       cprime_diag(err, "CPRIME0033", a->input, 0, 0, lerr ? lerr : "no entry point");

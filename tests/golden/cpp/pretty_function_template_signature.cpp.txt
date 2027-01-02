@@ -1,0 +1,5 @@
+exit: 0
+--- output ---
+const char* dependent(T, typename T::type) [with T = Value; typename T::type = int]
+static const char* Box<T>::convert(U) [with U = int; T = double]
+void scalar(T) [with T = float]

@@ -712,6 +712,7 @@ struct CprimeFnState {
   u32        jcap;
   u32        local_size;   // bytes of locals, grown as declarations are parsed
   u32        temp_max;     // deepest expression temporary
+  u8         align_hi;     // over-aligned parameter: align r15 to 64 bytes
   u32        out_args;     // most stack arguments any one call needed
   u64        frame_at;     // the immediate of `sub rsp, imm32`
   u64        probe_at;     // the 5-byte page-probe slot after the frame
@@ -807,6 +808,7 @@ static void x_fn_init(CprimeFnState* f, u64 start, CprimeArena* a) {
   f->jcap = 0;
   f->local_size = 0;
   f->temp_max = 0;
+  f->align_hi = 0;
   f->out_args = 0;
   f->frame_at = 0;
   f->probe_at = 0;
@@ -1699,17 +1701,23 @@ static void x_prologue(CprimeObj* o, CprimeFnState* f) {
   // The locals' base: `lea r15, [rbp + disp]`, the displacement patched to
   // `-8*temp_max` when the body is complete.  Emitted after the probe slot, so
   // the walker's jump back lands on it.
-  ra = b->n;
-  x_rex(b, 1, X_LOC, 0, X_BP);
-  cprime_emit_byte(b, 0x8D);
-  x_modrm(b, 2, X_LOC, X_BP);
-  f->r15_at = b->n;
-  cprime_emit_u32(b, 0);
-  if (cprime_rec_on && cprime_rec_active->obj) {
-    CprimeRTxt t; cprime_rt_init(&t);
-    cprime_rt_puts(&t, "leaq 0(%rbp), %r15");
-    f->rec_r15 = cprime_rec_add(cprime_rec_active->obj, ra, b->n - ra,
-                            CPRIME_REC_INSN, t.s, t.n);
+  if (f->align_hi) {
+    x_mov_rr(b, X_LOC, X_SP);
+    x_and_ri(b, X_LOC, -64);
+    f->r15_at = 0;
+  } else {
+    ra = b->n;
+    x_rex(b, 1, X_LOC, 0, X_BP);
+    cprime_emit_byte(b, 0x8D);
+    x_modrm(b, 2, X_LOC, X_BP);
+    f->r15_at = b->n;
+    cprime_emit_u32(b, 0);
+    if (cprime_rec_on && cprime_rec_active->obj) {
+      CprimeRTxt t; cprime_rt_init(&t);
+      cprime_rt_puts(&t, "leaq 0(%rbp), %r15");
+      f->rec_r15 = cprime_rec_add(cprime_rec_active->obj, ra, b->n - ra,
+                              CPRIME_REC_INSN, t.s, t.n);
+    }
   }
 }
 
@@ -1886,7 +1894,7 @@ static void x_finish_fn(CprimeObj* o, CprimeFnState* f) {
   // function that pushes three temporaries reserves 24 bytes, not 8192.
   u32 bank = f->temp_max * 8;
   u32 frame = f->local_size + bank + f->out_args * 8 + 40
-              + f->opt_frame_bytes;
+              + f->opt_frame_bytes + (f->align_hi ? 64 : 0);
   frame = (frame + 15) & ~15u;
   if (frame < 32) frame = 32;
   // Seven saved registers plus RBP leave RSP eight-byte aligned at body entry

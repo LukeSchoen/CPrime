@@ -814,7 +814,15 @@ static int cprime_link_read_directives(CprimeLink* k, u64* seen, int* loaded_lib
     if (!n) continue;
     if (cprime_skip_static_crt_lib(name)) continue;
     char resolved[1024];
-    if (!cprime_default_lib_path(k, name, resolved, sizeof(resolved))) continue;
+    if (!cprime_default_lib_path(k, name, resolved, sizeof(resolved))) {
+      // A named Windows library need not have an import-library file beside
+      // the compiler.  The linker already resolves system imports directly
+      // from loaded DLLs, so use that same route for a default library such as
+      // Dbghelp.lib or Advapi32.lib.  An unknown static library simply remains
+      // unresolved and is reported by the ordinary symbol check.
+      if (cprime_link_add_dll(k, name)) *loaded_lib = 1;
+      continue;
+    }
     *loaded_lib = 1;
     if (!cprime_obj_load_link_file(o, resolved, 1, err_out)) return 0;
   }

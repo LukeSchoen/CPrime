@@ -52,6 +52,18 @@ function Read-Expectations([string]$path) {
   return $result
 }
 
+function Resolve-TestSource([string]$source, [string]$caseDir, [string]$casesRoot) {
+  $legacyRoot = 'tasks/C++17Compatibility/tests/features/'
+  $normalized = $source -replace '\\', '/'
+  if ($normalized.StartsWith($legacyRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    return [IO.Path]::GetFullPath((Join-Path $casesRoot $normalized.Substring($legacyRoot.Length)))
+  }
+  if (-not [IO.Path]::IsPathRooted($source)) {
+    return [IO.Path]::GetFullPath((Join-Path $caseDir $source))
+  }
+  return [IO.Path]::GetFullPath($source)
+}
+
 function Invoke-Bounded([string]$file, [string[]]$arguments) {
   $start = [Diagnostics.ProcessStartInfo]::new()
   $start.FileName = $file
@@ -109,11 +121,12 @@ $providerPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Or
 foreach ($case in $cases) {
   $expect = Read-Expectations $case.FullName
   foreach ($source in $expect.Sources) {
-    $sourcePath = [string]$source
-    if (-not [IO.Path]::IsPathRooted($sourcePath)) {
-      $sourcePath = Join-Path $case.DirectoryName $sourcePath
+    [void]$providerPaths.Add((Resolve-TestSource ([string]$source) $case.DirectoryName $resolvedCases))
+  }
+  foreach ($token in ($expect.CompileArgs -split '\s+' | Where-Object { $_ })) {
+    if ($token -notmatch '^-' -and $token -match '\.(c|cpp)$') {
+      [void]$providerPaths.Add((Resolve-TestSource $token $case.DirectoryName $resolvedCases))
     }
-    [void]$providerPaths.Add([IO.Path]::GetFullPath($sourcePath))
   }
 }
 
@@ -132,20 +145,29 @@ foreach ($case in $cases) {
   $platformLink = ($expect.CompileArgs -match '(^|\s)-l(?!kernel32\b)') -or
     ($case.Name -match 'psapi|shell|opengl|windows')
   $extraCompileArgs = @()
+  $extraSources = [Collections.Generic.List[string]]::new()
   if ($expect.CompileArgs) {
-    $extraCompileArgs = $expect.CompileArgs -split '\s+' | Where-Object { $_ }
+    foreach ($token in ($expect.CompileArgs -split '\s+' | Where-Object { $_ })) {
+      if ($token -notmatch '^-' -and $token -match '\.(c|cpp)$') {
+        $extraSources.Add((Resolve-TestSource $token $case.DirectoryName $resolvedCases))
+      } else {
+        $extraCompileArgs += $token
+      }
+    }
   }
   $sources = [Collections.Generic.List[string]]::new()
   $sources.Add($case.FullName)
   if ($expect.Sources.Count -ne 0) {
     foreach ($source in $expect.Sources) {
-      $sourcePath = [string]$source
-      if (-not [IO.Path]::IsPathRooted($sourcePath)) {
-        $sourcePath = Join-Path $case.DirectoryName $sourcePath
-      }
+      $sourcePath = Resolve-TestSource ([string]$source) $case.DirectoryName $resolvedCases
       if (-not [StringComparer]::OrdinalIgnoreCase.Equals($sourcePath, $case.FullName)) {
         $sources.Add($sourcePath)
       }
+    }
+  }
+  foreach ($sourcePath in $extraSources) {
+    if (-not [StringComparer]::OrdinalIgnoreCase.Equals($sourcePath, $case.FullName)) {
+      $sources.Add($sourcePath)
     }
   }
 
@@ -177,7 +199,7 @@ foreach ($case in $cases) {
   }
 
   $object = Join-Path $work ("case-{0}.obj" -f $ordinal)
-  if ($objects.Count -eq 1 -and $expect.Sources.Count -eq 0) {
+  if ($objects.Count -eq 1 -and $expect.Sources.Count -eq 0 -and $extraSources.Count -eq 0) {
     $object = $objects[0]
   }
 
@@ -192,7 +214,7 @@ foreach ($case in $cases) {
     $rows.Add("pass`t$kind`t$($case.FullName)`t`t$kind")
     continue
   }
-  if ($expect.Sources.Count -ne 0) {
+  if ($expect.Sources.Count -ne 0 -or $extraSources.Count -ne 0) {
     $counts.multi_source++
   }
   if ($Mode -eq 'compile') {
@@ -212,7 +234,7 @@ foreach ($case in $cases) {
   }
   $counts.link++
   if ($Mode -eq 'link') {
-    $classification = if ($expect.Sources.Count -ne 0) { 'multi-source-link' } else { 'link' }
+    $classification = if ($expect.Sources.Count -ne 0 -or $extraSources.Count -ne 0) { 'multi-source-link' } else { 'link' }
     $rows.Add("pass`t$classification`t$($case.FullName)`t`t$classification")
     continue
   }
@@ -229,7 +251,7 @@ foreach ($case in $cases) {
     continue
   }
   $counts.run++
-  $classification = if ($expect.Sources.Count -ne 0) { 'multi-source-run' } else { 'run' }
+  $classification = if ($expect.Sources.Count -ne 0 -or $extraSources.Count -ne 0) { 'multi-source-run' } else { 'run' }
   $rows.Add("pass`t$classification`t$($case.FullName)`t`t$classification")
 }
 

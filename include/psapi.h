@@ -22,4 +22,15 @@ typedef struct _PROCESS_MEMORY_COUNTERS {
   SIZE_T PeakPagefileUsage;
 } PROCESS_MEMORY_COUNTERS;
 
+extern "C" BOOL K32EnumProcesses(DWORD*, DWORD, DWORD*);
+extern "C" BOOL K32EnumProcessModules(HANDLE, HMODULE*, DWORD, DWORD*);
+extern "C" DWORD K32GetModuleBaseNameA(HANDLE, HMODULE, char*, DWORD);
+extern "C" DWORD K32GetModuleBaseNameW(HANDLE, HMODULE, wchar_t*, DWORD);
+
+/* The classic PSAPI names are K32 exports of kernel32 on Windows 7+. */
+#define EnumProcesses K32EnumProcesses
+#define EnumProcessModules K32EnumProcessModules
+#define GetModuleBaseNameA K32GetModuleBaseNameA
+#define GetModuleBaseNameW K32GetModuleBaseNameW
+
 #endif

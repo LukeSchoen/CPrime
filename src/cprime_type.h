@@ -66,6 +66,7 @@ enum {
 
 struct CprimeType;
 struct CprimeSym;
+struct CprimeTmpl;
 struct CprimeTmplEnv;
 
 struct CprimeMember {
@@ -152,6 +153,10 @@ struct CprimeType {
   CprimeType*    outer_type;   // enclosing record for a nested class
   CprimeMember*  members;
   CprimeMember*  members_tail;
+  // Class friends that may name this class's non-public destructor while an
+  // enclosing subobject is being checked or destroyed.  Friend functions are
+  // represented in their namespace scopes; this list is for `friend struct C`.
+  CprimeMemberEntry* friends;
   u32        n_members;
   u32        n_bases;      // count of base subobjects (mangled)
   CprimeBase*    bases;        // the base subobjects, in declaration order
@@ -180,6 +185,10 @@ struct CprimeType {
   // names a member of that class (`substr(pos, count = npos)`) still resolves
   // when a call site replays the argument.
   CprimeSym*     dflt_cls;
+  // Tags and enumerators declared in a function parameter list are visible in
+  // that function's body.  The parameter scope itself is temporary, so keep the
+  // non-parameter declarations here until the body opens its own scope.
+  CprimeMemberEntry* param_scope_syms;
   u8         variadic;
   u8         is_const_member;   // function: a const member function
   u8         is_ref_qualified;
@@ -240,6 +249,7 @@ struct CprimeType {
   u8         is_tmpl_ph;
   u32        tmpl_arity;
   CprimeSym*     tmpl_sym;
+  CprimeTmpl*    inst_tmpl;   // class-template identity of a record instance
 
   // A pointer to a *member*: `base` is the class and `mp_member` the member's
   // type (a data member's type, or the member function's function type).  The
@@ -261,6 +271,7 @@ struct CprimeType {
   const char* ti_name;    // the `type_info` object emitted for this type, or 0
   const char* dtab_name;  // the base table for `dynamic_cast`, or 0
   const char* pfx;        // a class's assembler prefix (`V`, `Box$int#3`)
+  const char* pretty_name; // dependent `T::member` spelling for pretty functions
 };
 
 // The compiler's context: the arena and the primitive types that everything
@@ -404,9 +415,13 @@ static CprimeType* cprime_ty_qual(CprimeComp* c, CprimeType* t, int cst, int vol
   // qualified pointer still has its pointee, a qualified function its signature.
   q->flags = flags;
   q->base = base->base;
+  q->dependent_bound = base->dependent_bound;
   q->count = base->count;
   q->name = base->name;
+  q->pretty_name = base->pretty_name;
   q->def = base->def;
+  q->pfx = base->pfx;
+  q->inst_tmpl = base->inst_tmpl;
   q->members = base->members;
   q->members_tail = base->members_tail;
   q->n_members = base->n_members;
