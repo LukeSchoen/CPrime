@@ -99,6 +99,7 @@ class thread {
     id() : v_(0) {}
     explicit id(unsigned long long v) : v_(v) {}
     unsigned long long value() const { return v_; }
+    operator unsigned int() const { return (unsigned int)v_; }
     bool operator==(const id& o) const { return v_ == o.v_; }
     bool operator!=(const id& o) const { return v_ != o.v_; }
     bool operator<(const id& o) const { return v_ < o.v_; }
@@ -183,6 +184,19 @@ class thread {
   id id_;
   int running_;
 };
+
+inline bool operator==(unsigned int left, const thread::id& right) {
+  return left == (unsigned int)right.value();
+}
+inline bool operator==(const thread::id& left, unsigned int right) {
+  return (unsigned int)left.value() == right;
+}
+inline bool operator!=(unsigned int left, const thread::id& right) {
+  return left != (unsigned int)right.value();
+}
+inline bool operator!=(const thread::id& left, unsigned int right) {
+  return (unsigned int)left.value() != right;
+}
 
 namespace this_thread {
 

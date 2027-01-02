@@ -25,16 +25,7 @@
 
 typedef float __m128 __attribute__((vector_size(16)));
 typedef double __m128d __attribute__((vector_size(16)));
-// cprime does not yet model GNU vector_size operations.  A 128-bit integer
-// vector still has to occupy and align as sixteen bytes: typedef'ing it as a
-// plain long long made every scalar intrinsic read and write twice its object
-// size, corrupting adjacent locals while decoding images.
-#if defined(__CPRIME__)
-typedef struct __cpc_m128i { long long lo; long long hi; } __m128i
-    __attribute__((aligned(16)));
-#else
 typedef long long __m128i __attribute__((vector_size(16)));
-#endif
 typedef float __m256 __attribute__((vector_size(32)));
 typedef double __m256d __attribute__((vector_size(32)));
 typedef long long __m256i __attribute__((vector_size(32)));
@@ -397,12 +388,16 @@ static __inline __m128i _mm_unpackhi_epi16(__m128i a, __m128i b)
 /* A float comparison yields -1.0f for true and 0.0f for false.  The SSE
    contract for a comparison intrinsic is an all-ones bit mask, so the sign bit
    is broadcast over the lane. */
-#if 0
+#if 1
 static __inline __m128 __cpc_mask_ps(__m128 comparison)
 {
   __m128 result;
   *(__cpc_v4si *)&result = *(__cpc_v4si const *)&comparison >> 31;
   return result;
+}
+static __inline __m128 __cpc_mask_ps(__cpc_v4si comparison)
+{
+  return (__m128)comparison;
 }
 
 static __inline __m256 __cpc_mask_256_ps(__m256 comparison)
@@ -411,12 +406,20 @@ static __inline __m256 __cpc_mask_256_ps(__m256 comparison)
   *(__cpc_v8si *)&result = *(__cpc_v8si const *)&comparison >> 31;
   return result;
 }
+static __inline __m256 __cpc_mask_256_ps(__cpc_v8si comparison)
+{
+  return (__m256)comparison;
+}
 
 static __inline __m512 __cpc_mask_512_ps(__m512 comparison)
 {
   __m512 result;
   *(__cpc_v16si *)&result = *(__cpc_v16si const *)&comparison >> 31;
   return result;
+}
+static __inline __m512 __cpc_mask_512_ps(__cpc_v16si comparison)
+{
+  return (__m512)comparison;
 }
 
 static __inline __m128d __cpc_mask_pd(__m128d comparison)
@@ -425,12 +428,20 @@ static __inline __m128d __cpc_mask_pd(__m128d comparison)
   *(__cpc_v2di *)&result = *(__cpc_v2di const *)&comparison >> 63;
   return result;
 }
+static __inline __m128d __cpc_mask_pd(__cpc_v2di comparison)
+{
+  return (__m128d)comparison;
+}
 
 static __inline __m256d __cpc_mask_256_pd(__m256d comparison)
 {
   __m256d result;
   *(__cpc_v4di *)&result = *(__cpc_v4di const *)&comparison >> 63;
   return result;
+}
+static __inline __m256d __cpc_mask_256_pd(__cpc_v4di comparison)
+{
+  return (__m256d)comparison;
 }
 
 /* ------------------------------------------------------------------ */
@@ -482,15 +493,20 @@ static __inline __m128 _mm_sub_ps(__m128 a, __m128 b) { return a - b; }
 static __inline __m128 _mm_mul_ps(__m128 a, __m128 b) { return a * b; }
 static __inline __m128 _mm_div_ps(__m128 a, __m128 b) { return a / b; }
 
-/* max = b + (a - b) * (a > b ? 1 : 0); a comparison yields ~0.0 for true. */
 static __inline __m128 _mm_max_ps(__m128 a, __m128 b)
 {
-  return b + (a - b) * (0.0f - (a > b));
+  __m128 result;
+  int i;
+  for (i = 0; i < 4; ++i) result[i] = a[i] > b[i] ? a[i] : b[i];
+  return result;
 }
 
 static __inline __m128 _mm_min_ps(__m128 a, __m128 b)
 {
-  return a + (b - a) * (0.0f - (b < a));
+  __m128 result;
+  int i;
+  for (i = 0; i < 4; ++i) result[i] = a[i] < b[i] ? a[i] : b[i];
+  return result;
 }
 
 static __inline __m128 _mm_and_ps(__m128 a, __m128 b)
@@ -753,12 +769,18 @@ static __inline __m256 _mm256_div_ps(__m256 a, __m256 b) { return a / b; }
 
 static __inline __m256 _mm256_max_ps(__m256 a, __m256 b)
 {
-  return b + (a - b) * (0.0f - (a > b));
+  __m256 result;
+  int i;
+  for (i = 0; i < 8; ++i) result[i] = a[i] > b[i] ? a[i] : b[i];
+  return result;
 }
 
 static __inline __m256 _mm256_min_ps(__m256 a, __m256 b)
 {
-  return a + (b - a) * (0.0f - (b < a));
+  __m256 result;
+  int i;
+  for (i = 0; i < 8; ++i) result[i] = a[i] < b[i] ? a[i] : b[i];
+  return result;
 }
 
 static __inline __m256 _mm256_and_ps(__m256 a, __m256 b)
@@ -895,12 +917,18 @@ static __inline __m512 _mm512_div_ps(__m512 a, __m512 b) { return a / b; }
 
 static __inline __m512 _mm512_max_ps(__m512 a, __m512 b)
 {
-  return b + (a - b) * (0.0f - (a > b));
+  __m512 result;
+  int i;
+  for (i = 0; i < 16; ++i) result[i] = a[i] > b[i] ? a[i] : b[i];
+  return result;
 }
 
 static __inline __m512 _mm512_min_ps(__m512 a, __m512 b)
 {
-  return a + (b - a) * (0.0f - (b < a));
+  __m512 result;
+  int i;
+  for (i = 0; i < 16; ++i) result[i] = a[i] < b[i] ? a[i] : b[i];
+  return result;
 }
 
 static __inline __m512 _mm512_cmplt_ps(__m512 a, __m512 b)

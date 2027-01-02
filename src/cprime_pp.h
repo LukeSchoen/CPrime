@@ -130,6 +130,7 @@ struct Pp {
   int      wants_tokens_only;      // reserved: the caller decides what to print
   int      builtins_prelude;       // compile mode: publish hosted typedefs
   int      asm_mode;               // `.S`: '$' is an immediate delimiter, not an identifier byte
+  u8       system_mode;            // GCC line marker marks following tokens as system-header
   // A translation unit handed over as a *buffer* rather than a file, which is
   // what the runtime-code-generation library compiles (`cprime_compile_string`).
   // `pp_file` uses the buffer where it would have read `given_name` from disk,
@@ -235,6 +236,7 @@ static void pp_push_from_file(Pp* pp, const CprimeTok* t, u32 file) {
   }
   CprimeTok* c = &o->v[o->n++];
   *c = *t;
+  if (pp->system_mode) c->flags |= CPRIME_TOK_SYSTEM;
   c->file = (u16)file;
   if (file < CPRIME_PP_MAX_FILES) {
     PpFile* f = &pp->files[file];
@@ -1934,7 +1936,27 @@ static void pp_directive(Pp* pp, PpTok* line) {
   // GCC's preprocessed line marker: `# 123 "file" flags`.  The token stream is
   // already in source order, so the marker supplies no tokens; its trailing
   // system-header flag is handled by the declaration layer where needed.
-  if (d->t.kind == CPRIME_TK_NUMBER) return;
+  if (d->t.kind == CPRIME_TK_NUMBER) {
+    // GCC preprocessed line marker: `# 3 "file" flags`.  The final flag word
+    // controls whether subsequent tokens are in a system header (3 enters one,
+    // 2 returns to user code).
+    PpTok* q = d->next;
+    PpTok* flags = 0;
+    while (q) {
+      if (q->t.kind == CPRIME_TK_NUMBER) flags = q;
+      q = q->next;
+    }
+    if (flags) {
+      u32 v = 0;
+      for (u32 i = 0; i < flags->t.len; i++) {
+        if (flags->t.text[i] < '0' || flags->t.text[i] > '9') break;
+        v = v * 10 + (u32)(flags->t.text[i] - '0');
+      }
+      if (v == 3) pp->system_mode = 1;
+      else if (v & 2) pp->system_mode = 0;
+    }
+    return;
+  }
   if (d->t.kind != CPRIME_TK_IDENT && d->t.kind != CPRIME_TK_KEYWORD) {
     // In GAS assembly, `#` begins a comment (and preprocessed line markers use
     // `# 1 "file"`).  C keeps rejecting malformed directives.
@@ -2253,6 +2275,7 @@ static void pp_file(Pp* pp, cstr key, cstr display, CprimeBytes* loaded) {
         }
         CprimeTok* d = &pp->out.v[pp->out.n++];
         *d = e->t;
+        if (pp->system_mode) d->flags |= CPRIME_TOK_SYSTEM;
         d->file = (u16)f;
         if (f < CPRIME_PP_MAX_FILES) {
           PpFile* pf = &pp->files[f];
@@ -2306,6 +2329,7 @@ static void pp_init(Pp* pp, CprimeArena* arena) {
   pp->err.line = 0;
   pp->err.col = 0;
   pp->builtins_prelude = 0;
+  pp->system_mode = 0;
 
   // x64 Windows has one calling convention.  cpc spells that as `__stdcall`,
   // which is a token its front end accepts; cprime's declaration parser does

@@ -35,10 +35,6 @@ inline int from_digit(char c) {
 // a buffer too small is `errc::value_too_large` (34) with `ptr == last`.
 template <class T>
 inline to_chars_result to_chars(char* first, char* last, T value, int base = 10) {
-  // A *refusal*, not a wrong answer: the floating overloads are owed, and
-  // without this guard the integer template is instantiated for a double and
-  // answers with integer arithmetic (	est_charconv_float.cpp compiled, linked
-  // and returned 2 before this guard existed).
   static_assert(!is_floating_point<T>::value,
                 "the floating overloads of to_chars are not built yet");
   to_chars_result r;
@@ -64,6 +60,87 @@ inline to_chars_result to_chars(char* first, char* last, T value, int base = 10)
   for (int i = n - 1; i >= 0; i--) *first++ = buf[i];
   r.ptr = first;
   return r;
+}
+
+namespace cprime_charconv_detail {
+inline to_chars_result to_chars_float(char* first, char* last, double v) {
+  to_chars_result r;
+  r.ptr = first;
+  r.ec = errc(0);
+  char out[80];
+  int n = 0;
+  if (v < 0.0) { out[n++] = '-'; v = -v; }
+  if (v == 0.0) {
+    out[n++] = '0';
+  } else if (v != v) {
+    out[n++] = 'n'; out[n++] = 'a'; out[n++] = 'n';
+  } else if (v > 1.7976931348623157e308) {
+    out[n++] = 'i'; out[n++] = 'n'; out[n++] = 'f';
+  } else {
+    int exponent = 0;
+    while (v >= 10.0) { v /= 10.0; exponent++; }
+    while (v < 1.0) { v *= 10.0; exponent--; }
+    char digits[20];
+    int nd = 0;
+    for (int i = 0; i < 17; i++) {
+      int d = (int)v;
+      if (d < 0) d = 0;
+      if (d > 9) d = 9;
+      digits[nd++] = (char)('0' + d);
+      v = (v - (double)d) * 10.0;
+    }
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (exponent >= -4 && exponent < 17) {
+      if (exponent >= 0) {
+        if (nd <= exponent + 1) {
+          for (int i = 0; i < nd; i++) out[n++] = digits[i];
+          for (int i = nd; i <= exponent; i++) out[n++] = '0';
+        } else {
+          for (int i = 0; i <= exponent; i++) out[n++] = digits[i];
+          out[n++] = '.';
+          for (int i = exponent + 1; i < nd; i++) out[n++] = digits[i];
+        }
+      } else {
+        out[n++] = '0';
+        out[n++] = '.';
+        for (int i = 0; i < -exponent - 1; i++) out[n++] = '0';
+        for (int i = 0; i < nd; i++) out[n++] = digits[i];
+      }
+    } else {
+      out[n++] = digits[0];
+      if (nd > 1) {
+        out[n++] = '.';
+        for (int i = 1; i < nd; i++) out[n++] = digits[i];
+      }
+      out[n++] = 'e';
+      int e = exponent;
+      if (e < 0) { out[n++] = '-'; e = -e; }
+      else out[n++] = '+';
+      char eb[12];
+      int en = 0;
+      do { eb[en++] = (char)('0' + e % 10); e /= 10; } while (e);
+      while (en) out[n++] = eb[--en];
+    }
+  }
+  if (last - first < n) {
+    r.ptr = last;
+    r.ec = errc(34);
+    return r;
+  }
+  for (int i = 0; i < n; i++) *first++ = out[i];
+  r.ptr = first;
+  return r;
+}
+}  // namespace cprime_charconv_detail
+
+inline to_chars_result to_chars(char* first, char* last, float value) {
+  return cprime_charconv_detail::to_chars_float(first, last, (double)value);
+}
+inline to_chars_result to_chars(char* first, char* last, double value) {
+  return cprime_charconv_detail::to_chars_float(first, last, value);
+}
+inline to_chars_result to_chars(char* first, char* last, long double value) {
+  return cprime_charconv_detail::to_chars_float(first, last, (double)value);
 }
 
 // `from_chars` reads the longest prefix that is a number in `base` and stops at
@@ -93,6 +170,80 @@ inline from_chars_result from_chars(const char* first, const char* last, T& valu
   if (!any) { r.ec = errc(22); return r; }
   value = negative ? (T)(0ull - acc) : (T)acc;
   r.ptr = p;
+  return r;
+}
+
+namespace cprime_charconv_detail {
+inline from_chars_result from_chars_float(const char* first, const char* last,
+                                          double& value) {
+  from_chars_result r;
+  r.ptr = first;
+  r.ec = errc(0);
+  const char* p = first;
+  int negative = 0;
+  if (p != last && *p == '-') { negative = 1; p++; }
+  double whole = 0.0;
+  int any = 0;
+  while (p != last && *p >= '0' && *p <= '9') {
+    whole = whole * 10.0 + (double)(*p - '0');
+    p++;
+    any = 1;
+  }
+  double fraction = 0.0;
+  double scale = 0.1;
+  if (p != last && *p == '.') {
+    const char* dot = p++;
+    int fany = 0;
+    while (p != last && *p >= '0' && *p <= '9') {
+      fraction += (double)(*p - '0') * scale;
+      scale *= 0.1;
+      p++;
+      fany = any = 1;
+    }
+    if (!fany && dot + 1 == p) p = dot;
+  }
+  if (!any) { r.ec = errc(22); return r; }
+  int exponent = 0;
+  if (p != last && (*p == 'e' || *p == 'E')) {
+    const char* ep = p + 1;
+    int eneg = 0;
+    if (ep != last && (*ep == '+' || *ep == '-')) {
+      eneg = (*ep == '-');
+      ep++;
+    }
+    const char* digits = ep;
+    while (ep != last && *ep >= '0' && *ep <= '9') {
+      exponent = exponent * 10 + (*ep - '0');
+      ep++;
+    }
+    if (ep != digits) {
+      if (eneg) exponent = -exponent;
+      p = ep;
+    }
+  }
+  double result = whole + fraction;
+  if (exponent > 0) while (exponent-- > 0) result *= 10.0;
+  else while (exponent++ < 0) result /= 10.0;
+  value = negative ? -result : result;
+  r.ptr = p;
+  return r;
+}
+}  // namespace cprime_charconv_detail
+
+inline from_chars_result from_chars(const char* first, const char* last, float& value) {
+  double parsed = 0.0;
+  from_chars_result r = cprime_charconv_detail::from_chars_float(first, last, parsed);
+  if (r.ec == errc(0)) value = (float)parsed;
+  return r;
+}
+inline from_chars_result from_chars(const char* first, const char* last, double& value) {
+  return cprime_charconv_detail::from_chars_float(first, last, value);
+}
+inline from_chars_result from_chars(const char* first, const char* last,
+                                    long double& value) {
+  double parsed = 0.0;
+  from_chars_result r = cprime_charconv_detail::from_chars_float(first, last, parsed);
+  if (r.ec == errc(0)) value = (long double)parsed;
   return r;
 }
 

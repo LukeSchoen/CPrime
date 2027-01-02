@@ -274,7 +274,7 @@ It upper_bound(It first, It last, const T& value, Cmp comp) {
 template <class T>
 struct cprime_less {
   template <class A, class B>
-  bool operator()(const A &a, const B &b) const { return a < b; }
+  bool operator()(A &&a, B &&b) const { return a < b; }
 };
 template <class It, class T>
 It lower_bound(It first, It last, const T& value) {

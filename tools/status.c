@@ -11,8 +11,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-#define CENSUS_COMPILE         2116u
-#define CENSUS_LINK            1959u
+#define CENSUS_COMPILE         2158u
+#define CENSUS_LINK            2093u
 #define CENSUS_TOTAL           2183u
 #define CL_DIRECT_PASS         171u
 #define CL_DIRECT_TOTAL        171u
@@ -113,8 +113,9 @@ int main(void) {
   goal(out, 332, "Fused compiler path", "G7.1: compile path not unified",
        "OPEN", "#f87171");
   goal(out, 376, "Pedantic gate", "gate not implemented", "OPEN", "#f87171");
-  goal(out, 420, "Self-host fixpoint", "cprime2 and cprime3 byte-identical",
-       "DONE", "#4ade80");
+  goal(out, 420, "Self-host fixpoint",
+       "cprime2/cprime3 identical; 10 runtime cases differ",
+       "PARTIAL", "#fbbf24");
 
   fputs("</svg>\n", out);
   if (fclose(out) != 0) return 1;

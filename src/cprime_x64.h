@@ -1702,9 +1702,26 @@ static void x_prologue(CprimeObj* o, CprimeFnState* f) {
   // `-8*temp_max` when the body is complete.  Emitted after the probe slot, so
   // the walker's jump back lands on it.
   if (f->align_hi) {
-    x_mov_rr(b, X_LOC, X_SP);
+    // Move the local base below the expression-temporary bank before rounding
+    // it down.  Locals are addressed at negative displacements from R15, while
+    // temporaries live immediately below RBP; aligning RBP itself would make
+    // the two regions overlap, and aligning RSP would put locals below the
+    // reserved frame.
+    x_mov_rr(b, X_LOC, X_BP);
+    ra = b->n;
+    x_rex(b, 1, 0, 0, X_LOC);
+    cprime_emit_byte(b, 0x81);
+    x_modrm(b, 3, 5, X_LOC);
+    f->r15_at = (u32)b->n;
+    cprime_emit_u32(b, 0);
+    if (cprime_rec_on && cprime_rec_active->obj) {
+      CprimeRTxt t;
+      cprime_rt_init(&t);
+      cprime_rt_puts(&t, "subq $0, %r15");
+      f->rec_r15 = cprime_rec_add(cprime_rec_active->obj, ra, b->n - ra,
+                                  CPRIME_REC_INSN, t.s, t.n);
+    }
     x_and_ri(b, X_LOC, -64);
-    f->r15_at = 0;
   } else {
     ra = b->n;
     x_rex(b, 1, X_LOC, 0, X_BP);
@@ -1901,7 +1918,10 @@ static void x_finish_fn(CprimeObj* o, CprimeFnState* f) {
   // without RBX; saving RBX makes the count even and needs an eight-byte pad.
   u32 reserve = frame + (f->saved_rbx ? 8 : 0);
   cprime_patch_u32(b, f->frame_at, reserve);
-  if (f->r15_at) cprime_patch_u32(b, f->r15_at, (u32)(i32)(-(i64)bank));
+  if (f->r15_at) {
+    i64 base_delta = f->align_hi ? (i64)bank : -(i64)bank;
+    cprime_patch_u32(b, f->r15_at, (u32)(i32)base_delta);
+  }
   if (cprime_rec_on && cprime_rec_active->obj) {
     CprimeRTxt t; cprime_rt_init(&t);
     cprime_rt_puts(&t, "subq "); cprime_rt_imm(&t, reserve);
@@ -1909,8 +1929,13 @@ static void x_finish_fn(CprimeObj* o, CprimeFnState* f) {
     cprime_rec_set_text(o, f->rec_frame, t.s, t.n);
     if (f->rec_r15 != 0xFFFFFFFFu && f->r15_at) {
       cprime_rt_init(&t);
-      cprime_rt_puts(&t, "leaq "); cprime_rt_i64(&t, -(i64)bank);
-      cprime_rt_puts(&t, "(%rbp), %r15");
+      if (f->align_hi) {
+        cprime_rt_puts(&t, "subq "); cprime_rt_i64(&t, (i64)bank);
+        cprime_rt_puts(&t, ", %r15");
+      } else {
+        cprime_rt_puts(&t, "leaq "); cprime_rt_i64(&t, -(i64)bank);
+        cprime_rt_puts(&t, "(%rbp), %r15");
+      }
       cprime_rec_set_text(o, f->rec_r15, t.s, t.n);
     }
   }

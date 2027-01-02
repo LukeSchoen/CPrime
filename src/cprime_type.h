@@ -61,13 +61,21 @@ enum {
   CPRIME_TF_LAYOUT_WAIT = 1024,
   // A lambda closure type.  It has no linkage outside its translation unit, so
   // any function-template instance specialised on it needs a TU-local identity.
-  CPRIME_TF_LAMBDA = 2048
+  CPRIME_TF_LAMBDA = 2048,
+  // A GNU vector extension.  It is represented as a complete record with one
+  // scalar member per lane, so copying, layout and value passing reuse the
+  // ordinary record machinery; arithmetic and subscripting are lowered as
+  // explicit per-lane operations where those syntaxes are resolved.
+  CPRIME_TF_VECTOR = 4096,
+  // GNU complex extension: a two-member value of real and imaginary scalars.
+  CPRIME_TF_COMPLEX = 8192
 };
 
 struct CprimeType;
 struct CprimeSym;
 struct CprimeTmpl;
 struct CprimeTmplEnv;
+struct CprimeNestedSpec;
 
 struct CprimeMember {
   const char* name;
@@ -189,6 +197,9 @@ struct CprimeType {
   // that function's body.  The parameter scope itself is temporary, so keep the
   // non-parameter declarations here until the body opens its own scope.
   CprimeMemberEntry* param_scope_syms;
+  // Explicit specializations of non-template nested classes declared for this
+  // concrete class-template specialization.
+  CprimeNestedSpec* nested_specs;
   u8         variadic;
   u8         is_const_member;   // function: a const member function
   u8         is_ref_qualified;
@@ -224,6 +235,8 @@ struct CprimeType {
   // that walk (`__alignof(type)` must read 8, not the base's 1).
   CprimeType*    align_copies;
   CprimeType*    align_next;
+  CprimeType*    vector_next; // next GNU vector type in this translation unit
+  CprimeType*    complex_next; // next GNU complex type in this translation unit
 
   i64        ntv;         // CPRIME_TY_NTVAL: the value of a non-type argument
   u8         ntv_ph;      // this NTVAL is a template *parameter* placeholder
@@ -313,6 +326,8 @@ struct CprimeComp {
   // arena and must not survive into the next batch job.
   void*    probe_obj;
   void*    probe_fn;
+  CprimeType* vector_list;
+  CprimeType* complex_list;
 };
 
 static CprimeType* cprime_ty_new(CprimeComp* c, u32 kind, u32 size, u32 align) {
@@ -326,6 +341,8 @@ static CprimeType* cprime_ty_new(CprimeComp* c, u32 kind, u32 size, u32 align) {
 static void cprime_type_init(CprimeComp* c) {
   c->probe_obj = 0;
   c->probe_fn = 0;
+  c->vector_list = 0;
+  c->complex_list = 0;
   CprimeType* t;
   t = &c->t_void;   t->kind = CPRIME_TY_VOID;   t->size = 0; t->align = 1;
   t = &c->t_bool;   t->kind = CPRIME_TY_BOOL;   t->size = 1; t->align = 1; t->flags = CPRIME_TF_UNSIGNED;

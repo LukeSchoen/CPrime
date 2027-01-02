@@ -28,7 +28,8 @@ typedef enum CprimeTokFlags {
   CPRIME_TOK_RAW     = 4,   // a raw string literal
   CPRIME_TOK_PREFIX  = 8,   // the literal carried an encoding prefix
   CPRIME_TOK_SUFFIX  = 16,  // the literal carried a user-defined suffix
-  CPRIME_TOK_SPACE   = 32   // whitespace or a comment stood before this token
+  CPRIME_TOK_SPACE   = 32,  // whitespace or a comment stood before this token
+  CPRIME_TOK_SYSTEM  = 64   // came from a GCC system-header line marker
 } CprimeTokFlags;
 
 // The keywords.  Order here is the order of the table; the dispatcher in
